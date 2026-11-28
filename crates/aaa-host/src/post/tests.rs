@@ -881,6 +881,63 @@ async fn question_guard_matches_the_turn_and_checks_existing_card_links() {
     assert_eq!(checked.0, end + 5, "마지막 완료도 호출이 돌아오기 전에 검사했다");
 }
 
+/// 11-28 05:11의 첫 완료, 카드 접수, 카드 안내 순서에 논리 시각을 붙인다.
+#[tokio::test]
+async fn question_guard_keeps_the_missing_turn_and_recognizes_the_just_accepted_card() {
+    use crate::question_guard::{EVENT, STALE_EVENT};
+    let (h, _lab) = coordinator_host();
+    let start = h.started_ms;
+    let receipt = start + 7_000;
+    let first = completed_reply("codex", start, receipt - 1, "두 게임 결함을 할 일로 만들지 정해 주세요.");
+    let warnings = || {
+        h.db.inbox_list(Some("demo"), true)
+            .unwrap()
+            .into_iter()
+            .filter(|i| matches!(i.event.as_str(), EVENT | STALE_EVENT))
+            .collect::<Vec<_>>()
+    };
+    h.on_harness("m", first.clone());
+    assert_eq!(warnings().len(), 1);
+    assert_eq!(warnings()[0].event, EVENT);
+    h.inbox_finish_where("demo", |i| i.event == EVENT);
+
+    let mut card = input(998);
+    card.to = "user".into();
+    card.topic = "user-action".into();
+    card.body = "## Questions\n### 1. 두 게임 결함 처리\n- A 할 일로 만들기\n- B 보류".into();
+    let actor = "local:cli@coord";
+    let sender = PostSender {
+        thread: None,
+        role: Role::Coordinator,
+        mission: None,
+        machine: "host".into(),
+        session: Some("coord".into()),
+        verified: "coordinator-pane".into(),
+    };
+    assert!(matches!(h.store_post("demo", sender, card, actor, None, receipt), PostResult::Accepted { .. }));
+    let request = h.user_requests("demo").unwrap().remove(0);
+    let id = request.question_id.unwrap();
+    assert_eq!(request.created_ms, receipt);
+    assert!(!h.db.question_guard_posted("demo", "coord", start, receipt - 1).unwrap());
+    assert!(h.db.question_guard_posted("demo", "coord", receipt, receipt).unwrap());
+    assert!(!h.db.question_guard_posted("demo", "coord", receipt + 1, receipt + 2).unwrap());
+    h.on_harness("m", first);
+    assert_eq!(warnings().len(), 1, "접수 뒤 같은 완료가 와도 첫 경고만 남는다");
+
+    let guidance = format!(
+        "앞에서 채팅으로만 여쭌 결함 처리 질문을 카드로 만들었습니다. 할 일로 만들지 정해 주세요.\n\n\
+         **정해 주실 것**\n- [결함 처리 질문](#question={id})"
+    );
+    h.on_harness("m", completed_reply("codex", receipt + 1, receipt + 2, &guidance));
+    assert_eq!(warnings().len(), 1, "직전 턴 접수도 열린 카드 안내로 인정한다");
+
+    let approval = format!("{guidance}\n\n## 배포\n\n승인 여부를 알려 주세요.");
+    h.on_harness("m", completed_reply("codex", receipt, receipt + 3, &approval));
+    let items = warnings();
+    assert_eq!(items.len(), 2, "같은 턴 접수가 별도 승인을 가리지 않는다");
+    assert!(items.iter().any(|i| i.event == EVENT && i.summary.contains("답변 8행")));
+}
+
 #[tokio::test]
 async fn question_guard_checks_open_card_guidance_and_separate_approval_at_turn_end() {
     use crate::question_guard::{EVENT, STALE_EVENT};

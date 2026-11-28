@@ -1133,6 +1133,7 @@ fn observed_open_card_guidance_follows_one_card_across_explanations() {
             markdown: &markdown,
             replacements: &HashMap::new(),
             cards: &cards,
+            decision_boundaries: HashSet::new(),
             reply_ids: Vec::new(),
         };
         let line = text.lines().count();
@@ -1223,4 +1224,73 @@ fn observed_two_card_guidance_names_the_numbered_cards() {
     assert_eq!(stale.stale.unwrap().refs, [("q-4843".into(), CardState::Open), ("q-4844".into(), CardState::Closed)]);
     cards.remove("q-4844");
     assert!(inspect(text, &cards).missing.is_some());
+}
+
+// 11-28 기록에서 경고 구절과 카드 배치를 보존하고 설명과 링크 주소를 재구성했다.
+const NOV_28_SINGLE: &str = concat!(
+    "시안을 이대로 확정할지 정해 주세요.\n\n",
+    "**정해 주실 것**\n",
+    "- 시안 확정 여부 — [q-5197 질문](#question=q-5197)",
+);
+const NOV_28_MULTIPLE: &str = concat!(
+    "착지 전에 정해 주실 것이 세 가지 있습니다.\n\n",
+    "1. [첫 질문](#question=q-5198) — 수리 범위\n",
+    "2. 검증 범위 — `q-5199`\n",
+    "3. [셋째 질문](#question=q-5200) — 적용 순서",
+);
+
+#[test]
+fn november_28_decision_introductions_follow_their_card_list() {
+    let mut cards = ["q-5197", "q-5198", "q-5199", "q-5200"]
+        .into_iter()
+        .map(|id| (id.into(), CardState::Open))
+        .collect::<HashMap<_, _>>();
+    for text in [
+        NOV_28_SINGLE.to_owned(),
+        NOV_28_MULTIPLE.to_owned(),
+        NOV_28_MULTIPLE.replace("검증 범위 — `q-5199`", "검증 범위\n   [검증 질문](#question=q-5199)"),
+        NOV_28_MULTIPLE
+            .replace("[첫 질문](#question=q-5198)", "`q-5198`")
+            .replace("[셋째 질문](#question=q-5200)", "`q-5200`"),
+    ] {
+        let result = inspect(&text, &cards);
+        assert!(result.missing.is_none() && result.stale.is_none(), "{text}: {:?} {:?}", result.missing, result.stale);
+    }
+    cards.insert("q-5197".into(), CardState::Answered);
+    let answered = inspect(NOV_28_SINGLE, &cards);
+    assert!(answered.missing.is_none());
+    assert_eq!(answered.stale.unwrap().refs, [("q-5197".into(), CardState::Answered)]);
+    cards.insert("q-5199".into(), CardState::Closed);
+    let closed = inspect(NOV_28_MULTIPLE, &cards);
+    assert!(closed.missing.is_none());
+    assert!(closed.stale.unwrap().refs.contains(&("q-5199".into(), CardState::Closed)));
+    let partial = inspect(&NOV_28_MULTIPLE.replace("[셋째 질문](#question=q-5200) — ", ""), &cards);
+    assert!(partial.missing.is_some() && partial.stale.is_some());
+}
+
+#[test]
+fn november_28_decision_introductions_keep_missing_cards_and_separate_approvals_visible() {
+    let cards = ["q-5197", "q-5198", "q-5199", "q-5200"]
+        .into_iter()
+        .map(|id| (id.into(), CardState::Open))
+        .collect::<HashMap<_, _>>();
+    for (text, line) in [
+        ("두 게임 결함을 할 일로 만들지 정해 주세요.".into(), 1),
+        (NOV_28_MULTIPLE.replace(" — `q-5199`", ""), 1),
+        (NOV_28_MULTIPLE.replace("q-5199", "q-5198"), 1),
+        (NOV_28_MULTIPLE.replace("q-5199", "q-9999"), 1),
+        (NOV_28_MULTIPLE.replace('\n', "\r\n").replace("세 가지", "네 가지"), 1),
+        (NOV_28_SINGLE.replace("**정해 주실 것**", "## 지난 작업"), 1),
+        (NOV_28_SINGLE.replace("시안 확정 여부 —", "시안 확정 여부입니다.\n- 과거 기록 —"), 1),
+        (format!("{NOV_28_SINGLE}\n\n브랜치 삭제 승인 여부를 알려 주세요."), 6),
+        (format!("{NOV_28_SINGLE}\n\n## 배포\n\n승인 여부를 알려 주세요."), 8),
+        (format!("브랜치 삭제 승인 여부를 알려 주세요.\n\n{NOV_28_MULTIPLE}"), 1),
+        (NOV_28_MULTIPLE.replace("검증 범위 — `q-5199`", "검증 범위를 정해 주세요."), 1),
+    ] {
+        assert_eq!(inspect(&text, &cards).missing.map(|e| e.line), Some(line), "{text}");
+    }
+    let interposed = NOV_28_SINGLE.replace("**정해 주실 것**\n", "브랜치 삭제 승인 여부를 알려 주세요.\n\n");
+    let evidence = inspect(&interposed, &cards).missing.unwrap();
+    assert_eq!(evidence.line, 1);
+    assert!(evidence.fresh, "같은 턴의 접수가 목록 사이에 끼어든 별도 승인을 가리지 않는다");
 }
