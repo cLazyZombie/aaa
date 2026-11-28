@@ -78,6 +78,15 @@ Local CLI의 기존 조작과 coordinator의 파일 직접 편집은 그대로�
 `RoutineView`·`AutomationDoc`·`AutomationTrashEntry`의 선택 칸 `web_read_only_reason`이 host 판정을 전한다.
 옛 host가 이 칸을 생략하면 기존 화면을 유지한다. FRONT_API 1.106·AGENT_LINK 1.11을 유지한다.
 
+coordinator는 `idle-audit`만 처리한 턴에 새로 알릴 일이 없으면 `aaa inbox done <id>`로 끝내고
+`[aaa idle-audit done]`만 출력한다. aaa 대화 보기와 `aaa pane chat`은 coordinator의 단독 종료 표지를 생략한다.
+하네스의 터미널과 원본 대화 기록에는 표지가 남을 수 있다. 점검 실패·새 오류·새로 필요한 결정·답 접수와
+사용자가 직접 물은 결과는 채팅에서 확인한다.
+
+프로젝트 폴더에서 `aaa inbox list --all`의 `routine idle-audit due` 행이 `끝남`이면 coordinator가 처리한 점검이다.
+`봄`이나 `새것`이면 처리가 남아 있다. 자동화 실행 원장의 성공은 inbox 안내 생성까지의 결과다.
+기존 프로젝트에는 `aaa doctor files --fix`로 coordinator 안내를 갱신한다.
+
 ## 순수 TOML 규칙
 
 `automations/<이름>.toml` 한 파일이 조건 하나와 동작 하나다. 옛 `routines/*.md`도 계속 읽는다. 같은 이름이 두 폴더에 있으면 둘 다 config-error가 되어 실행하지 않는다. 앞머리 없는 본문 md는 규칙으로 읽지 않는다. 오류는 `automations/check.toml:4:12 on.git.branches: …`처럼 파일·줄·열·칸을 포함한다.
