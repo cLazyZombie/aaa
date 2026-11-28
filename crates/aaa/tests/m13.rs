@@ -18,6 +18,8 @@ mod automation_start;
 mod deployment_trace;
 #[path = "m13/design_branch.rs"]
 mod design_branch;
+#[path = "m13/idle_audit.rs"]
+mod idle_audit;
 #[path = "m13/instance.rs"]
 mod instance;
 mod lab;

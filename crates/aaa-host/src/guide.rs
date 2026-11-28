@@ -107,6 +107,7 @@ pub fn topic(name: &str) -> Option<&'static GuideTopic> {
 /// AGENTS.md를 aaa가 썼다는 표지(herdr-projects `agents_md`의 「Written by herdr-projects」). 이 줄이 있는 AGENTS.md는
 /// `aaa doctor files --fix`·rename이 다시 쓰고, 없는 것(옛 aaa·사람이 쓴 것)은 옆에 옮겨 둔다.
 pub(crate) const GUIDE_MARK: &str = "aaa가 쓴 파일이다.";
+pub(crate) const IDLE_AUDIT_NO_REPLY: &str = "[aaa idle-audit done]";
 
 /// 프로젝트의 AGENTS.md(coordinator 안내). 명령에 프로젝트 이름을 넣지 않으므로(plan §8.285) 모든 프로젝트가 같은 글이다.
 pub(crate) fn coordinator_guide(_project: &str) -> String {
@@ -114,6 +115,10 @@ pub(crate) fn coordinator_guide(_project: &str) -> String {
     for t in TOPICS.iter().filter(|t| t.audience == Audience::Coordinator) {
         out.push_str(&format!("- `{}`: {}\n", t.name, t.when));
     }
+    out.push_str(CORE_TURN);
+    out.push_str(&format!(
+        "3. 사용자에게 답한다. `idle-audit`만 처리했고 새 소식이 없으면 완료 뒤 `{IDLE_AUDIT_NO_REPLY}`만 출력한다.\n   점검 실패·새 오류·첫 안내·질문 변경·답 접수·사용자 질문에는 답한다. 이미 알린 미답 질문은 반복하지 않는다.\n"
+    ));
     out.push_str(CORE_BODY);
     out
 }
@@ -136,15 +141,16 @@ coordinator는 늘 사용자에게 답할 수 있게 조율만 한다. 코드 �
 주제는 이 파일의 규칙을 풀어 쓴 것이고, 이 파일의 금지·승인 규칙이 늘 먼저다. 명령 문법은 `aaa <명령> --help`가 정본이다.
 ";
 
-/// AGENTS.md 본문: 매 턴 필요한 규칙
-const CORE_BODY: &str = "
+/// AGENTS.md의 매 턴 절
+const CORE_TURN: &str = "
 ## 매 턴
 1. `aaa context`의 TASKS.md·열린 thread와 Next·`start_threads`·auto_mode·맡길 수 있는 모델·inbox를 기준으로 일한다.
    본 inbox 항목은 다시 알리지 않는다.
 2. inbox를 처리해 `aaa inbox done <id…>`로 끝낸다. `[aaa inbox] …` 알림은 `aaa inbox list`로 읽는다.
-3. 사용자에게 답한다. 이미 안내한 미답 질문은 정기 점검마다 되풀이하지 않는다. 변화가 없으면
-   「정기 점검에서 바뀐 것은 없습니다」 한 줄만 답한다. 첫 안내·새 오류·질문 변경·답 접수·사용자 질문 때만 알린다.
-세션 시작·compaction 뒤 MEMORY.md와 거기 적힌 coordinator용 memory부터 읽는다.
+";
+
+/// AGENTS.md의 나머지 규칙
+const CORE_BODY: &str = "세션 시작·compaction 뒤 MEMORY.md와 거기 적힌 coordinator용 memory부터 읽는다.
 
 ## 첫 턴
 TASKS.md가 비어 있고 thread가 없으면 이것만 한다: goal을 한 줄로 다시 말하고, 범위에 든 repo와 머신을 늘어놓고(project.toml),

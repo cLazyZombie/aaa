@@ -976,9 +976,10 @@ impl Host {
             FrontRequest::PaneChat { pane, thinking, compact, commands, before } => {
                 let (id, mid) = self.resolve_pane(&pane)?;
                 // 보기 범위(§8.25)는 pane 보기와 같다
-                if self.pane_view_of(&id, role).is_none() {
-                    return Err(err(ErrorCode::NotFound, format!("pane이 없다: {pane}")));
-                }
+                let coordinator = self
+                    .pane_view_of(&id, role)
+                    .map(|view| view.coordinator_project.is_some() || view.role == Some(aaa_proto::Role::Coordinator))
+                    .ok_or_else(|| err(ErrorCode::NotFound, format!("pane이 없다: {pane}")))?;
                 let (harness, transcript, harness_session) = {
                     let i = self.inner.lock().unwrap();
                     let p = i.panes.get(&id).ok_or_else(|| err(ErrorCode::NotFound, "pane이 없다"))?;
@@ -1016,7 +1017,14 @@ impl Host {
                     })
                     .await?
                 {
-                    AgentResponse::Chat { messages, truncated, before, history } => {
+                    AgentResponse::Chat { mut messages, truncated, before, history } => {
+                        if coordinator {
+                            // 안내에서 정한 종료 표지만 생략한다. agent 원본과 페이지 위치는 보존한다.
+                            messages.retain(|message| {
+                                message.role != aaa_proto::ChatRole::Assistant
+                                    || message.text.trim() != guide::IDLE_AUDIT_NO_REPLY
+                            });
+                        }
                         Ok(FrontResponse::Chat(aaa_proto::ChatView {
                             pane: id,
                             harness,

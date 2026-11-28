@@ -1783,14 +1783,15 @@ async fn chat_pages_relay_boundaries_without_reinterpreting_them_and_gate_old_ag
             // 명령 줄(plan §8.323)도 청한 front에만
             assert!(commands);
             assert_eq!(before.as_deref(), asked);
+            let message = |text: &str| ChatMessage {
+                id: history.map(|_| text.into()),
+                role: ChatRole::Assistant,
+                text: text.into(),
+                pending: false,
+                receipt: None,
+            };
             let reply = AgentResponse::Chat {
-                messages: vec![ChatMessage {
-                    id: history.map(|_| text.into()),
-                    role: ChatRole::Assistant,
-                    text: text.into(),
-                    pending: false,
-                    receipt: None,
-                }],
+                messages: vec![message(text), message(crate::guide::IDLE_AUDIT_NO_REPLY)],
                 truncated: cursor.is_some(),
                 before: cursor.map(str::to_string),
                 history: history.map(str::to_string),
@@ -1808,7 +1809,9 @@ async fn chat_pages_relay_boundaries_without_reinterpreting_them_and_gate_old_ag
     .enumerate()
     {
         if index == 1 {
-            h.inner.lock().unwrap().machines.get_mut("m").unwrap().features.push("chat_pages.v1".into());
+            let mut inner = h.inner.lock().unwrap();
+            inner.machines.get_mut("m").unwrap().features.push("chat_pages.v1".into());
+            inner.panes.get_mut("s").unwrap().info.role = Some(aaa_proto::Role::Coordinator);
         }
         let response = h
             .call(
@@ -1827,6 +1830,11 @@ async fn chat_pages_relay_boundaries_without_reinterpreting_them_and_gate_old_ag
         let FrontResponse::Chat(view) = response else { panic!("chat 응답이 아니다") };
         assert_eq!(view.before.as_deref(), expected_cursor);
         assert_eq!(view.messages[0].text, expected_text);
+        if index == 0 {
+            assert_eq!(view.messages[1].text, crate::guide::IDLE_AUDIT_NO_REPLY);
+        } else {
+            assert_eq!(view.messages.len(), 1, "coordinator 대화는 단독 종료 표지를 생략한다");
+        }
         assert_eq!(view.truncated, expected_cursor.is_some());
         assert_eq!(view.history.as_deref(), if index == 0 { None } else { Some("file") });
     }
