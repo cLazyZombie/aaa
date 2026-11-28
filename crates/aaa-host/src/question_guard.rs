@@ -199,7 +199,13 @@ fn prose(line: &str) -> String {
         .unwrap()
     });
     let guidance_removed = CHAT_DEPLOY.replace_all(line, |c: &regex::Captures<'_>| " ".repeat(c[0].len()));
-    let unquoted = QUOTES.replace_all(&guidance_removed, "");
+    let unquoted = QUOTES.replace_all(&guidance_removed, |c: &regex::Captures<'_>| {
+        c[0].strip_prefix('`')
+            .and_then(|s| s.strip_suffix('`'))
+            .filter(|s| aaa_proto::canonical_short_id(s, 'q').is_some())
+            .unwrap_or_default()
+            .to_owned()
+    });
     INDIRECT.replace_all(&unquoted, "$1").into_owned()
 }
 
@@ -221,17 +227,17 @@ struct ListLine {
     follows_card_link: bool,
 }
 
-struct OrderedList {
+struct List {
     start: usize,
     end: usize,
-    first_number: u64,
+    first_number: Option<u64>,
     items: Vec<usize>,
 }
 
 #[derive(Default)]
 struct Markdown {
     list_lines: HashMap<usize, ListLine>,
-    ordered: Vec<OrderedList>,
+    lists: Vec<List>,
     item_cards: HashMap<usize, Vec<String>>,
     headings: HashSet<usize>,
     omitted: HashSet<usize>,
@@ -258,12 +264,12 @@ fn markdown(text: &str) -> Markdown {
             }
             Event::End(TagEnd::BlockQuote(_) | TagEnd::CodeBlock | TagEnd::Heading(_)) => excluded -= 1,
             Event::Start(Tag::List(ordinal)) => {
-                let list = ordinal.filter(|_| excluded == 0).map(|first_number| {
-                    let index = markdown.ordered.len();
-                    markdown.ordered.push(OrderedList {
+                let list = (excluded == 0).then(|| {
+                    let index = markdown.lists.len();
+                    markdown.lists.push(List {
                         start: line_at(span.start),
                         end: line_at(span.end.saturating_sub(1)),
-                        first_number,
+                        first_number: ordinal,
                         items: Vec::new(),
                     });
                     index
@@ -282,7 +288,7 @@ fn markdown(text: &str) -> Markdown {
                 if let Some(Some(list)) = lists.last()
                     && excluded == 0
                 {
-                    markdown.ordered[*list].items.push(line);
+                    markdown.lists[*list].items.push(line);
                 }
                 items.push(ListItem { line, indent, has_link: false });
             }
@@ -326,6 +332,11 @@ fn heading(line: &str, markdown_heading: bool) -> Option<&str> {
     let line = line.trim_start();
     (markdown_heading || line.starts_with("**") && line.ends_with("**"))
         .then(|| line.trim_matches('*').trim_start_matches('#').trim())
+}
+
+fn decision_heading(title: &str) -> bool {
+    let title = title.trim_end_matches('#').trim_end().trim_end_matches([':', '：']).trim_end();
+    matches!(title, "정해 주실 것" | "정할 것" | "결정할 것")
 }
 
 /// 인용·코드를 제외하고 제목과 문단의 연결을 보존한다.
@@ -407,6 +418,19 @@ struct Request {
     offset: usize,
     scope: Range<usize>,
     fresh_at: Option<usize>,
+}
+
+/// 결정 목록을 여는 구절과, 명시했다면 목록에 있어야 하는 항목 수를 찾는다.
+fn decision_intro(request: &Request, text: &str) -> Option<Option<usize>> {
+    static COUNT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"정해\s*주실\s*것(?:은|이)?\s*(?<count>[0-9]+|한|두|세|네|다섯|여섯|일곱|여덟|아홉)\s*(?:가지|개)")
+            .unwrap()
+    });
+    let clause = &text[request.scope.clone()];
+    if request.rule == "required_information" && clause.contains("정해 주실 것") {
+        return Some(COUNT.captures(clause).map(|c| card_count(&c["count"])));
+    }
+    (request.rule == "request" && text[request.offset..request.scope.end].starts_with("정해")).then_some(Some(1))
 }
 
 fn requests(text: &str, required: bool, previous_block: Option<&str>) -> Vec<Request> {
@@ -645,6 +669,12 @@ fn card_count(count: &str) -> usize {
         "하나" | "한" | "한개" => 1,
         "둘" | "두" | "두개" => 2,
         "셋" | "세" | "세개" => 3,
+        "네" => 4,
+        "다섯" => 5,
+        "여섯" => 6,
+        "일곱" => 7,
+        "여덟" => 8,
+        "아홉" => 9,
         _ => count.trim_end_matches('개').parse().unwrap_or(usize::MAX),
     }
 }
@@ -653,6 +683,7 @@ enum CardLink {
     Mentioned(Vec<String>),
     Guidance { expected: usize, ids: Vec<String> },
     Supplementary(Vec<String>),
+    DecisionList { ids: Vec<String>, complete: bool },
     SeparateRequest,
 }
 
@@ -667,6 +698,9 @@ impl CardLink {
             Self::Guidance { expected, ids } if ids.len() == expected => resolve(ids),
             Self::Supplementary(ids) if matches!(ids.as_slice(), [id] if cards.get(id) == Some(&CardState::Open)) => {
                 resolve(ids)
+            }
+            Self::DecisionList { ids, .. } => {
+                Some(ids.into_iter().filter_map(|id| cards.get(&id).map(|&state| (id, state))).collect())
             }
             _ => None,
         };
@@ -684,6 +718,7 @@ struct CardLinks<'a> {
     markdown: &'a Markdown,
     replacements: &'a HashMap<String, String>,
     cards: &'a HashMap<String, CardState>,
+    decision_boundaries: HashSet<usize>,
     reply_ids: Vec<String>,
 }
 
@@ -731,9 +766,13 @@ impl CardLinks<'_> {
             .map_or(block.line, |b| b.line)
     }
 
-    fn preceding_numbered_list(&self, index: usize, line: usize) -> Option<&OrderedList> {
+    fn preceding_numbered_list(&self, index: usize, line: usize) -> Option<&List> {
         let topic_start = self.topic_start(index);
-        self.markdown.ordered.iter().rev().find(|list| list.start >= topic_start && list.end < line)
+        self.markdown
+            .lists
+            .iter()
+            .rev()
+            .find(|list| list.first_number.is_some() && list.start >= topic_start && list.end < line)
     }
 
     fn numbered_item_id(&self, index: usize, item: usize) -> Option<String> {
@@ -759,6 +798,63 @@ impl CardLinks<'_> {
             result.push(id);
         }
         result
+    }
+
+    fn source_line(&self, line: usize) -> Option<&str> {
+        let index = self.blocks.partition_point(|b| b.line <= line).checked_sub(1)?;
+        self.blocks[index].text.lines().nth(line - self.blocks[index].line)
+    }
+
+    fn next_source_line(&self, line: usize) -> Option<usize> {
+        if self.source_line(line + 1).is_some() {
+            return Some(line + 1);
+        }
+        self.blocks.get(self.blocks.partition_point(|b| b.line <= line)).map(|b| b.line)
+    }
+
+    /// 다음 목록의 각 항목에서 카드 하나를 받는다. 새 제목이나 다른 문단의 카드는 빌리지 않는다.
+    fn following_decisions(&self, index: usize, line: usize, expected: Option<usize>) -> Option<CardLink> {
+        if self.markdown.list_lines.contains_key(&line) || self.blocks[index].question_group.is_some() {
+            return None;
+        }
+        let next = self.next_source_line(line)?;
+        let next_text = self.source_line(next)?;
+        let presentation = heading(next_text, self.markdown.headings.contains(&next));
+        let start = match presentation {
+            Some(title) if decision_heading(title) => self.next_source_line(next)?,
+            Some(_) if self.markdown.headings.contains(&next) => return None,
+            _ => next,
+        };
+        let list = self.markdown.lists.iter().find(|list| list.start == start);
+        let items = if let Some(list) = list {
+            list.items.as_slice()
+        } else {
+            let item = self.source_line(start)?.trim_start_matches([' ', '*', '_']);
+            if !item.starts_with(['[', '<']) && !["q-", "aaa:question/", "https://"].iter().any(|p| item.starts_with(p))
+            {
+                return None;
+            }
+            std::slice::from_ref(&start)
+        };
+        let mut ids = Vec::new();
+        for &item in items {
+            let mut item_ids = self.source_line(item).map_or_else(Vec::new, |text| self.ids(text));
+            if item_ids.is_empty()
+                && let Some(next) = self.next_source_line(item)
+                && self.markdown.list_lines.get(&next).is_some_and(|line| line.item_line == item)
+                && let Some(text) = self.source_line(next)
+            {
+                item_ids = self.ids(text);
+            }
+            if let [id] = item_ids.as_slice()
+                && self.cards.contains_key(id)
+                && !ids.contains(id)
+            {
+                ids.push(id.clone());
+            }
+        }
+        let complete = ids.len() == items.len() && expected.is_none_or(|count| ids.len() == count);
+        Some(CardLink::DecisionList { ids, complete })
     }
 
     /// 선택지 제목 앞의 해설을 건너뛰고 그 주제를 연 "→ 질문" 링크에만 연결한다.
@@ -794,7 +890,7 @@ impl CardLinks<'_> {
         let item = if let Some(number) = pick.name("number") {
             let list = self.preceding_numbered_list(index, line)?;
             let number = number.as_str().parse::<u64>().ok()?;
-            let offset = usize::try_from(number.checked_sub(list.first_number)?).ok()?;
+            let offset = usize::try_from(number.checked_sub(list.first_number?)?).ok()?;
             *list.items.get(offset)?
         } else {
             self.markdown.list_lines.get(&line)?.item_line
@@ -822,7 +918,32 @@ impl CardLinks<'_> {
             own = self.ids(&block.text[intro..end]);
         }
         // 기존 카드의 빠른 응답은 명시한 카드의 증거를 없애지 않는다.
-        if fresh || own.iter().any(|id| !self.cards.contains_key(id)) {
+        if fresh {
+            return CardLink::Mentioned(own);
+        }
+        let intro = decision_intro(request, prose);
+        if let Some(expected) = intro {
+            let at_line_end = prose[..request.scope.end].ends_with('\n')
+                || prose[request.scope.end..].lines().next().is_none_or(|tail| tail.trim().is_empty());
+            if own.is_empty()
+                && self.prior_selection_ids(index, request.scope.start, line).is_empty()
+                && at_line_end
+                && let Some(link) = self.following_decisions(index, line, expected)
+            {
+                return link;
+            }
+            if !own.is_empty()
+                && (request.rule == "required_information" || decision_details(&prose[request.scope.clone()]))
+            {
+                let complete =
+                    expected.is_none_or(|count| own.len() == count) && own.iter().all(|id| self.cards.contains_key(id));
+                return CardLink::DecisionList { ids: own, complete };
+            }
+            if request.rule == "required_information" && expected.is_some() {
+                return CardLink::SeparateRequest;
+            }
+        }
+        if own.iter().any(|id| !self.cards.contains_key(id)) {
             return CardLink::Mentioned(own);
         }
         if own.is_empty() {
@@ -869,6 +990,12 @@ impl CardLinks<'_> {
 
         let earlier = self.prior_selection_ids(index, request.scope.start, line);
         let known = |id: &String| self.cards.contains_key(id);
+        let next_decision = self.blocks[index + 1..]
+            .iter()
+            .enumerate()
+            .take_while(|(_, block)| same_section(block))
+            .map(|(i, _)| index + 1 + i)
+            .find(|i| self.decision_boundaries.contains(i));
         let mut linked = Vec::new();
         // 질문 뒤에 붙인 카드 목록은 연결한다. 이미 등장한 카드로 뒤의 별개 결정을 덮지 않는다.
         if is_choices || earlier.is_empty() && !has_next {
@@ -877,7 +1004,10 @@ impl CardLinks<'_> {
                 self.ids(&block.text[request.scope.end..])
                     .into_iter()
                     .chain(
-                        self.blocks[index + 1..].iter().take_while(|b| same_section(b)).flat_map(|b| self.ids(&b.text)),
+                        self.blocks[index + 1..next_decision.unwrap_or(self.blocks.len())]
+                            .iter()
+                            .take_while(|b| same_section(b))
+                            .flat_map(|b| self.ids(&b.text)),
                     )
                     .filter(known),
             );
@@ -933,7 +1063,7 @@ impl CardLinks<'_> {
         // 그 턴에서 앞 카드를 실제로 올렸어도 뒤의 별개 승인은 새 카드가 필요하다.
         if linked.is_empty() && (request.rule == "question" || is_request && decision_details(clause)) {
             let described = || self.described_choice_ids(index).is_some_and(|ids| ids.iter().any(known));
-            if !earlier.is_empty() || described() {
+            if !earlier.is_empty() || described() || intro.is_some() && next_decision.is_some() {
                 return CardLink::SeparateRequest;
             }
         }
@@ -962,12 +1092,6 @@ fn inspect(text: &str, cards: &HashMap<String, CardState>, replacements: &HashMa
         mask_withdrawn_card(&mut block.text, next, cards);
     }
 
-    let mut links = CardLinks { blocks: &blocks, markdown: &markdown, replacements, cards, reply_ids: Vec::new() };
-    let refs = blocks.iter().flat_map(|b| links.ids(&b.text)).filter(|id| cards.contains_key(id));
-    let mut reply_ids = Vec::new();
-    extend_unique(&mut reply_ids, refs);
-    links.reply_ids = reply_ids;
-
     let required_sections = blocks
         .iter()
         .filter(|b| {
@@ -977,23 +1101,55 @@ fn inspect(text: &str, cards: &HashMap<String, CardState>, replacements: &HashMa
         })
         .map(|b| b.section)
         .collect::<HashSet<_>>();
+    let request_blocks = blocks
+        .iter()
+        .enumerate()
+        .map(|(index, block)| {
+            let previous = index.checked_sub(1).map(|i| &blocks[i]).filter(|prev| prev.section == block.section);
+            let prose = request_prose(&block.text);
+            let requests =
+                requests(&prose, required_sections.contains(&block.section), previous.map(|b| b.text.as_str()));
+            (prose, requests)
+        })
+        .collect::<Vec<_>>();
+    let decision_boundaries = request_blocks
+        .iter()
+        .enumerate()
+        .filter(|(index, (prose, requests))| {
+            blocks[*index].question_group.is_none()
+                && requests.iter().any(|r| {
+                    r.rule == "question"
+                        || r.rule == "request" && decision_details(&prose[r.scope.clone()])
+                        || decision_intro(r, prose).is_some()
+                })
+        })
+        .map(|(index, _)| index)
+        .collect();
+    let mut reply_ids = Vec::new();
+    extend_unique(
+        &mut reply_ids,
+        blocks.iter().flat_map(|b| answer_ids(&b.text, replacements)).filter(|id| cards.contains_key(id)),
+    );
+    let links = CardLinks { blocks: &blocks, markdown: &markdown, replacements, cards, decision_boundaries, reply_ids };
+
     let mut result = Inspection::default();
-    for (index, block) in blocks.iter().enumerate() {
-        let previous =
-            blocks[..index].last().filter(|prev| prev.section == block.section).map(|prev| prev.text.as_str());
-        let prose = request_prose(&block.text);
-        let requests = requests(&prose, required_sections.contains(&block.section), previous);
+    let mut linked_decision = false;
+    for (index, (block, (prose, requests))) in blocks.iter().zip(&request_blocks).enumerate() {
         for (i, request) in requests.iter().enumerate() {
             let line = block.line + block.text[..request.offset].bytes().filter(|b| *b == b'\n').count();
             let has_next = requests[i + 1..].iter().any(|next| next.rule != "choices");
-            let link = links.link(index, request, &prose, line, has_next);
-            let selection = matches!(link, CardLink::Guidance { .. });
+            let link = links.link(index, request, prose, line, has_next);
+            let selection = matches!(link, CardLink::Guidance { .. } | CardLink::DecisionList { .. });
+            let incomplete = matches!(&link, CardLink::DecisionList { complete: false, .. });
+            linked_decision |= matches!(&link, CardLink::DecisionList { ids, .. } if !ids.is_empty());
             let evidence = link.evidence(request, line, cards);
-            if evidence.refs.is_empty() {
+            if evidence.refs.is_empty() || incomplete {
+                let evidence = Evidence { refs: Vec::new(), fresh: evidence.fresh || incomplete, ..evidence };
                 if result.missing.as_ref().is_none_or(|previous| evidence.fresh && !previous.fresh) {
                     result.missing = Some(evidence);
                 }
-            } else if evidence
+            }
+            if evidence
                 .refs
                 .iter()
                 .any(|(_, state)| *state == CardState::Closed || selection && *state == CardState::Answered)
@@ -1001,6 +1157,10 @@ fn inspect(text: &str, cards: &HashMap<String, CardState>, replacements: &HashMa
                 result.stale.get_or_insert(evidence);
             }
         }
+    }
+    // 앞 목록의 접수로 같은 턴에 함께 쓴 별개 승인까지 면제하지 않는다.
+    if linked_decision && let Some(missing) = &mut result.missing {
+        missing.fresh = true;
     }
     result
 }

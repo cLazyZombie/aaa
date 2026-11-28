@@ -4834,6 +4834,7 @@ ci-local build는 Windows에서 `cargo build --release --locked -p aaa --bin aaa
 
 ## coordinator 질문 카드 누락 감지(t-1152, §8.509)
 
+- [열린 질문 카드 목록의 누락 경고 회귀](testing-question-guard-t2295.md)
 - `turn_reply::tests::both_harnesses_only_publish_completed_main_turns`는 Codex 완료 사건과 Claude 턴 길이 사건을 통해 실제 최종 답만 고르고 도구·하위 agent·중복 완료를 제외한다. `plan::tests::turn_replies_follow_complete_appends_without_plan_changes`는 실제 JSONL을 반만 append한 상태와 완성한 상태를 구별하고, 계획 값이 그대로여도 완료 답을 수집하며 Claude `end_turn`을 성급히 완료로 보내지 않는지 검사한다. 두 시험은 중간 질문·부분 쓰기를 최종 질문으로 잘못 알리거나 계획 변화가 없어 누락하는 회귀를 막기 위해 필요하다.
 - `question_guard::tests::user_decisions_are_distinct_from_quotes_and_existing_cards`는 한국어·영어 질문, 조건부 제안·선택 요청·A/B, 코드 fence·인용·간접 보고, 열린 q-ID의 0채움 별칭·닫힌 q-ID·별도 문단의 새 질문을 대조한다. 필요한 이유는 단순 물음표 검색과 메시지 전체 링크 면제가 만드는 오탐·누락을 막기 위해서다.
 - `post::tests::question_guard_warns_once_for_both_coordinators_without_changing_turn_or_pushing`와 `question_guard_matches_the_turn_and_checks_existing_card_links`는 실제 Host·DB·post/질문 카드 owner를 쓴다. Claude·Codex 모두 같은 턴의 열린 카드만 인정하고, 이전 턴·다른 머신·worker·이미 답한 링크·역순/중복 완료를 구별한다. 입력 상태·seen과 외부 push가 바뀌지 않음을 검사한다. 실제 접수와 화면상의 글을 혼동하지 않고 재연결 중복과 기존 질문 흐름을 지키는 데 필요하다.
