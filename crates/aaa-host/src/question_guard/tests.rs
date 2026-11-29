@@ -1294,3 +1294,85 @@ fn november_28_decision_introductions_keep_missing_cards_and_separate_approvals_
     assert_eq!(evidence.line, 1);
     assert!(evidence.fresh, "같은 턴의 접수가 목록 사이에 끼어든 별도 승인을 가리지 않는다");
 }
+
+// 11-29 감사가 가리킨 행의 문구와 카드 배치를 보존했다. 링크 주소와 앞뒤 설명은 줄였다.
+const NOV_29_DECISION: &str = concat!(
+    "**정해 주실 것**\n",
+    "- 「최적화 뒤에 비주얼 전수 검사」로 맡기셨는데, 그 사이 지역 배치가 시작되어 아직 검수 중입니다.\n",
+    "- [q-5240 질문](#question=q-5240): **A 지역 배치 착지 뒤 시작**을 추천합니다.",
+);
+const NOV_29_ABOVE: &str = concat!(
+    "**정할 것**\n",
+    "1. [q-5258 질문](#question=q-5258): 활엽수를 어느 판으로 갈지예요.\n",
+    "2. [q-5259 질문](#question=q-5259): 할 일 초안 13개를 어떻게 만들지예요.\n\n",
+    "보고서에 항목마다 1:1로 자른 근거 그림이 있으니, 위 링크에서 보고 답해 주세요.",
+);
+const NOV_29_CARD_COMMENT: &str = concat!(
+    "**정해 주실 것**\n",
+    "- [q-5217 질문](#question=q-5217): 풀밭에서 걸을 때 풀이 헤쳐지는 모습입니다.\n",
+    "  - **A 풀숲 무리 더하기**를 추천합니다.\n",
+    "- 베기 영상이 질문 안에 있습니다. 세기나 빠르기에 고칠 점이 있으면 답에 적어 주세요.",
+);
+
+#[test]
+fn november_29_open_card_guidance_matches_the_audited_request() {
+    let cases = [
+        ("q-5217", NOV_29_CARD_COMMENT),
+        ("q-5240", NOV_29_DECISION),
+        ("q-5259", NOV_29_ABOVE),
+        ("q-5293", "- [질문](#question=q-5293): 이 시안을 통과시킬지예요. 좋으면 **A**를 골라 주세요."),
+        ("q-5295", "[질문](#question=q-5295): 고친 판을 통과시킬지예요. 좋으면 **A**를 골라 주세요."),
+        ("q-5305", "**답할 것:** [질문](#question=q-5305), 밤 달 그림자를 얼마나 짙게 할지 정해 주세요."),
+        ("q-5308", "**답할 것:** [질문](#question=q-5308), 큰 바위 무더기를 주인공이 지나가게 둘지 정해 주세요."),
+        ("q-5310", "**답할 것:** [질문](#question=q-5310), 유적에 주인공 키를 넘는 조각을 더할지 정해 주세요."),
+        (
+            "q-5322",
+            "**답할 것:** [질문](https://example.ts.net/#question=q-5322), 1366×768이나 맥북 2560×1600처럼 정수배로 나누어떨어지지 않는 해상도에서 픽셀을 어떻게 그릴지 골라 주세요.",
+        ),
+    ];
+    let mut unexpected = Vec::new();
+    for (id, text) in cases {
+        // 옆 카드가 있어도 빠진 대상 카드의 증거가 되지 않는다.
+        let mut cards = HashMap::from([("q-5258".into(), CardState::Open)]);
+        assert!(inspect(text, &cards).missing.is_some(), "{id}");
+        cards.insert(id.into(), CardState::Open);
+        let result = inspect(text, &cards);
+        if result.missing.is_some() || result.stale.is_some() {
+            unexpected.push(format!("{id}: {:?} {:?}", result.missing, result.stale));
+        }
+        let separate = format!("{text}\n\n브랜치 삭제 승인 여부를 알려 주세요.");
+        let result = inspect(&separate, &cards);
+        if result.missing.as_ref().map(|e| e.line) != Some(separate.lines().count()) {
+            unexpected.push(format!("{id} 별개 승인: {:?}", result.missing));
+        }
+        cards.insert(id.into(), CardState::Answered);
+        let result = inspect(text, &cards);
+        if result.missing.is_some() || result.stale.is_none() {
+            unexpected.push(format!("{id} 답함: {:?} {:?}", result.missing, result.stale));
+        }
+    }
+    assert!(unexpected.is_empty(), "{}", unexpected.join("\n"));
+}
+
+#[test]
+fn november_29_guidance_requires_its_own_card_and_complete_list() {
+    let cards = ["q-5240", "q-5258", "q-5259"].into_iter().map(|id| (id.into(), CardState::Open)).collect();
+    for text in [
+        NOV_29_DECISION.replace("아직 검수 중입니다.", "검수 전에 배포할까요?"),
+        NOV_29_DECISION.replace(
+            "「최적화 뒤에 비주얼 전수 검사」로 맡기셨는데, 그 사이 지역 배치가 시작되어 아직 검수 중입니다.",
+            "검수 범위입니다.",
+        ),
+        format!("{NOV_29_DECISION}\n- 삭제 승인 여부"),
+        NOV_29_ABOVE.replace("[q-5259 질문](#question=q-5259): ", ""),
+        NOV_29_ABOVE.replace("q-5259", "q-5258"),
+        NOV_29_ABOVE.replace("\n\n보고서에", "\n\n## 다른 작업\n\n보고서에"),
+        NOV_29_ABOVE.replace("\n\n보고서에", "\n\n다른 시안도 올렸습니다.\n\n보고서에"),
+        "**답할 것:** [질문](#question=q-5240), 시안 설명입니다. 배포 승인 여부를 알려 주세요.".into(),
+        "**답할 것:** [질문](#question=q-5240), 추가로 배포 승인 여부를 알려 주세요.".into(),
+        "[질문](#question=q-5240): 시안을 통과시킬지예요. 배포 승인 여부를 알려 주세요.".into(),
+        "[질문](#question=q-5240): 시안을 통과시킬지예요. 별도로 좋으면 A를 골라 주세요.".into(),
+    ] {
+        assert!(inspect(&text, &cards).missing.is_some(), "{text}");
+    }
+}

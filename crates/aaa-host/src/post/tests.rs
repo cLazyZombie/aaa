@@ -990,6 +990,82 @@ async fn question_guard_checks_open_card_guidance_and_separate_approval_at_turn_
     assert!(stale.summary.contains(&format!("{id} 닫힘·교체")));
 }
 
+/// 독립 요청과 thread 보고에서 발행한 카드가 다음 완료 턴에도 각각 열린 상태로 조회된다.
+#[tokio::test]
+async fn question_guard_november_29_looks_up_open_post_and_thread_cards_at_completion() {
+    use crate::question_guard::{EVENT, STALE_EVENT};
+    let (h, _lab) = coordinator_host();
+    let actor = "local:cli@coord";
+    let receipt = h.started_ms + 10;
+    let mut post = input(997);
+    post.to = "user".into();
+    post.topic = "user-action".into();
+    post.body = "## Questions\n### 1. 검수 시작 시점\n- A 착지 뒤\n- B 지금".into();
+    let sender = PostSender {
+        thread: None,
+        role: Role::Coordinator,
+        mission: None,
+        machine: "host".into(),
+        session: Some("coord".into()),
+        verified: "coordinator-pane".into(),
+    };
+    assert!(matches!(h.store_post("demo", sender, post, actor, None, receipt), PostResult::Accepted { .. }));
+    let post_id = h.user_requests("demo").unwrap().remove(0).question_id.unwrap();
+
+    let mut rec =
+        crate::orch::ThreadRec::starting("demo", "시안", "m", "fake", Role::Worker, aaa_proto::ThreadKind::Dir, 1);
+    rec.id = "t-0001".into();
+    rec.status = aaa_proto::ThreadStatus::Open;
+    rec.report_hash = Some("first".into());
+    rec.questions = h
+        .identify_questions(
+            "demo",
+            "thread",
+            &rec.id,
+            "first",
+            &aaa_proto::report_questions("## Questions\n### 1. 픽셀 표시 방식\n- A 정수배\n- B 최근접"),
+        )
+        .unwrap();
+    assert!(h.db.thread_import("demo", &rec.id, rec.status.as_str(), &serde_json::to_string(&rec).unwrap()).unwrap());
+    let thread_id = rec.questions[0].id.as_deref().unwrap();
+    let start = receipt + 1;
+    let open = h.question_catalog(false).unwrap();
+    for id in [&post_id, thread_id] {
+        assert!(open.iter().any(|q| q.project.as_deref() == Some("demo") && q.id == id));
+    }
+    assert!(!h.db.question_guard_posted("demo", "coord", start, start + 3).unwrap());
+
+    let warnings = || {
+        h.db.inbox_list(Some("demo"), false)
+            .unwrap()
+            .into_iter()
+            .filter(|i| matches!(i.event.as_str(), EVENT | STALE_EVENT))
+            .collect::<Vec<_>>()
+    };
+    let decision = format!(
+        "**정해 주실 것**\n- 먼저 맡기셨는데, 그 사이 지역 배치가 시작됐습니다.\n- [질문](#question={post_id}): 착지 뒤 시작을 추천합니다."
+    );
+    let guidance = format!("**답할 것:** [질문](#question={thread_id}), 픽셀을 어떻게 그릴지 골라 주세요.");
+    h.on_harness("m", completed_reply("claude", start, start, &decision));
+    h.on_harness("m", completed_reply("claude", start, start + 1, &guidance));
+    assert!(warnings().is_empty(), "{:?}", warnings());
+
+    let missing = format!("{guidance}\n\n브랜치 삭제 승인 여부를 알려 주세요.");
+    h.on_harness("m", completed_reply("claude", start, start + 2, &missing));
+    let items = warnings();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].event, EVENT);
+    assert!(items[0].summary.contains("답변 3행"));
+    h.inbox_finish_where("demo", |i| i.event == EVENT);
+
+    h.reply_by_id("demo", &post_id, Some("A"), None, "device:test").await.unwrap();
+    h.on_harness("m", completed_reply("claude", start, start + 3, &decision));
+    let items = warnings();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].event, STALE_EVENT);
+    assert!(items[0].summary.contains(&format!("{post_id} 답함")));
+}
+
 /// i-19078처럼 접수 뒤 빠르게 답해도 그 턴의 접수 증거는 남는다.
 #[tokio::test]
 async fn question_guard_keeps_accepted_post_evidence_after_a_fast_answer() {
