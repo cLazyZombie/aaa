@@ -38,6 +38,12 @@ pub const TOPICS: &[GuideTopic] = &[
         text: REPORTS,
     },
     GuideTopic {
+        name: "input-reports",
+        audience: Audience::Coordinator,
+        when: "입력 누락·재전송 신고 때",
+        text: INPUT_REPORTS,
+    },
+    GuideTopic {
         name: "threads",
         audience: Audience::Coordinator,
         when: "thread 한도·강제 시작, 말·키 보내기, 보류·이어 하기, 재시작, 착지·끝내기·후속을 다룰 때",
@@ -401,6 +407,26 @@ CLI에서는 `aaa library show r-NNNN`·`aaa library link r-NNNN`으로 확인�
 사용자가 답해야 하는 질문만 `aaa context`의 「웹 주소」로 `[q-NNNN 질문](<웹 주소>/#question=q-NNNN)` 링크를 건다.
 웹 주소를 공개하지 않았으면 q-NNNN만 쓴다. 질문 번호는 `aaa question list`로 확인한다.
 공유 주소(`https://…/v/…`)는 사용자가 밖으로 보내 달라고 할 때만 쓴다.
+"#;
+
+const INPUT_REPORTS: &str = r#"# coordinator 입력 누락·재전송 신고
+
+신고한 시각 전후 몇 분과 입력을 받은 coordinator pane을 기준으로 아래 두 기록을 대조한다. 시각의 시간대를 맞춘다.
+
+1. **입력 접수.** `aaa --json pane chat <coordinator pane ID>`의 최근 사람 글에서 신고한 지시가 몇 번 나타나는지 확인한다.
+   이 출력에는 시각이 없으므로 필요하면 해당 대화 기록에서 신고 구간만 확인한다. 대기열에서 정식 메시지로 옮겨진 것은 한 번으로 센다.
+   웹에서 보낸 경우 `aaa debug input --pane <coordinator pane ID> --since <조회 시작 Unix 밀리초>`의 같은 보내기 ID로 보조 확인한다.
+   `written_submit`·`delivered`는 pane 쓰기까지다. `ui / Receipt`의 `Normal`·`PastedContent`·`QueueOperation`은 대화에서 확인한 접수다.
+   `NoTranscript`·`SlashCommand`는 전달 확인이다. 터미널 재입력은 대화 기록에서 확인한다.
+2. **작업 시작.** `aaa context`에서 연결된 할 일과 thread를 찾고 `aaa --json thread show <ID>`의 `created_at_ms`·pane·상태·brief를
+   확인한다. 목록에서 빠진 후보는 `aaa --json thread list <프로젝트>`를 같은 시간대로 걸러 찾는다. 흐름 기록의 순번을 알면
+   `aaa --json events <프로젝트> --after <직전 순번>`에서 `at_ms`가 같은 시간대인 `thread_started`와 후속 사건을 본다.
+   `thread_started`는 pane 기동 전에 남으므로 준비 중·기동 실패를 구분한다.
+   이미 열린 thread에 보낸 말이라면 `message_queued`와 `message_accepted`·`message_accepted_late`를 대조해 전달 상태를 확인한다.
+
+사용자에게 도착 횟수와 작업 시작 횟수·ID를 함께 답한다. 예를 들어 「coordinator에 두 번 도착했고 t-0001은 한 번 시작했습니다」라고 쓴다.
+새 작업의 빈 입력창만으로 도착 횟수를 판정하지 않는다. 기록이 빠졌거나 범위가 모자라면 확인한 횟수와 확인 불가한 부분을 밝힌다.
+명령 출력은 필요한 항목만 걸러 본다. 대화 원문과 로그는 복사하거나 인용하지 않는다. 더 조사해야 하면 확인한 범위를 먼저 알린다.
 "#;
 
 const THREADS: &str = r#"# thread 다루기
