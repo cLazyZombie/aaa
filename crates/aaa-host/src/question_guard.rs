@@ -339,6 +339,19 @@ fn decision_heading(title: &str) -> bool {
     matches!(title, "정해 주실 것" | "정할 것" | "결정할 것")
 }
 
+fn decision_list_context(text: &str, before_cards: bool) -> bool {
+    static BACKGROUND: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?:는데|지만)\s*[,，][^.?!。？！;]+[.。]$").unwrap());
+    static COMMENT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"고칠 점이 있으면\s*(?:카드\s*)?답(?:\s*칸)?에\s*(?:함께\s*)?적어\s*주세요[.。]?$").unwrap()
+    });
+    let prose = request_prose(text);
+    let prose = prose.trim_end();
+    !decision_details(prose)
+        && requests(prose, false, None).is_empty()
+        && if before_cards { BACKGROUND.is_match(prose) } else { COMMENT.is_match(prose) }
+}
+
 /// 인용·코드를 제외하고 제목과 문단의 연결을 보존한다.
 fn blocks(text: &str, markdown: &Markdown) -> Vec<Block> {
     let mut out: Vec<Block> = Vec::new();
@@ -600,7 +613,7 @@ fn selection_guidance(text: &str) -> bool {
             r"(?:(?:(?:시안|화면|자료|그림|영상|검수본|내용)(?:을|를)\s+)?",
             r"(?:보고|읽고|(?:읽어\s+)?보시고|살펴보시고|보신\s*(?:뒤|후|다음)|(?:확인|검토)(?:하고|하신\s*(?:뒤|후)|\s*후))\s+)?",
             r"(?:(?:둘|두\s*가지|두\s*안|[A-D](?:\s*/\s*[A-D])+)(?:\s*중(?:에서)?)\s+)?",
-            r"(?:(?:하나|한\s*가지)(?:를)?\s+|(?:[A-D]|한\s*안|원하(?:는|시는)\s*(?:안|쪽|선택지))(?:을|를)?\s+)?",
+            r"(?:(?:하나|한\s*가지)(?:를)?\s+|(?:\*{0,2}[A-D]\*{0,2}|한\s*안|원하(?:는|시는)\s*(?:안|쪽|선택지))(?:을|를)?\s+)?",
             r"(?:골라|선택해|정해|답해)\s*(?:주세요|주십시오)[.!?？。*]*\s*$"
         ))
         .unwrap()
@@ -787,6 +800,10 @@ impl CardLinks<'_> {
         if list.items.len() != expected {
             return Vec::new();
         }
+        self.numbered_list_ids(index, list)
+    }
+
+    fn numbered_list_ids(&self, index: usize, list: &List) -> Vec<String> {
         let mut result = Vec::new();
         for &item in &list.items {
             let Some(id) = self.numbered_item_id(index, item) else {
@@ -798,6 +815,35 @@ impl CardLinks<'_> {
             result.push(id);
         }
         result
+    }
+
+    /// 카드로 시작한 행에서 쉼표로 설명을 잇거나 같은 선택지를 고르라고 안내한다.
+    fn leading_card_id(&self, block: &Block, request: &Request, clause: &str) -> Option<String> {
+        static LEAD: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(&format!(
+                concat!(
+                    r"^\s*(?:[-*+]\s+|[0-9]+[.)]\s+)?",
+                    r"(?:\*{{0,2}}(?:답할 것|정해 주실 것|정할 것)\*{{0,2}}[:：]\*{{0,2}}\s*)?",
+                    r"(?<card>{})(?<tail>.*)$",
+                ),
+                CARD_REFERENCE,
+            ))
+            .unwrap()
+        });
+        static TOPIC: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"^\s*[:：]\s*[^.?!。！？;]{1,160}(?:지예요|지입니다|지요)\.\s*$").unwrap());
+        let start = request.scope.start;
+        let line_start = block.text[..start].rfind('\n').map_or(0, |at| at + 1);
+        let lead = LEAD.captures(block.text[line_start..start].trim_end())?;
+        let tail = lead["tail"].trim_end();
+        let same_topic = tail == ","
+            || tail == "，"
+            || TOPIC.is_match(tail) && clause.trim_start().strip_prefix("좋으면 ").is_some_and(selection_guidance);
+        if !same_topic {
+            return None;
+        }
+        let mut ids = self.ids(&lead["card"]);
+        (ids.len() == 1).then(|| ids.remove(0))
     }
 
     fn source_line(&self, line: usize) -> Option<&str> {
@@ -826,7 +872,7 @@ impl CardLinks<'_> {
             _ => next,
         };
         let list = self.markdown.lists.iter().find(|list| list.start == start);
-        let items = if let Some(list) = list {
+        let mut items = if let Some(list) = list {
             list.items.as_slice()
         } else {
             let item = self.source_line(start)?.trim_start_matches([' ', '*', '_']);
@@ -836,6 +882,23 @@ impl CardLinks<'_> {
             }
             std::slice::from_ref(&start)
         };
+        // 개수를 적지 않은 제목 밑에는 카드 앞 상황 설명과 카드 뒤의 의견 칸 안내도 있을 수 있다.
+        if expected.is_none()
+            && self
+                .source_line(line)
+                .and_then(|text| heading(text, self.markdown.headings.contains(&line)))
+                .is_some_and(decision_heading)
+            && let Some(card_item) =
+                items.iter().position(|&item| self.source_line(item).is_some_and(|text| !self.ids(text).is_empty()))
+        {
+            let context = |&item: &usize, before| {
+                self.source_line(item)
+                    .is_some_and(|text| self.ids(text).is_empty() && decision_list_context(text, before))
+            };
+            let leading = items[..card_item].iter().take_while(|item| context(item, true)).count();
+            let trailing = items[card_item + 1..].iter().rev().take_while(|item| context(item, false)).count();
+            items = &items[leading..items.len() - trailing];
+        }
         let mut ids = Vec::new();
         for &item in items {
             let mut item_ids = self.source_line(item).map_or_else(Vec::new, |text| self.ids(text));
@@ -921,6 +984,13 @@ impl CardLinks<'_> {
         if fresh {
             return CardLink::Mentioned(own);
         }
+        let clause = &prose[request.scope.clone()];
+        if is_request
+            && own.is_empty()
+            && let Some(id) = self.leading_card_id(block, request, clause)
+        {
+            return CardLink::Guidance { expected: 1, ids: vec![id] };
+        }
         let intro = decision_intro(request, prose);
         if let Some(expected) = intro {
             let at_line_end = prose[..request.scope.end].ends_with('\n')
@@ -958,7 +1028,15 @@ impl CardLinks<'_> {
             let ids = if self.reply_ids.len() >= count { self.reply_ids.clone() } else { Vec::new() };
             return CardLink::Mentioned(ids);
         }
-        let clause = &prose[request.scope.clone()];
+        if is_request
+            && own.is_empty()
+            && let Some(guidance) = clause.trim_start().strip_prefix("위 링크에서 ")
+            && selection_guidance(guidance)
+            && let Some(list) = self.preceding_numbered_list(index, line)
+            && self.next_source_line(list.end) == Some(line)
+        {
+            return CardLink::Guidance { expected: list.items.len(), ids: self.numbered_list_ids(index, list) };
+        }
         if is_request
             && own.is_empty()
             && let Some((group, expected)) = named_question_group(&prose[..request.offset])
