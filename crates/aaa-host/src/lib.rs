@@ -100,6 +100,7 @@ mod question_repeat;
 mod quota;
 mod quota_rpc;
 mod record_search;
+mod repo_clone;
 mod report_copy;
 mod report_ids;
 mod report_mark;
@@ -985,6 +986,7 @@ async fn run_host(
     host.backfill_completed_reports().map_err(|e| anyhow::anyhow!(e.message))?;
     host.backfill_review_questions().map_err(|e| anyhow::anyhow!(e.message))?;
     host.forget_queued_messages();
+    host.repo_clone_baseline();
     host.start_supervisor();
     host.web_gate.send_replace(false);
     link::start(&host).await?;

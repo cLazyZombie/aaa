@@ -107,7 +107,13 @@ impl Host {
             h.watch_finished("git", &p);
         });
     }
-    fn git_target(&self, dir: &Path, r: &Routine, c: &GitTrigger) -> Result<(String, String), ErrorBody> {
+    fn git_target(
+        &self,
+        project: &str,
+        dir: &Path,
+        r: &Routine,
+        c: &GitTrigger,
+    ) -> Result<(String, String), ErrorBody> {
         let mut repos: Vec<_> = crate::project::ProjectSettings::load(dir)
             .repos
             .into_iter()
@@ -126,6 +132,10 @@ impl Host {
         if let Some(machine) = &r.machine {
             let mid = self.resolve_machine(Some(machine))?;
             repos.retain(|(m, _)| m == &mid);
+        } else if let Some(source) = self.repo_clone_source(project, &c.repo)
+            && repos.contains(&source)
+        {
+            repos.retain(|repo| repo == &source);
         } else if let Ok(host) = self.resolve_machine(None)
             && repos.iter().any(|(m, _)| m == &host)
         {
@@ -162,7 +172,7 @@ impl Host {
         let mut groups: BTreeMap<(String, String), Vec<Routine>> = BTreeMap::new();
         for r in crate::routine::load_all(&dir).0.into_iter().filter(|r| r.enabled) {
             let Trigger::Git(c) = &r.trigger else { continue };
-            match self.git_target(&dir, &r, c) {
+            match self.git_target(p, &dir, &r, c) {
                 Ok(target) => groups.entry(target).or_default().push(r),
                 Err(e) => self.watch_outage(p, &format!("git:{}", r.name), Some(&e.message), &DELIVERY),
             }

@@ -487,7 +487,7 @@ pub(crate) struct ProjectOptions {
 }
 
 /// project.toml 읽고 고쳐 쓰기를 한 번에 하나씩(두 `project set`이 서로의 값을 지우지 않게)
-static PROJECT_TOML: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(crate) static PROJECT_TOML: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// 프로젝트의 AGENTS.md(coordinator 안내)와 그 표지. 글은 `guide`에 있다(매 턴 규칙과 `aaa guide <주제>`, plan §8.491).
 pub(crate) use crate::guide::{GUIDE_MARK, coordinator_guide};

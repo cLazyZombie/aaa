@@ -93,6 +93,24 @@ aaa record <프로젝트> <검색 결과 key>
 프로세스를 확인하고 host가 그 머신의 실행 중 세션인지 확인한다. 전달 경로는 읽기 허용 목록과
 Reader 권한을 함께 적용한다. 쓰기·승인·병합 명령의 권한은 그대로다.
 
+## 새 저장소를 작업 머신에 자동으로 받기
+
+`host.toml` 또는 `host.local.toml`에 자동 복제할 머신과 기준 폴더를 한 번 적고 host를 다시 띄운다. 머신 ID를 키로 쓰면 머신 이름을 바꾼 뒤에도 같은 설정을 쓴다. 기준 폴더는 해당 머신에 미리 만든 절대 경로나 `~/…`이며, `~`는 받는 agent의 홈이다. 시험 머신은 표에서 뺀다.
+
+```toml
+[projects.repo_clone_roots]
+mac-a = "/Volumes/<disk>/work"
+mac-b = "~/work"
+```
+
+원본 checkout은 웹 설정의 「저장소」에서 더하기, `aaa project set <프로젝트> repos.add <경로[@머신]>`, 또는 프로젝트 설정 파일의 저장소 항목으로 등록한다. host는 설정을 켰을 때 이미 있던 저장소를 기준으로 삼고, 이후 새로 등록한 이름을 각 지정 머신의 `<기준 폴더>/<이름>`에 받는다. 등록된 원본이 여러 개라 처음에 하나를 정할 수 없으면 기다린다. 원본과 받는 머신 모두 복제를 지원하는 agent가 필요하다.
+
+`origin`은 자격 증명이 주소에 들어 있지 않은 SSH·HTTPS·HTTP·Git 원격을 쓴다. 접근 인증은 받는 머신의 Git 설정과 자격 증명으로 한다. 대상에 이미 등록된 저장소가 있으면 건너뛴다. 지정 경로에 같은 origin의 checkout이 있으면 파일을 그대로 두고 등록한다. 다른 파일이나 checkout이 그 경로를 차지하면 충돌을 알린다. 복제에 성공한 뒤 원본 항목의 `design`, `design_media` 등 저장소 설정을 함께 등록한다.
+
+연결 대기, 복제 중, 완료와 실패는 웹 알림함이나 `aaa inbox list`에서 확인한다. 실패 원인을 고치면 다음 복제 시도에서 이어진다. 복제한 머신을 직접 지정해 할 일을 시작할 수 있다. 새 저장소를 자동 배정하려면 기기 정보에서 [workspace 자동 배정 허용](workspace-access.md)을 켠다. 저장소별 자동화가 새 머신을 실행 후보로 쓰게 되면 [자동화 시작 범위](automations.md#저장소마다-펼치기repos--design)를 다시 승인한다.
+
+더하기는 원본이나 지정 기준 폴더 밖의 경로를 수동으로 등록할 때 쓴다. 웹의 빼기 또는 `aaa project set <프로젝트> repos.remove <경로[@머신]>`는 디스크의 checkout을 보존하면서 그 경로를 프로젝트에서 제외한다. 복제 기능은 같은 저장소의 이미 등록했던 머신을 자동으로 다시 등록하지 않는다.
+
 ## 자주 쓰는 CLI
 
 host는 프로젝트 하나만 맡으므로 명령의 프로젝트 인자는 생략한다(§8.285). 옛 꼴(`aaa thread show <p> <id>`처럼 앞에 프로젝트)도 한 판 동안 받는다: 이 host의 프로젝트와 같은 이름이면 표준 오류에 경고 한 줄을 남기고 그대로 하고, 다른 이름이면 거부한다. `post`(coordinator·사람의 셸 pane은 Front로, thread pane은 hook으로)·`safety`·`profile list --project`도 생략한다(§8.288). `project pause|resume|sweep|archive|delete`도 이름 없이 쓰고, `project rename <새 이름>`은 새 이름만 준다(S5). 보관한 프로젝트나 여럿이 남은 옛 상태의 이름은 옛 꼴로 지정할 수 있다. 보관을 풀 때는 `project unarchive <이름>`을 쓴다. 프로젝트 설정은 홈의 `aaa.toml`(`[[workspaces]]`)이 있으면 그것을, 없으면 `project.toml`(`[[repos]]`)을 읽고 쓴다. aaa는 aaa.toml을 만들지 않는다.

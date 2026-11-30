@@ -393,3 +393,4 @@ mod machine_label_tests {
         std::fs::remove_dir_all(state).unwrap();
     }
 }
+mod repo_clone;

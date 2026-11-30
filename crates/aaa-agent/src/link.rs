@@ -180,6 +180,7 @@ pub fn hello(agent: &Agent) -> AgentHello {
             "cwd.v1".into(),
             "ci.v1".into(),
             "git.v1".into(),
+            aaa_proto::REPO_CLONE_FEATURE.into(),
             "workspace_metrics.v2".into(),
             "cleanup_probe.v1".into(),
             "git_merged.v1".into(),

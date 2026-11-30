@@ -784,6 +784,7 @@ impl Host {
             self.automation_tick(&p.name);
             self.ci_tick(&p.name);
             self.git_tick(&p.name);
+            self.repo_clone_tick(&p.name);
             self.tasks_pass(&p.name, dir);
             self.task_clean_pass(&p.name, dir);
             if let Err(e) = self.reconcile_question_requests(&p.name) {

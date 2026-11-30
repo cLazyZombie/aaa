@@ -1,5 +1,9 @@
 //! aaa의 경계 계약. Rust 타입이 정본이고 웹 TypeScript 타입은 여기서 생성한다(`web/src/gen/proto.ts`).
 
+/// 저장소 원격 주소 조회와 머신별 복제는 이 기능을 알린 agent에만 보낸다.
+pub const REPO_CLONE_FEATURE: &str = "repo_clone.v1";
+pub const REPO_CLONE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
 pub mod automation;
 pub use automation::*;
 pub mod auto_mode;

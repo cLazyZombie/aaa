@@ -171,6 +171,21 @@ impl Db {
         .is_some())
     }
 
+    pub(crate) fn inbox_latest(
+        &self,
+        project: &str,
+        kind: &str,
+        subject: &str,
+    ) -> Result<Option<aaa_proto::InboxItem>> {
+        let c = self.conn.lock().unwrap();
+        let row: Option<String> = c.query_row(
+            "SELECT data FROM inbox WHERE project=?1 AND kind=?2 AND subject=?3 ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            params![project, kind, subject],
+            |r| r.get(0),
+        ).optional()?;
+        row.map(|text| serde_json::from_str(&text).map_err(Into::into)).transpose()
+    }
+
     /// 끝낸 항목까지 포함해 옛 임무 알림이 이미 있었는지 확인한다.
     pub(crate) fn legacy_notice_exists(&self, project: &str, subject: &str, event: &str) -> Result<bool> {
         self.conn
