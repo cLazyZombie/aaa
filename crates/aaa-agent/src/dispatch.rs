@@ -597,6 +597,22 @@ impl Agent {
                 .await
                 .map(AgentResponse::Ci)
                 .map_err(|e| ErrorBody::new(ErrorCode::BadRequest, format!("{e:#}"))),
+            AgentRequest::RepoOrigin { path } => {
+                match tokio::time::timeout(wait, Box::pin(crate::repo_clone::origin(Path::new(&path)))).await {
+                    Ok(result) => result
+                        .map(|origin| AgentResponse::RepoOrigin { origin })
+                        .map_err(|e| ErrorBody::new(ErrorCode::BadRequest, format!("{e:#}"))),
+                    Err(_) => Err(ErrorBody::new(ErrorCode::Timeout, "Git origin 확인 시간 초과")),
+                }
+            }
+            AgentRequest::RepoClone { root, name, origin } => {
+                match tokio::time::timeout(wait, Box::pin(crate::repo_clone::clone(&root, &name, &origin))).await {
+                    Ok(result) => result
+                        .map(|path| AgentResponse::RepoCloned { path })
+                        .map_err(|e| ErrorBody::new(ErrorCode::BadRequest, format!("{e:#}"))),
+                    Err(_) => Err(ErrorBody::new(ErrorCode::Timeout, "저장소 복제 시간 초과")),
+                }
+            }
             AgentRequest::ThreadDiff { cwd, base, query } => diff::query(&cwd, base.as_deref(), &query)
                 .await
                 .map(AgentResponse::Diff)

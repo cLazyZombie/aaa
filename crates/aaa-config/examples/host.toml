@@ -98,6 +98,11 @@ chat_rest_secs = 1800
 # 실행하려면 `aaa routine approve`로 사람이 명령을 승인해야 한다.
 routine_commands = []
 
+# 새 저장소를 이 목록의 머신에 자동으로 받는다. 폴더는 각 머신에 미리 만든다.
+# [projects.repo_clone_roots]
+# mac-a = "/Volumes/<disk>/work"
+# mac-b = "~/work"
+
 [notify]
 # 알림 webhook(비우면 끈다). https만 받는다. 봇 token이 들어가면 이 줄은 host.local.toml에 둔다.
 # 텔레그램 예: webhook = "https://api.telegram.org/bot<token>/sendMessage", format = "telegram", telegram_chat_id = "<chat>"

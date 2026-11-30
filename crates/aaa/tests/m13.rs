@@ -27,6 +27,8 @@ mod lab;
 mod no_pr;
 #[path = "m13/preparation.rs"]
 mod preparation;
+#[path = "m13/repo_clone.rs"]
+mod repo_clone;
 #[path = "m13/report_events.rs"]
 mod report_events;
 #[path = "m13/resolve_followups.rs"]

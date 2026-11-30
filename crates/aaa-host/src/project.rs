@@ -100,7 +100,7 @@ impl ProjectSettings {
         Self::from_table(&text.parse().unwrap())
     }
 
-    fn from_table(t: &toml::Table) -> ProjectSettings {
+    pub(crate) fn from_table(t: &toml::Table) -> ProjectSettings {
         let d = ProjectSettings::default();
         let s = |k: &str| t.get(k).and_then(|v| v.as_str()).map(str::to_string);
         let n = |k: &str, def: u32| {
@@ -332,6 +332,27 @@ pub(crate) fn replace_repo_in(text: &str, from: &str, to: &str, repos: &str) -> 
             t.remove("machine");
         }
     }
+    Ok(doc.to_string())
+}
+
+/// 원본 항목의 저장소 메타데이터를 새 머신 항목에 옮긴다.
+pub(crate) fn copy_repo_in(text: &str, from: &Repo, to: &Repo, repos: &str) -> Result<String, String> {
+    use toml_edit::Item;
+    let mut doc = text.parse::<toml_edit::DocumentMut>().map_err(|e| e.message().to_owned())?;
+    let list = ["workspaces", "repos"].into_iter().find(|t| doc.contains_key(t)).unwrap_or(repos);
+    normalize_repos(&mut doc, list)?;
+    let tables = doc[list].as_array_of_tables_mut().ok_or_else(|| format!("`{list}`는 표 목록이어야 한다"))?;
+    let mut copy = tables
+        .iter()
+        .find(|row| {
+            row.get("path").and_then(Item::as_str) == Some(from.path.as_str())
+                && row.get("machine").and_then(Item::as_str) == from.machine.as_deref()
+        })
+        .cloned()
+        .ok_or_else(|| "복제 원본 항목이 설정에 없다".to_owned())?;
+    copy["path"] = toml_edit::value(&to.path);
+    copy["machine"] = toml_edit::value(to.machine.as_deref().ok_or("복제 대상 머신이 없다")?);
+    tables.push(copy);
     Ok(doc.to_string())
 }
 

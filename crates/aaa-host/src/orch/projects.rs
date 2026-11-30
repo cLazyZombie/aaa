@@ -254,9 +254,13 @@ impl Host {
             // 새 프로젝트의 thread 허용 목록(host.toml `[safety.default]`·옛 자리)에 있어야 한다(참고 `check_allowed`)
             self.check_profile_allowed(name, p)?;
         }
-        write_atomic(&dir.join("project.toml"), toml.as_bytes()).map_err(internal)?;
+        let file = dir.join("project.toml");
+        let _guard = PROJECT_TOML.lock().unwrap();
+        self.repo_clone_before_edit(name, &file)?;
+        write_atomic(&file, toml.as_bytes()).map_err(internal)?;
         write_skeleton(&dir, name, &format!("# {name}\n\n지침을 여기에 쓴다.\n")).map_err(internal)?;
         self.db.audit(actor, "project_create", name);
+        self.tick_wake.notify_one();
         Ok(FrontResponse::Project(self.project_view(name, &dir)))
     }
 
@@ -291,8 +295,12 @@ impl Host {
         let text = std::fs::read_to_string(&path).unwrap_or_else(|_| "schema = 1\n".into());
         let edited =
             crate::project::set_in_table(&text, key, &value, crate::project::repos_table(&path)).map_err(bad)?;
+        if matches!(key, "repos.add" | "repos.remove" | "workspaces.add" | "workspaces.remove") {
+            self.repo_clone_before_edit(project, &path)?;
+        }
         write_atomic(&path, edited.as_bytes()).map_err(internal)?;
         self.db.audit(actor, "project_set", &format!("{project} {key}={value}"));
+        self.tick_wake.notify_one();
         Ok(FrontResponse::Project(self.project_view(project, &dir)))
     }
 
@@ -333,9 +341,11 @@ impl Host {
             let text = std::fs::read_to_string(&path).unwrap_or_else(|_| "schema = 1\n".into());
             let edited =
                 crate::project::replace_repo_in(&text, from, &to, crate::project::repos_table(&path)).map_err(bad)?;
+            self.repo_clone_before_edit(project, &path)?;
             write_atomic(&path, edited.as_bytes()).map_err(internal)?;
         }
         self.db.audit(actor, "project_set", &format!("{project} repos.edit={} -> {to}", from.trim()));
+        self.tick_wake.notify_one();
         self.project_settings_view(project).map(FrontResponse::ProjectSettings)
     }
 

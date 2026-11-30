@@ -496,6 +496,14 @@ pub enum AgentRequest {
         cwd: String,
         query: crate::GitQuery,
     },
+    RepoOrigin {
+        path: String,
+    },
+    RepoClone {
+        root: String,
+        name: String,
+        origin: String,
+    },
     /// ci.v1을 알린 agent만 조건부 GitHub CI를 읽는다.
     CiQuery {
         cwd: String,
@@ -853,6 +861,12 @@ pub enum AgentResponse {
     },
     Ci(crate::CiAnswer),
     Git(crate::GitAnswer),
+    RepoOrigin {
+        origin: String,
+    },
+    RepoCloned {
+        path: String,
+    },
     History(HistoryChunk),
     Diff(crate::DiffView),
     WorkRoot(crate::WorkRootView),

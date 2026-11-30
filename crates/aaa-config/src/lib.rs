@@ -405,6 +405,8 @@ pub struct ProjectsSection {
     pub ci_poll_secs: u64,
     /// Git head 조회 주기(기본 60초, 운영 최소 30초).
     pub git_poll_secs: u64,
+    /// 새 저장소를 자동 복제할 머신 이름(또는 ID)과 각 머신의 복제 기준 폴더.
+    pub repo_clone_roots: std::collections::BTreeMap<String, String>,
     /// 끝나지 않은 push run을 ci_stuck으로 알릴 분 수.
     pub ci_stuck_mins: u64,
     /// CI 조회 머신. 비우면 host 머신의 agent이며 repo와 임무 머신과 독립이다.
@@ -458,6 +460,7 @@ impl Default for ProjectsSection {
             outage_secs: 600,
             ci_poll_secs: 60,
             git_poll_secs: 60,
+            repo_clone_roots: Default::default(),
             ci_stuck_mins: 60,
             ci_machine: None,
             accept_wait_ms: 10_000,
@@ -824,6 +827,14 @@ fn key(parts: &[&str]) -> Vec<String> {
 fn validate_host(c: &HostConfig) -> Vec<Invalid> {
     let mut out = Vec::new();
     validate_logs(c.logs, &mut out);
+    for (machine, root) in &c.projects.repo_clone_roots {
+        if machine.trim().is_empty() || root.is_empty() || work_root::validate(root, false).is_err() {
+            out.push(Invalid {
+                path: key(&["projects", "repo_clone_roots", machine]),
+                message: "머신 이름 또는 ID와 그 머신의 절대 경로 또는 ~/…가 필요하다".into(),
+            });
+        }
+    }
     if c.backup.time().is_none() {
         out.push(Invalid {
             path: key(&["backup", "daily_utc"]), message: "UTC HH:MM(00:00~23:59)이어야 한다".into()
