@@ -1,0 +1,65 @@
+{
+  "e2e": [
+    "01-http-pwa.mjs",
+    "05-devices.mjs",
+    "09-ime.mjs",
+    "13-reconnect.mjs",
+    "23-composer-attachments.mjs",
+    "53-thread-questions.mjs",
+    "79-passkey.mjs",
+    "109-pane-return.mjs",
+    "113-bulk-actions.mjs",
+    "114-bulk-maintenance.mjs",
+    "142-card-answer-delivery.mjs"
+  ],
+  "e2e_steps": {
+    "23-composer-attachments.mjs": [
+      "재로딩 중 예약된 자동화 조회: 끝나는 문서에서 후속 fetch를 시작하지 않는다(WebKit)",
+      "종료 문서 API: WebKit pagehide 뒤 tasks·asks 조회를 시작하지 않고 pageshow 뒤 다시 읽는다",
+      "첨부 권한: 허용 밖·symlink·reader·미인증 읽기를 막는다",
+      "대화 Enter (iphone): 줄바꿈·버튼·한국어 IME 확정 무전송·늦은 초기 선택",
+      "대화 Enter (chrome): Enter/Shift+Enter·버튼·한국어 IME 확정 무전송"
+    ]
+  },
+  "rust": {
+    "e2e": [
+      "enroll_remote_agent_and_run_short_command",
+      "host_restart_keeps_sessions_and_disconnect_is_readonly",
+      "nested_codex_events_do_not_replace_the_pane_session",
+      "restart::restart_preserves_working_pty_without_input_signal_or_resize",
+      "stale_working_left_by_hooks_turns_idle_from_the_screen"
+    ],
+    "install": [
+      "authorization::cancelled_or_automated_or_session_review_creates_no_issuer_or_approval",
+      "authorization::private_tty_enrollment_waits_on_the_real_tls_connection_and_codes_never_enter_public_events",
+      "authorization::protected_stdin_resumes_the_signed_plan_and_rejects_an_unused_password_before_writes",
+      "grant::verified_host_grant_uses_tls_pin_and_keeps_consumption_bound_to_same_machine",
+      "insufficient_work_space_reports_observed_capacity_and_path_without_writes",
+      "install_dry_run_is_read_only_and_stream_has_the_same_plan",
+      "install_errors_are_sanitized_and_never_prompt_or_write",
+      "install_rejects_unmounted_storage_and_wrong_binary_without_changes",
+      "session_secret_input_is_refused_before_stdin_or_any_persistent_write"
+    ],
+    "m13": [
+      "accounts::account_credentials_parallel_refresh_and_all_records_are_redacted",
+      "automation_completion::automation_completion_batch_from_muted_pane_records_all_ids",
+      "coordinator_deployment_is_gated_and_survives_backend_restarts",
+      "forged_hook_session_id_does_not_reach_resume",
+      "preparation::interrupted_placement_and_resolve_resume_from_agent_records",
+      "repo_clone::repo_clone_registers_on_the_selected_agent_and_preserves_existing_directories",
+      "report_events::report_state_precedes_completion_event",
+      "resolve_keeps_dirty_worktree_and_unmerged_branch",
+      "restart_spawn_failure_keeps_the_old_pane_until_a_successful_replacement",
+      "secret_k0::env_values_stay_out_of_audit_db_logs_and_export",
+      "task_attachments_reject_unverified_uploads_without_changing_them",
+      "task_dependencies::multiple_predecessors_start_once_after_all_archives_and_capacity_across_restart",
+      "task_edit_keeps_bytes_conflicts_and_logs",
+      "thread_read::remote_thread_reads_host_reports_library_and_search_without_write_access",
+      "thread_scope_survives_env_and_detach_bypass",
+      "web_pair_requires_a_person_outside_aaa_panes",
+      "work_root::work_root_set_recovers_prepared_state_imports_legacy_and_rejects_unsafe_config_files",
+      "worker_session_cli_is_read_only"
+    ]
+  },
+  "rust_extended_binaries": ["report_copy", "restart"]
+}

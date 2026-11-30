@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 const exec = promisify(execFile);
 const root = new URL("../e2e/", import.meta.url);
 const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-  !key.startsWith("AAA_E2E_") && !["GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY"].includes(key)));
+  !key.startsWith("AAA_E2E_") && !["AAA_CI_LANDING_STEPS", "GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY"].includes(key)));
 
 function fixture(t, names) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aaa-e2e-runner-"));
@@ -34,6 +34,7 @@ fs.mkdirSync(process.env.AAA_E2E_ARTIFACTS, { recursive: true });
 fs.writeFileSync(path.join(process.env.AAA_E2E_ARTIFACTS, name + "-" + ids.length + ".txt"), String(process.pid));
 const failed = name.includes("always") || (name.includes("once") && ids.length === 1);
 console.log((failed ? "FAIL " : "ok   ") + name);
+if (process.env.AAA_E2E_ONLY) console.log("filter " + process.env.AAA_E2E_ONLY);
 process.exitCode = failed ? 1 : 0;
 `);
   const artifacts = path.join(dir, "artifacts");
@@ -104,4 +105,19 @@ test("잘못된 재확인 설정은 실행 전에 실패한다", async t => {
     assert.notEqual((await f.run(args)).code, 0);
   }
   assert.ok(!fs.existsSync(path.join(f.dir, "01-pass.json")));
+});
+
+test("착지에서 지정한 단계 이름을 정확히 선택하고 없는 단계는 거부한다", async t => {
+  const f = fixture(t, ["01-pass", "02-pass"]);
+  const selected = (name) => ({ AAA_CI_LANDING_STEPS: JSON.stringify({ "01-pass.mjs": [name] }) });
+  const missing = await f.run([], selected("missing"));
+  assert.notEqual(missing.code, 0);
+  assert.match(missing.stderr, /01-pass\.mjs \/ missing/);
+  assert.ok(!fs.existsSync(path.join(f.dir, "01-pass.json")));
+  const result = await f.run([], selected("fixture"));
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(result.stdout.split("\n").filter(line => line.startsWith("filter ")), ["filter ^fixture$"]);
+  const full = await f.run();
+  assert.equal(full.code, 0, full.stderr);
+  assert.doesNotMatch(full.stdout, /filter /);
 });

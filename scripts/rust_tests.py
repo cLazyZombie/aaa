@@ -1,4 +1,4 @@
-"""Cargo가 준비한 모든 시험 binary를 격리된 묶음으로 실행한다. doctest도 별도로 유지한다."""
+"""Cargo가 준비한 시험 binary를 격리된 묶음으로 실행한다. doctest도 별도로 유지한다."""
 import argparse
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import ExitStack
@@ -197,14 +197,22 @@ def prepare(logs, record):
     return artifacts
 
 
-def plan(artifacts, workers, durations=None, record=None):
+def plan(artifacts, workers, durations=None, record=None, landing=None, extended=()):
     durations = {} if durations is None else durations
+    remaining = {} if landing is None else dict(landing)
+    full_only = set(extended)
+    if len(full_only) != len(extended):
+        raise ValueError("전수 Rust 실행 파일 목록이 중복됐다")
     jobs = []
     for artifact in artifacts:
         executable = artifact["executable"]
         target = artifact["target"]
         cwd = Path(artifact["manifest_path"]).parent
         name = target["name"]
+        if name in full_only and "test" in target["kind"]:
+            full_only.remove(name)
+            print(f"전수 점검 Rust: {name}", flush=True)
+            continue
         independent = (name in {"m13", "install", "e2e", "m12", "deploy_start"}
                        or name == "restart" and sys.platform == "darwin") and "test" in target["kind"]
         modules = name in {"aaa", "aaa_host", "aaa_agent"}
@@ -233,13 +241,26 @@ def plan(artifacts, workers, durations=None, record=None):
                     module = "::".join(parts[:4]) if name == "aaa" and parts[0] == "install" else parts[0]
                     by_module.setdefault(module, []).append(test)
                 groups = list(by_module.values())
+            selected = None
+            if independent and name in remaining:
+                required = remaining.pop(name)
+                selected = set(required)
+                if not selected or len(required) != len(selected):
+                    raise ValueError(f"착지 Rust {name} 목록이 비었거나 중복됐다")
+                if missing := sorted(selected - set(names)):
+                    raise ValueError(f"착지 Rust {name} 목록의 시험을 찾을 수 없다: {', '.join(missing)}")
+                print(f"착지 Rust {name}: {len(selected)}/{len(names)}개", flush=True)
             for index, group in enumerate(groups):
+                if selected is not None and group[0] not in selected:
+                    continue
                 weight = durations.get(f"{name}::{group[0]}",
                                        durations.get(name, 6 * workers) * len(group) / len(names))
                 jobs.append(Job(f"{name}-{index + 1}", [executable, "--exact", *group], cwd, group, weight))
         else:
             jobs.append(Job(name, [executable], cwd, weight=durations.get(name, float("inf"))))
-    # 시간은 순서에만 쓴다. 전부 실행하며 선택·시한·실패 판정을 바꾸지 않는다.
+    if missing := sorted(set(remaining) | full_only):
+        raise ValueError(f"착지 Rust 목록의 실행 파일이 없다: {', '.join(missing)}")
+    # 시간은 순서에만 쓴다. 선택·시한·실패 판정을 바꾸지 않는다.
     jobs.sort(key=lambda job: -job.weight)
     return jobs
 
@@ -393,7 +414,11 @@ def main():
 def run_suite(args, record):
     artifacts = prepare(args.logs, record)
     durations = json.loads(Path(__file__).with_name("rust-test-durations.json").read_text())
-    jobs = plan(artifacts, args.workers, durations, record)
+    policy = {}
+    if os.environ.get("AAA_RUST_TEST_LANDING") == "1":
+        policy = json.loads(Path(__file__).with_name("landing-tests.json").read_text())
+    jobs = plan(artifacts, args.workers, durations, record, landing=policy.get("rust"),
+                extended=policy.get("rust_extended_binaries", ()))
     # doctest를 binary 실행으로 대신하지 않는다. 기존 Cargo의 전체 workspace doc 범위를 그대로 실행한다.
     jobs.append(Job("doctests", ["cargo", "test", "--profile", "verify", "--workspace", "--doc", "--locked", "--no-fail-fast"], Path.cwd(),
                     weight=durations.get("doctests", 5)))

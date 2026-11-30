@@ -4,11 +4,12 @@
 개발 후보마다 전체 ci-local·양 OS cross·Windows production을 반복하지 않는다. 공통 backend·protocol·의존성 변경,
 충돌 해소로 영향이 넓어졌으면 관련 owner를 더 확인하고 그 이유를 기록한다. 이미 발생한 실패는 원인과 수리 증거를 남긴다.
 
-`scripts/ci-local.sh`의 인자 없는 실행은 web·fmt·build·test·e2e·public 전체 gate다.
+`scripts/ci-local.sh`의 인자 없는 실행은 web·fmt·build·test·e2e·public 전수 점검이다.
 네이티브 strict Clippy는 개발의 관련 Rust owner와 GitHub OS별 명시 단계에서 실행한다. 착지 full의 양 OS strict cross도 유지한다.
 실행 자원과 시험 축소의 근거는 [t-1310 측정 기록](testing-ci-budget-t-1310.md)에 있다. 남긴 시험의 시한·단언은 유지한다.
-후속 목표는 재빌드 포함 전체 ci-local 5분이다. [재빌드 비교와 측정 조건](testing-ci-rebuild-t-1310.md)에 따르며 Cargo unit별 시간은 `target/cargo-timings/`에 남긴다.
-`scripts/verify.py`는 변경 범위와 단계를 기록하며 이 진입점을 호출한다. Python 3.11 이상을 사용한다.
+착지 목표는 같은 worktree에서 캐시를 데운 뒤 소스가 바뀌었을 때 로컬 gate 180초다.
+초기 준비와 별도 교차 검사·배포 시간은 각각 기록한다. Cargo unit별 시간은 `target/cargo-timings/`에 남긴다.
+`scripts/verify.py`는 변경 범위와 시험 목록을 기록하고 같은 단계 명령을 호출한다. Python 3.11 이상을 사용한다.
 
 ## 개발
 
@@ -31,7 +32,7 @@ nice -n 15 bash scripts/ci-local.sh --only web,e2e,public --spec 23,109
 여러 기능을 함께 수정했다면 `--spec`으로 owner를 더 지정하거나 `--all-specs`로 전수를 선택한다.
 Rust 개발은 `--package`로 지정한 crate의 포맷을 먼저 확인한 다음 시험과 strict Clippy를 실행한다.
 웹도 확인하려면 `--spec` 또는 `--all-specs`를 함께 쓴다.
-계획·결과 원장의 `e2e_selection`은 변경 파일 자동 선택(`changed-specs`), 명시한 목록(`explicit`), 전체 목록(`all`)을 구분한다.
+계획·결과 원장의 `e2e_selection`은 변경 파일 자동 선택(`changed-specs`), 명시한 목록(`explicit`), 전체 목록(`all`), 착지 목록(`landing`)을 구분한다.
 
 ## 착지
 
@@ -45,9 +46,9 @@ nice -n 15 python3 scripts/verify.py landing --base <착지-시작-main-SHA>
 
 | 최종 변경 | 로컬 착지 gate | 보존하는 계약 |
 | --- | --- | --- |
-| `web/src/`, `web/public/`, `web/test/`, `web/e2e/specs/`와 Markdown 문서만 | `ci-local --only web,e2e,public` | 타입·번들·웹 유닛 전체, 현재 자산을 내장한 host·agent, Chromium·WebKit E2E 전체 |
+| `web/src/`, `web/public/`, `web/test/`, `web/e2e/specs/`와 Markdown 문서만 | `ci-local --only web,e2e,public` | 타입·번들·웹 유닛 전체, 현재 자산을 내장한 host·agent, 착지 Chromium·WebKit E2E |
 | `docs/`의 Markdown만 | `ci-local --only public` | 공개 저장소 검사 |
-| 그 밖, 혼합 변경, 변경 없음 | 인자 없는 ci-local 전체 | 기존 Rust/Python·의존 경계·설치/SSH·백업·웹 전체 |
+| 그 밖, 혼합 변경, 변경 없음 | ci-local 여섯 단계 | Rust workspace 사전 컴파일과 유닛·doctest, Python 전체, 의존 경계·설치/SSH·백업·착지 E2E |
 
 `verify.py landing`은 위 로컬 gate를 실행한다. full 범위이면 이어서 기존 Linux/Windows strict cross를 실행하고,
 Windows 코드 변경은 실제 Windows owner를 확인한다. 배포 후보의 production/native/전달 전 검증은 아래 별도 절차로 수행한다.
@@ -67,11 +68,20 @@ Git의 기준 SHA부터 현재 작업 파일까지 직접 비교한다. rename�
 웹 package/lockfile·번들러·patch·proto·harness·공유 fixture·CI 스크립트가 바뀌면 전체로 돌아간다. full gate는 기존대로 양 OS strict cross와
 Windows 변경의 실제 native owner를 확인한다. cross 성공을 Windows 실행 성공으로 기록하지 않는다.
 
-빠른 백업/원격 경로 회귀는 기존 Rust 전체와 GitHub OS 행렬에 남는다. iPhone 첫 응답 경합, history/PTY, 대량 처리 계약은
-웹 전용 착지에서도 웹 E2E 전체로 확인한다. GitHub `ci.yml`의 OS별 전체 검사와 브라우저 행렬은 유지한다.
+착지에서는 `scripts/landing-tests.json`의 브라우저 파일과 이번에 추가·변경한 spec을 실행한다.
+변경한 파일과 단계 선택이 없는 파일은 모든 기기와 단언을 실행한다. 단계 목록이 있는 기존 파일은 필수 단계와 그 준비를 실행한다.
+삭제하거나 이름을 바꾼 필수 파일·단계는 목록도 함께 고친다.
+iPhone 첫 응답 경합, history/PTY, 대량 처리와 권한 경계는 이 목록에 남긴다.
+전체 범위 착지는 Rust `install`·`m13`·`e2e`의 필수 owner를 정확한 이름으로 골라 실행한다.
+macOS 런처 책임 경로를 재는 별도 `restart`와 보고서 사본의 추가 경계를 보는 `report_copy`는 전수 점검에서 실행한다.
+그 밖의 Rust 통합 시험은 착지에서도 전수로 실행한다.
+선택한 파일이나 시험 이름이 없으면 검증이 실패한다.
+
+새벽 전수 점검에는 `aaa verify` 또는 `aaa verify -- nice -n 15 bash scripts/ci-local.sh`를 사용한다.
+이 경로와 GitHub `ci.yml`의 OS별 시험 및 브라우저 행렬은 모든 기존 owner를 실행한다.
 기본 Rust CI는 `macos-15`(Apple Silicon), `ubuntu-24.04`, `windows-2025`에서 실행한다. 웹 E2E는 세 독립 `macos-15` 러너에
 spec 단위로 나누고 각 러너에서 worker 하나로 실행한다. CI에만 실패 작업의
-새 실험실 재확인을 한 번 허용하며 최초 실패·재확인 결과를 모두 보존한다. 로컬 착지는 전수·재확인 0이며
+새 실험실 재확인을 한 번 허용하며 최초 실패·재확인 결과를 모두 보존한다. 로컬 착지는 재확인 0이며
 `AAA_E2E_SHARD`·0이 아닌 `AAA_E2E_RETRIES`·`AAA_CI_WINDOWS_INSTALL_RECHECK`도 거부한다.
 GitHub Windows는 확인된 ConPTY 정체 서명·세 설치 owner에만 최초 원문을 보존한 1회 재확인을 허용한다. [실패 이력과 보존 범위](testing-ci-stability-t-1980.md)에 근거가 있다.
 
@@ -81,6 +91,7 @@ GitHub Windows는 확인된 ConPTY 정체 서명·세 설치 owner에만 최초 
 기본 전체 gate에서 fmt가 실패하면 build·test·e2e를 건너뛴 사유를 원장에 기록하고 공개 검사까지 수행한 뒤 실패한다.
 Cargo 컴파일의 병렬도는 바꾸지 않는다. 실행 단계에서는 브라우저에 CPU 수의 2/5(최소 1·최대 6)를 주고 나머지를 Rust에 준다.
 10 CPU에서는 Rust 6·브라우저 4이다. 1 CPU에서는 두 단계를 직렬 실행한다. E2E 종료 뒤 Rust가 전체 CPU 예산을 돌려받는다.
+착지의 Python 검증은 2 CPU 이상에서 실행기·저장소 두 묶음으로 나눠 동시에 실행하고 양쪽 결과를 기록한다.
 macOS에서 두 단계를 함께 돌릴 때는 실제 SSH 서버로 머신을 추가하는 host 시험 묶음과 브라우저가 같은 시각에 실행되지 않도록 한다.
 나머지 Rust 시험은 계속 병렬로 돈다. 이 실행의 로그 폴더에 둔 `.ssh-browser.lock`은 각 단계를 실행하는 부모가 쥐고, 끝나면 OS가 반환한다.
 Unix Rust의 다중 owner 묶음은 기본 libtest thread 1개, 독립 통합 owner는 한 슬롯을 쓴다.

@@ -35,10 +35,14 @@ if tool == "python3":
         if not os.environ.get("PYTHON_STAGE"):
             sys.exit(0)
         stage = "python"
+        if os.environ.get("PYTHON_GROUPS"):
+            stage = "python-runner" if "scripts.test_rust_tests" in args else "python-repo"
     elif args[0] != "scripts/rust_tests.py":
         os.execv(sys.executable, [sys.executable, *args])
     else:
         stage = "test"
+        if "EXPECT_RUST_LANDING" in os.environ:
+            assert os.environ.get("AAA_RUST_TEST_LANDING") == os.environ["EXPECT_RUST_LANDING"]
 elif tool == "cargo":
     stage = "build" if "--no-run" in args else args[0]
     if stage == "build":
@@ -194,7 +198,7 @@ class CiLocal(unittest.TestCase):
                 self.env[key] = value
                 result = self.run_ci("--only", "e2e")
                 self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-                self.assertIn("로컬 gate는 전수", result.stderr)
+                self.assertIn("GitHub CI에서만", result.stderr)
                 self.env.pop(key)
         self.env["AAA_E2E_RETRIES"] = "0"
         self.assertEqual(self.run_ci("--only", "e2e").returncode, 0)
@@ -364,6 +368,29 @@ class CiLocal(unittest.TestCase):
         self.assertNotIn("build|", summary, "관련 웹 검사에 workspace unit 사전 컴파일을 붙이지 않는다")
         rejected = self.run_ci("--spec", "23")
         self.assertEqual(rejected.returncode, 2, rejected.stdout)
+
+    def test_landing_scope_reaches_both_runners_and_full_ci_keeps_its_scope(self):
+        self.env.update(AAA_CI_LANDING_SPECS="23-case.mjs,109-case.mjs", EXPECT_SPEC="23-case.mjs,109-case.mjs",
+                        EXPECT_RUST_LANDING="1")
+        result = self.run_ci()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual((self.root / "logs/e2e-selection.txt").read_text(), "23-case.mjs,109-case.mjs\n")
+        rejected = self.run_ci("--only", "e2e", "--spec", "23")
+        self.assertEqual(rejected.returncode, 2, rejected.stdout)
+        self.env.pop("AAA_CI_LANDING_SPECS")
+        self.env.update(EXPECT_SPEC="", EXPECT_RUST_LANDING="")
+        full = self.run_ci()
+        self.assertEqual(full.returncode, 0, full.stdout)
+        self.assertEqual((self.root / "logs/e2e-selection.txt").read_text(), "\n")
+
+    def test_landing_python_groups_overlap_and_keep_one_groups_failure(self):
+        self.env.update(AAA_CI_LANDING_SPECS="23-case.mjs", PYTHON_STAGE="1", PYTHON_GROUPS="1",
+                        FAIL_STAGE="python-runner", EXPECT_STAGES="python-runner python-repo test")
+        result = self.run_ci("--only", "test,public", "--tee", gate=True,
+                             stages=("python-runner", "python-repo", "test"), live_output=False)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("실행기 7 · 저장소 0", result.stdout)
+        self.assertIn("public after all stages", result.stdout)
 
     def test_annotation_keeps_masked_error_body_after_panic_and_escapes_percent(self):
         secret = token("ci-annotation")
