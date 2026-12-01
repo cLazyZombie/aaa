@@ -47,6 +47,9 @@ LOGS=""
 TEE=""
 E2E_SPEC=""
 CLI_PROFILE=e2e
+LANDING_SPECS=${AAA_CI_LANDING_SPECS:-}
+LANDING_STEPS=${AAA_CI_LANDING_STEPS:-}
+unset AAA_CI_LANDING_SPECS AAA_CI_LANDING_STEPS
 usage() { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -65,7 +68,7 @@ while [ $# -gt 0 ]; do
 done
 # CI 전용 분할·재확인이 로컬 전체 gate에 섞이지 않게 한다.
 if [ -n "${AAA_E2E_SHARD:-}" ] || [ "${AAA_E2E_RETRIES:-0}" != 0 ]; then
-  [ "${GITHUB_ACTIONS:-}" = true ] || { echo 'E2E 분할·재확인은 GitHub CI에서만 쓴다. 로컬 gate는 전수·재시도 0이다' >&2; exit 2; }
+  [ "${GITHUB_ACTIONS:-}" = true ] || { echo 'E2E 분할·재확인은 GitHub CI에서만 쓴다' >&2; exit 2; }
 fi
 if [ "${AAA_CI_WINDOWS_INSTALL_RECHECK:-0}" != 0 ]; then
   [ "${AAA_CI_WINDOWS_INSTALL_RECHECK:-}" = 1 ] && [ "${GITHUB_ACTIONS:-}" = true ] || { echo 'Windows 설치 재확인은 명시한 GitHub CI에서만 쓴다' >&2; exit 2; }
@@ -73,6 +76,13 @@ fi
 if [ -n "$E2E_SPEC" ]; then
   case " $ONLY " in *" e2e "*) ;; *) echo '--spec은 --only e2e를 명시한 개발 검사에서만 쓴다' >&2; exit 2 ;; esac
   echo "개발 관련 검사: E2E $E2E_SPEC (전체 gate 아님)"
+fi
+if [ -n "$LANDING_SPECS" ]; then
+  if [ -n "${E2E_SPEC}${AAA_E2E_ONLY:-}${AAA_E2E_SHARD:-}" ] || [ "${AAA_E2E_RETRIES:-0}" != 0 ]; then
+    echo '착지 E2E는 개발 선택·분할·재확인과 함께 실행할 수 없다' >&2
+    exit 2
+  fi
+  echo "착지 E2E: $LANDING_SPECS"
 fi
 for s in $ONLY $SKIP; do
   case " $KNOWN " in *" $s "*) ;; *) echo "모르는 단계: $s (단계: $KNOWN)" >&2; exit 2 ;; esac
@@ -145,6 +155,25 @@ step_build() {
 # unused import가 9eeced3 뒤 main CI에서 clip.rs dead code를 가렸다)
 step_clippy() { cargo clippy --profile verify --workspace --all-targets --locked --keep-going -- -D warnings; }
 step_linux_clippy() { bash scripts/ci-linux-clippy.sh; }
+python_tests() {
+  local runner=(scripts.test_rust_tests scripts.test_build_watch scripts.test_ci_local scripts.test_ci_resources
+    scripts.test_workspace_metrics scripts.test_workspace_record scripts.test_linux_cross scripts.test_case_phases scripts.test_verify)
+  local repo=(scripts.test_fixture_secrets scripts.test_deploy_build scripts.test_check_public scripts.test_release
+    scripts.test_install_site scripts.test_short_ids scripts.test_windows_production scripts.test_windows_install_recheck)
+  if [ -z "$LANDING_SPECS" ] || [ "$CI_CPUS" -eq 1 ]; then
+    python3 -m unittest "${runner[@]}" "${repo[@]}"
+    return $?
+  fi
+  # 두 묶음은 격리된 fixture를 쓴다. 한쪽이 실패해도 양쪽 결과를 보존한다.
+  local runner_pid runner_code=0 repo_code=0
+  python3 -m unittest "${runner[@]}" >"$LOGS/python-runner.log" 2>&1 &
+  runner_pid=$!
+  python3 -m unittest "${repo[@]}" >"$LOGS/python-repo.log" 2>&1 || repo_code=$?
+  wait "$runner_pid" || runner_code=$?
+  cat "$LOGS/python-runner.log" "$LOGS/python-repo.log" || return 1
+  printf 'Python 묶음 종료 코드: 실행기 %s · 저장소 %s\n' "$runner_code" "$repo_code"
+  [ "$runner_code" -eq 0 ] && [ "$repo_code" -eq 0 ]
+}
 # 한 binary가 실패해도 나머지를 모두 돈다: fail-fast면 앞 binary 실패가 뒤 crate 유닛 시험을 돌지 않게 해, main이 빨간 동안 그 결과가 어느 run에도 없다
 step_test() {
   python3 scripts/check_fixture_secrets.py || return $?
@@ -157,9 +186,9 @@ step_test() {
   fi
   local python_pid python_code=0 rust_code=0
   # 서로 산출물을 쓰지 않는 검사다. 어느 쪽이 실패해도 둘 다 끝까지 확인한다.
-  python3 -m unittest scripts.test_fixture_secrets scripts.test_deploy_build scripts.test_check_public scripts.test_rust_tests scripts.test_build_watch scripts.test_release scripts.test_install_site scripts.test_ci_local scripts.test_ci_resources scripts.test_workspace_metrics scripts.test_workspace_record scripts.test_linux_cross scripts.test_short_ids scripts.test_case_phases scripts.test_verify scripts.test_windows_production scripts.test_windows_install_recheck >"$LOGS/python.log" 2>&1 &
+  python_tests >"$LOGS/python.log" 2>&1 &
   python_pid=$!
-  python3 scripts/rust_tests.py --logs "$LOGS/rust" || rust_code=$?
+  AAA_RUST_TEST_LANDING="${LANDING_SPECS:+1}" python3 scripts/rust_tests.py --logs "$LOGS/rust" || rust_code=$?
   wait "$python_pid" || python_code=$?
   # 실패를 흉내 낸 fixture도 출력한다. 바깥 suite의 실제 종료 코드를 각 줄에 붙여
   # 실패 수집기와 annotation 재출력에서도 성공한 Python 시험의 자식 출력을 구분한다.
@@ -194,9 +223,9 @@ prepare_e2e_bin() {
   echo "이번 빌드의 웹 E2E 실행 사본: $E2E_BIN"
 }
 step_e2e() (
-  local root newer built
+  local root newer built selection="${LANDING_SPECS:-$E2E_SPEC}"
   set --
-  if [ -n "$E2E_SPEC" ]; then set -- --spec "$E2E_SPEC"; fi
+  if [ -n "$selection" ]; then set -- --spec "$selection"; fi
   if [ -n "$E2E_PREP_FAILED" ]; then cat "$LOGS/e2e-binary.log"; return 1; fi
   # 옛 번들·옛 binary로 시험하지 않는다(--only e2e처럼 web·build 없이 돌 때). host 실행 파일은 web/dist를 넣어 빌드된다
   if [ -z "$(result_of web)" ]; then
@@ -216,7 +245,8 @@ step_e2e() (
     exec 8<>"$AAA_CI_SSH_BROWSER_LOCK" || return 1
     python3 scripts/ci_machine_lock.py --resource-fd 8 || return 1
   fi
-  AAA_BIN="$E2E_BIN" AAA_E2E_ARTIFACTS="$LOGS/e2e-failures" NODE_PATH="$root" node web/e2e/web.e2e.mjs "$@" 8>&-
+  AAA_BIN="$E2E_BIN" AAA_E2E_ARTIFACTS="$LOGS/e2e-failures" NODE_PATH="$root" \
+    AAA_CI_LANDING_STEPS="$LANDING_STEPS" node web/e2e/web.e2e.mjs "$@" 8>&-
 )
 step_public() { bash scripts/check-public.sh ${AAA_PUBLIC_BASE:+"$AAA_PUBLIC_BASE"}; }
 
@@ -309,7 +339,7 @@ TOGETHER="test e2e"
 started=$(date +%s)
 python3 scripts/workspace_metrics.py start "$LOGS" || true
 echo "ci-local: $OS, 로그 $LOGS"
-printf '%s\n' "$E2E_SPEC" >"$LOGS/e2e-selection.txt"
+printf '%s\n' "${LANDING_SPECS:-$E2E_SPEC}" >"$LOGS/e2e-selection.txt"
 # 포맷은 읽기 전용이며 npm의 출력과 독립이다. 1 CPU에서는 기존처럼 직렬 실행한다.
 if [ "$CI_CPUS" -gt 1 ] && wanted web && wanted fmt; then
   run_step fmt &

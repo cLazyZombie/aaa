@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""개발의 관련 검사와 착지 gate를 구분한다. 기본 ci-local 전체 gate는 바꾸지 않는다."""
+"""개발의 관련 검사와 착지 gate를 구분한다."""
 
 import argparse
 import json
@@ -13,6 +13,8 @@ import time
 
 
 ROOT = Path(__file__).resolve().parent.parent
+SPEC_DIR = "web/e2e/specs/"
+SPEC_NAME = re.compile(r"[0-9]{2,}-[a-z0-9-]+\.mjs")
 
 
 def git(*args):
@@ -34,7 +36,7 @@ def scope_for(paths):
 
     def web(p):
         # 의존성·번들러·proto 생성·harness·CI·공유 fixture는 축소 대상으로 보지 않는다.
-        return p.startswith(("web/src/", "web/public/", "web/test/", "web/e2e/specs/"))
+        return p.startswith(("web/src/", "web/public/", "web/test/", SPEC_DIR))
 
     if paths and all(doc(p) for p in paths):
         return "docs"
@@ -47,14 +49,38 @@ def changed_specs(paths):
     """개발 중 고친 spec 전체를 고른다. 삭제·이동 원본이나 모르는 파일이 섞이면 전수다."""
     names = []
     for path in paths:
-        if not path.startswith("web/e2e/specs/"):
+        if not path.startswith(SPEC_DIR):
             continue
-        match = re.fullmatch(r"web/e2e/specs/([0-9]{2,}-[a-z0-9-]+\.mjs)", path)
+        name = path.removeprefix(SPEC_DIR)
         file = ROOT / path
-        if not match or file.is_symlink() or not file.is_file():
+        if not SPEC_NAME.fullmatch(name) or file.is_symlink() or not file.is_file():
             return None
-        names.append(match[1])
+        names.append(name)
     return ",".join(names) or None
+
+
+def landing_specs(paths):
+    policy = json.loads((ROOT / "scripts/landing-tests.json").read_text())
+    names = policy["e2e"]
+    if not names or len(names) != len(set(names)):
+        raise ValueError("착지 E2E 목록이 비었거나 중복됐다")
+    for name in names:
+        path = ROOT / SPEC_DIR / name
+        if not SPEC_NAME.fullmatch(name) or path.is_symlink() or not path.is_file():
+            raise ValueError(f"착지 E2E 목록의 파일을 확인할 수 없다: {name}")
+    # 방금 고치거나 추가한 spec은 기본 목록 밖이어도 파일 전체로 실행한다.
+    changes = []
+    for path in paths:
+        if path.startswith(SPEC_DIR) and SPEC_NAME.fullmatch(name := path.removeprefix(SPEC_DIR)):
+            file = ROOT / path
+            if file.is_symlink():
+                raise ValueError(f"착지 E2E 파일이 symlink다: {name}")
+            if file.is_file():
+                changes.append(name)
+    steps = policy.get("e2e_steps", {})
+    if unknown := sorted(set(steps) - set(names)):
+        raise ValueError(f"기본 착지 파일이 아닌 곳에 E2E 단계를 지정했다: {', '.join(unknown)}")
+    return sorted(set(names) | set(changes)), {name: cases for name, cases in steps.items() if name not in changes}
 
 
 def commands(phase, scope, specs, packages, all_specs=False):
@@ -120,7 +146,15 @@ def main():
                 if value and not (key in ("AAA_E2E_RETRIES", "AAA_CI_WINDOWS_INSTALL_RECHECK") and value == "0"):
                     raise ValueError(f"착지에서는 {key}로 E2E를 줄이거나 재확인할 수 없다")
         data = dict(phase=args.phase, scope=scope, base=base, commit=head, paths=paths, commands=plan)
-        if (args.phase == "landing" and scope == "full") or any("web,e2e,public" in command for command in plan):
+        env = dict(os.environ)
+        env.pop("AAA_CI_LANDING_SPECS", None)
+        env.pop("AAA_CI_LANDING_STEPS", None)
+        if args.phase == "landing" and scope != "docs":
+            data["e2e_selection"] = "landing"
+            data["e2e_specs"], data["e2e_steps"] = landing_specs(paths)
+            env["AAA_CI_LANDING_SPECS"] = ",".join(data["e2e_specs"])
+            env["AAA_CI_LANDING_STEPS"] = json.dumps(data["e2e_steps"])
+        elif any("web,e2e,public" in command for command in plan):
             data["e2e_selection"] = "all"
             if specs:
                 data["e2e_selection"] = "explicit" if args.spec else "changed-specs"
@@ -136,7 +170,7 @@ def main():
             if command[:2] == ["bash", "scripts/ci-local.sh"]:
                 command = [*command, "--logs", str(logs.resolve() / str(index)), "--tee"]
             print("실행: " + shlex.join(command), flush=True)
-            code = subprocess.run(command, cwd=ROOT).returncode
+            code = subprocess.run(command, cwd=ROOT, env=env).returncode
             if code:
                 break
         if args.phase == "landing" and (git("rev-parse", "HEAD").decode().strip() != head

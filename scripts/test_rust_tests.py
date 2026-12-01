@@ -389,6 +389,26 @@ print(f'running {sys.argv[3]} tests')
             if target == "install":
                 self.assertTrue(all(len(job.tests) == 1 for job in selected))
 
+    def test_landing_restricts_only_named_integration_owners_and_rejects_stale_selection(self):
+        names = ["owner::required", "owner::extended"]
+        artifacts = [dict(executable=name, manifest_path=f"/workspace/{name}/Cargo.toml",
+                          target=dict(name=name, kind=[kind]))
+                     for name, kind in (("aaa_host", "lib"), ("install", "test"), ("m13", "test"), ("restart", "test"))]
+        with patch("scripts.rust_tests.subprocess.check_output",
+                   return_value="\n".join(name + ": test" for name in names)):
+            jobs = plan(artifacts, 4, landing={"install": ["owner::required"]}, extended=["restart"])
+            self.assertFalse(any(job.name.startswith("restart") for job in jobs))
+            self.assertTrue(any(job.name.startswith("restart") for job in plan(artifacts, 4)))
+            for target in ("aaa_host", "m13", "install"):
+                selected = [name for job in jobs if job.name.startswith(target + "-") for name in job.tests]
+                self.assertCountEqual(selected, ["owner::required"] if target == "install" else names)
+            with self.assertRaisesRegex(ValueError, "owner::missing"):
+                plan(artifacts, 4, landing={"install": ["owner::missing"]})
+            with self.assertRaisesRegex(ValueError, "실행 파일"):
+                plan(artifacts, 4, landing={"aaa_host": ["owner::required"]})
+            with self.assertRaisesRegex(ValueError, "missing"):
+                plan(artifacts, 4, extended=["missing"])
+
     def test_completed_browser_returns_slots_without_restarting_any_job(self):
         with tempfile.TemporaryDirectory(prefix="aaa-rust-returned-cpu-") as tmp, socket.socket() as listener:
             root = Path(tmp)

@@ -62,6 +62,9 @@ const workers =
   (process.env.AAA_E2E_WORKERS ? Number(process.env.AAA_E2E_WORKERS) : defaultWorkers);
 if (!Number.isInteger(workers) || workers < 1) throw new Error("--workers(AAA_E2E_WORKERS)는 1 이상의 정수다");
 const grep = opt.grep ?? process.env.AAA_E2E_ONLY ?? null;
+const requiredSteps = new Map(Object.entries(JSON.parse(process.env.AAA_CI_LANDING_STEPS || "{}")));
+if (requiredSteps.size && (grep || opt.shard || opt.retries || opt.writeDurations))
+  throw new Error("착지 단계 선택은 grep·분할·재확인·전체 시간 기록과 함께 쓸 수 없다");
 if (grep && opt.writeDurations) throw new Error("--write-durations는 파일 전체 시간을 적는다: --grep과 함께 쓰지 않는다");
 if (opt.writeDurations && (opt.shard || opt.retries)) throw new Error("시간 원장은 분할·재시도 없이 전체 실행에서 적는다");
 const only = grep ? new RegExp(grep) : null;
@@ -88,21 +91,32 @@ const picked = shardSpecs(specs, opt.shard, durations)
   .filter((s) => !opt.spec || opt.spec.some((w) => w.endsWith(".mjs") ? s.file === w : s.name.startsWith(w)))
   .filter((s) => !only || s.steps.some((n) => only.test(n)));
 if (!picked.length) throw new Error(`고른 파일이 없다(--spec ${opt.spec ?? "-"}, --grep ${grep ?? "-"}): --list로 이름을 본다`);
+for (const [file, names] of requiredSteps) {
+  const spec = picked.find(s => s.file === file);
+  if (!spec || !Array.isArray(names) || !names.length || new Set(names).size !== names.length)
+    throw new Error(`착지 단계 목록이 없거나 중복됐다: ${file}`);
+  for (const name of names) {
+    if (spec.steps.filter(step => step === name).length !== 1)
+      throw new Error(`착지 단계가 없거나 중복됐다: ${file} / ${name}`);
+  }
+}
 
 if (opt.list) {
   for (const s of picked) {
     console.log(`specs/${s.file}`);
-    for (const n of s.steps.filter((n) => !only || only.test(n))) console.log(`  ${n}`);
+    const required = requiredSteps.get(s.file);
+    for (const n of s.steps.filter(n => required ? required.includes(n) : !only || only.test(n))) console.log(`  ${n}`);
   }
 } else {
 // 목록은 stdout의 비동기 전송까지 자연 종료로 비운다. 실행은 이 분기에서만 시작한다.
 
 const env = { ...process.env };
+delete env.AAA_CI_LANDING_STEPS;
 if (opt.shots) env.AAA_E2E_SHOTS = opt.shots;
 if (grep) env.AAA_E2E_ONLY = grep;
 
 // 차례로 돌 때는 이름 차례, 함께 돌 때는 긴 파일부터(기록이 없는 새 파일은 가장 긴 것으로 보고 맨 앞)
-const jobs = planJobs(picked, { repeat: opt.repeat, workers, durations, only });
+const jobs = planJobs(picked, { repeat: opt.repeat, workers, durations, only, requiredSteps });
 
 const t0 = Date.now();
 const runs = [];

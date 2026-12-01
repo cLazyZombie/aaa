@@ -21,16 +21,18 @@ export function shardSpecs(specs, shard, durations) {
   return specs.filter(s => bins[index - 1].names.has(s.name));
 }
 
-export function planJobs(specs, { repeat, workers, durations, only }) {
+export function planJobs(specs, { repeat, workers, durations, only, requiredSteps = new Map() }) {
   const jobs = [];
   for (let r = 1; r <= repeat; r++) {
     for (const s of specs) {
+      const required = requiredSteps.get(s.file);
+      const weight = (durations[s.name] ?? Infinity) * (required ? required.length / s.steps.length : 1);
       const steps = workers > 1 && independent.has(s.name)
-        ? s.steps.filter((name) => !only || only.test(name)) : [null];
+        ? s.steps.filter((name) => required ? required.includes(name) : !only || only.test(name)) : [null];
       for (const [index, name] of steps.entries()) jobs.push({
-        s, r, filter: name === null ? null : exact(name),
+        s, r, filter: name === null ? required?.map(exact).join("|") ?? null : exact(name),
         part: name === null ? null : `${index + 1}/${steps.length}`,
-        weight: (durations[s.name] ?? Infinity) / steps.length,
+        weight: weight / steps.length,
       });
     }
   }

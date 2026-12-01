@@ -19,8 +19,8 @@
   "100-coordinator-auto-mode": 17,
   "103-chat-retention": 16,
   "109-pane-return": 25,
-  "113-bulk-actions": 33,
-  "114-bulk-maintenance": 41,
+  "113-bulk-actions": 43,
+  "114-bulk-maintenance": 60,
   "115-empty-alt-media": 13,
   "116-task-dependencies": 14,
   "117-inbox-typing": 25,
@@ -43,5 +43,6 @@
   "138-design-repo-filter": 15,
   "139-design-ids": 5,
   "140-design-load": 8,
+  "142-card-answer-delivery": 13,
   "143-cold-start": 7
 }
