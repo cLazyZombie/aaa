@@ -67,7 +67,8 @@ export function AutomationPanel({ data, canControl, threads = [], selected = nul
                 {legacyRule(r) && <span className="automation-badge is-legacy">이전 형식</span>}
                 {running.length > 0 && <span className="automation-running" data-testid={`automation-running-${project}-${r.name}`} title={running.map((t) => t.id).join(", ")}>실행 중</span>}
               </span>
-              <span className="automation-card-meta">{shortTrigger(r)}</span>
+              <span className="automation-card-meta">{shortTrigger(r)} · {r.action}</span>
+              {tone === "approve" && <span className="automation-list-reason">{r.approval_changes?.[0] || (r.command && !r.approved ? r.command_approval_reason || "명령·실행 머신 승인 필요" : "시작 범위 승인 필요")}</span>}
             </span>
           </button>;
         })}

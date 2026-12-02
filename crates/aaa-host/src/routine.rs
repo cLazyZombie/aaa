@@ -35,12 +35,16 @@ pub(crate) enum Schedule {
 pub(crate) const TEST_SECONDS: &str = "AAA_TEST_ROUTINE_SECONDS";
 
 /// `seconds`는 [`TEST_SECONDS`]가 `1`일 때만 참이다
+pub(crate) fn parse_configured_schedule(text: &str) -> Result<Schedule, String> {
+    parse_schedule(text, std::env::var(TEST_SECONDS).as_deref() == Ok("1"))
+}
+
 pub(crate) fn parse_schedule(text: &str, seconds: bool) -> Result<Schedule, String> {
     let text = text.trim();
     let bad = || format!("일정 형식이 아니다: `{text}`(`every <N>m|h|d` 또는 `daily HH:MM`)");
     if let Some(rest) = text.strip_prefix("every ") {
         let rest = rest.trim();
-        let (digits, unit) = rest.split_at(rest.len().saturating_sub(1));
+        let (digits, unit) = rest.split_at_checked(rest.len().saturating_sub(1)).ok_or_else(bad)?;
         let n: u64 = digits
             .parse()
             .inspect_err(|error| aaa_common::diagnostic::observe(error, "선택 자료를 읽지 못해 기존 fallback을 쓴다"))
@@ -202,6 +206,13 @@ pub(crate) struct Routine {
     pub machine: Option<String>,
     pub enabled: bool,
     pub prompt: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CommandApproval {
+    hash: String,
+    command_digest: String,
+    machine: Option<String>,
 }
 
 impl Routine {
@@ -502,6 +513,67 @@ impl Host {
             == Some(r.command_sha256().as_str())
     }
 
+    pub(crate) fn command_approval_reason(&self, p: &str, r: &Routine) -> Result<Option<String>, ErrorBody> {
+        if r.command.is_empty() {
+            return Ok(None);
+        }
+        let Some(grant) = self.db.meta(&format!("routine_ok:{p}:{}", r.name)).map_err(internal)? else {
+            return Ok(Some("처음 요청한 명령 실행".into()));
+        };
+        if grant == r.command_sha256() {
+            return Ok(None);
+        }
+        let detail = self
+            .db
+            .meta(&format!("routine_ok_detail:{p}:{}", r.name))
+            .map_err(internal)?
+            .map(|s| serde_json::from_str::<CommandApproval>(&s))
+            .transpose()
+            .map_err(internal)?;
+        let Some(old) = detail.filter(|d| d.hash == grant) else {
+            return Ok(Some("기존 승인과 다른 명령·머신 또는 동작".into()));
+        };
+        let mut reasons = Vec::new();
+        if old.command_digest != sha256(&r.command) {
+            reasons.push("실행 명령 변경".to_owned());
+        }
+        if old.machine != r.machine {
+            reasons.push(format!(
+                "실행 머신 {} → {}",
+                old.machine.as_deref().unwrap_or("host 머신"),
+                r.machine.as_deref().unwrap_or("host 머신")
+            ));
+        }
+        if reasons.is_empty() {
+            reasons.push("명령 동작 또는 수신 thread 변경".into());
+        }
+        Ok(Some(reasons.join(" · ")))
+    }
+
+    /// 첫 관측 전에는 현재 시각을 기준으로 예상한다. 기존 규칙은 ticker와 같은 입력 cursor를 쓴다.
+    pub(crate) fn automation_next_schedule(
+        &self,
+        project: &str,
+        name: &str,
+        schedule: &Schedule,
+    ) -> Result<(u64, i64), ErrorBody> {
+        self.schedule_preview(project, name, schedule, self.routine_state(project, name).last_run_ms)
+    }
+
+    fn schedule_preview(
+        &self,
+        project: &str,
+        name: &str,
+        schedule: &Schedule,
+        last_run: Option<u64>,
+    ) -> Result<(u64, i64), ErrorBody> {
+        let last = last_run
+            .max(self.automation_schedule_last(project, name)?)
+            .unwrap_or_else(crate::automation_thread::now_ms);
+        let at = next_run(schedule, last, &local_offset_secs);
+        Ok((at, local_offset_secs((at / 1000) as i64)))
+    }
+
     pub(crate) fn routines(&self, project: &str) -> Result<Vec<RoutineView>, ErrorBody> {
         let dir = self.project_dir(project)?;
         let (ok, broken) = load_all(&dir);
@@ -534,17 +606,24 @@ impl Host {
                     error: None,
                     ..Default::default()
                 };
-                match self.automation_start_approval(project, r) {
-                    Ok(Some((sha, approved))) => {
+                if r.enabled
+                    && let Trigger::Schedule(schedule) = &r.trigger
+                {
+                    match self.schedule_preview(project, &r.name, schedule, st.last_run_ms) {
+                        Ok(preview) => view.next_schedule = Some(preview),
+                        Err(e) => view.error = Some(e.message),
+                    }
+                }
+                match self.command_approval_reason(project, r) {
+                    Ok(reason) => view.command_approval_reason = reason,
+                    Err(e) => view.error = Some(e.message),
+                }
+                match self.automation_start_review(project, r) {
+                    Ok(Some((sha, approved, scope, changes))) => {
                         view.start_approval_sha256 = Some(sha);
                         view.start_approved = Some(approved);
-                        view.start_scope = self
-                            .automation_start_scope_text(project, r)
-                            .inspect_err(|error| {
-                                aaa_common::diagnostic::observe(error, "선택 자료를 읽지 못해 기존 fallback을 쓴다")
-                            })
-                            .ok()
-                            .flatten();
+                        view.start_scope = Some(scope);
+                        view.approval_changes = changes;
                     }
                     Err(e) => view.error = Some(e.message),
                     _ => {}
@@ -649,7 +728,13 @@ impl Host {
         if r.command_sha256() != sha {
             return Err(err(ErrorCode::BadRequest, "본 뒤에 routine 명령이 바뀌었다. 다시 보고 승인한다"));
         }
-        self.db.set_meta(&format!("routine_ok:{project}:{name}"), sha).map_err(internal)?;
+        let detail =
+            CommandApproval { hash: sha.into(), command_digest: sha256(&r.command), machine: r.machine.clone() };
+        self.db
+            .update_meta_checked(&format!("routine_ok:{project}:{name}"), &[], |_| {
+                Ok((sha.into(), vec![(format!("routine_ok_detail:{project}:{name}"), serde_json::to_string(&detail)?)]))
+            })
+            .map_err(internal)?;
         self.db.audit(actor, "routine_approve", &format!("{project}/{name} {sha}"));
         self.flow_project(project, "routine_approved", Some(format!("routines/{name}.md")), sha.to_string());
         self.routines(project)
@@ -861,6 +946,7 @@ mod tests {
 
     #[test]
     fn schedules() {
+        assert!(parse_schedule("every 10분", false).is_err());
         assert_eq!(parse_schedule("every 30m", false), Ok(Schedule::Every(1800)));
         assert_eq!(parse_schedule("every 2d", false), Ok(Schedule::Every(172_800)));
         assert_eq!(parse_schedule(" daily 09:05 ", false), Ok(Schedule::Daily(9, 5)));

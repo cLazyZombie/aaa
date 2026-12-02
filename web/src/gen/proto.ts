@@ -2897,7 +2897,15 @@ export type AutomationThread = { title: string, repo?: string | null,
 /**
  * 저장소 펼치기. `design`이면 project.toml에서 design 폴더를 적은 저장소마다 thread를 하나씩 띄운다(repo와 함께 쓰지 않는다)
  */
-repos?: AutomationRepos, profiles: Array<string>,
+repos?: AutomationRepos,
+/**
+ * 명시 후보 대신 시작 시점의 프로젝트 기본 profile을 쓴다.
+ */
+project_profile?: boolean,
+/**
+ * 생략하면 구현 모델로 검수한다.
+ */
+review_profile?: string, profiles: Array<string>,
 /**
  * 비우거나 생략하면 자동 머신(workspace 허용·독점 예약·착지 중·비중으로 host가 고른다)
  */
@@ -2926,6 +2934,14 @@ export type AutomationExecution = { id: string, name: string, input_id: string, 
 repo?: string, task: string | null, report: string | null, input_file: string | null, processed: boolean, outcome: string | null, legacy: boolean, events: Array<AutomationRunEvent>, };
 
 export type RoutineView = {
+/**
+ * 최근 일정 cursor에 따른 예정 시각과 그때의 host UTC 오프셋.
+ */
+next_schedule?: [number, number],
+/**
+ * 아직 승인되지 않은 시작 범위의 변경 내용.
+ */
+approval_changes?: Array<string>, command_approval_reason?: string,
 /**
  * 프로젝트별 영속 번호(a-0001부터). 같은 규칙 이름의 수정·복원·형식 변환에도 유지한다. 옛 host는 생략한다.
  */
@@ -3053,7 +3069,11 @@ legacy: boolean,
  */
 body_file: string | null, body: string | null, body_sha256: string | null, check: AutomationCheck, };
 
-export type AutomationCheck = { form: Record<string, unknown> | null,
+export type AutomationCheck = {
+/**
+ * 초안의 다음 예정(UTC 밀리초)과 그 시각의 host UTC 오프셋(초).
+ */
+next_schedule?: [number, number], form: Record<string, unknown> | null,
 /**
  * `파일:줄:열 칸: 이유`. 하나라도 있으면 저장하지 않는다
  */
@@ -3063,7 +3083,11 @@ errors: Array<string>,
  */
 warnings: Array<string>, review: AutomationReview | null, };
 
-export type AutomationReview = { enabled: boolean,
+export type AutomationReview = {
+/**
+ * 아직 승인되지 않은 시작 범위의 변경 내용.
+ */
+approval_changes?: Array<string>, command_approval_reason?: string, enabled: boolean,
 /**
  * 조건·동작 낱말(목록 줄과 같다)
  */

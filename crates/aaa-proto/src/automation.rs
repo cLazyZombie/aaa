@@ -154,6 +154,14 @@ pub struct AutomationThread {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub repos: Option<AutomationRepos>,
+    /// 명시 후보 대신 시작 시점의 프로젝트 기본 profile을 쓴다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub project_profile: bool,
+    /// 생략하면 구현 모델로 검수한다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub review_profile: Option<String>,
     pub profiles: Vec<String>,
     /// 비우거나 생략하면 자동 머신(workspace 허용·독점 예약·착지 중·비중으로 host가 고른다)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

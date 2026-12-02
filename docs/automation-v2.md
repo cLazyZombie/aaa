@@ -47,6 +47,14 @@ aaa automation run nightly-coverage
 
 새 실행 목록은 100건씩 읽으며 이전 페이지 cursor를 반환한다. 상세는 실행 ID로 읽는다. 기존 routine list/runs/toggle/approve와 automation convert API는 호환 입구다. routine_runs 응답에는 새 executions와 옛 runs가 함께 있다. 웹은 host 1.120 이상에서 직접 명령 동작을 편집한다. 구형 host에는 기존 편집 동작만 보낸다.
 
+## 웹 설정과 배정
+
+규칙의 **고치기** 또는 **새 자동화**에서 트리거, 조건, 동작을 차례로 고른다. 일정의 반복 간격은 숫자와 단위로 넣는다. 다음 예정은 host 지역 시각이며 처음 보는 규칙은 현재 시각을 기준으로 예상한다. 규칙의 **실행 기록**에서 실행 영수증과 이전 관측 기록을 확인할 수 있다.
+
+thread 시작의 **모델**, **머신**, **검수 모델**은 할 일과 같은 선택 줄이다. 추가 후보에서 기존 후보를 보거나 순서를 바꾼다. 새 모델의 기본값인 **자동**은 시작 시점의 프로젝트 기본 profile을 사용한다. **구현 모델과 같음**은 실제 배정된 구현 profile을 사용하고 별도 검수 모델은 새 thread에 기록한다. 열린 thread를 재사용하면 그 thread의 검수 설정을 따른다.
+
+Front API 1.197부터 schema 2의 thread 동작은 `project_profile = true`와 빈 `profiles` 조합, 선택 필드 `review_profile`을 지원한다. 기존 파일은 이관 작업 없이 같은 명시 후보·순서·승인으로 읽는다. 예전 host로 되돌릴 때는 새 값을 쓰는 규칙에서 명시 profile 목록을 복원하고 두 선택 필드를 제거한 뒤 범위를 검토한다. 프로젝트 기본이나 검수 모델 변경으로 시작 범위가 바뀌면 host가 기존 승인을 다시 대조한다.
+
 ## 권한과 입력 처리
 
 명령은 기존 safety `routine_commands`와 사람의 명령·머신 hash 승인이 모두 필요하다. 직접 명령과 출력 조회는 승인 해시를 구별하므로 조회 승인이 직접 실행으로 확대되지 않는다. thread 시작 승인·workspace 허용·holds·실행 상한은 기존 owner가 검사한다. profiles와 harness에 별도 허용 목록을 만들지 않는다.

@@ -1,7 +1,7 @@
 // 자동화 편집 폼 고르기 칸과 설정 보기 흐름 카드의 규칙(src/automationChoices.ts, t-1538). 목록의 정본은 host assignable·profiles다.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { effortsOf, flowOf, matching, modelsOf, moveEarlier, profileChip, profileChoices, repoNames } from "../src/automationChoices.ts";
+import { flowOf, moveEarlier, profileChip, profileChoices, repoNames } from "../src/automationChoices.ts";
 
 const view = (name, model, effort, harness = "claude") => ({ name, harness, model, effort, description: "", args: [], builtin: model === null });
 
@@ -12,15 +12,12 @@ describe("자동화 고르기 칸", () => {
     const owners = [{ machine: "mac-a", connected: true, profiles: ["opus-high", "opus-low", "claude"] }, { machine: "mac-b", connected: true, profiles: ["codex-fast"] }];
     const c = profileChoices(host, owners);
     assert.deepEqual(c.map((p) => [p.name, p.model, p.effort]), [["claude", "claude", "기본"], ["opus-high", "opus", "high"], ["opus-low", "opus", "low"], ["codex-fast", "다른 머신", "기본"]]);
-    assert.deepEqual(modelsOf(c), ["claude", "opus", "다른 머신"]);
-    assert.deepEqual(effortsOf(c, "opus"), ["high", "low"]);
-    assert.deepEqual(matching(c, "opus", "low").map((p) => p.name), ["opus-low"]);
     // assignable을 못 읽으면(옛 host) host 머신 profile 전체다
     assert.equal(profileChoices(host, null).length, 4);
   });
   it("같은 모델·생각 수준의 profile이 여럿이면 모두 고를 후보로 남는다", () => {
     const c = profileChoices([view("a-high", "opus", "high"), view("b-high", "opus", "high")], null);
-    assert.deepEqual(matching(c, "opus", "high").map((p) => p.name), ["a-high", "b-high"]);
+    assert.deepEqual(c.map((p) => p.name), ["a-high", "b-high"]);
   });
   it("목록에 없는 기존 값은 지우지 않고 표지를 단 칩이다", () => {
     const chip = profileChip("typo-high", profileChoices([view("opus-high", "opus", "high")], null));
@@ -46,7 +43,7 @@ describe("설정 보기 흐름 카드", () => {
     assert.deepEqual(f.when.notes, ["놓친 차례는 한 번으로"]);
     assert.equal(f.what.title, "새 thread 시작");
     assert.deepEqual(f.what.notes, ["「점검 {date}」", "사건마다 새 thread", "사건 thread 보고 붙임"]);
-    assert.deepEqual(f.where.rows.map((r) => [r.label, r.chips, r.empty]), [["profile", ["sol-high", "opus-high"], "없음"], ["머신", ["mac-a"], "자동"], ["저장소", [], "작업 폴더"]]);
+    assert.deepEqual(f.where.rows.map((r) => [r.label, r.chips, r.empty]), [["모델", ["sol-high", "opus-high"], "없음"], ["머신", ["mac-a"], "자동"], ["검수 모델", [], "구현 모델과 같음"], ["저장소", [], "작업 폴더"]]);
     assert.deepEqual(f.limits, ["5시간 창 5% 아래면 쉼", "주간 10% 아래면 쉼", "동시 1", "하루 1번"]);
   });
   it("기획 저장소 펼치기는 저장소 칸에 「기획 폴더가 있는 저장소마다」, 동시 상한은 저장소마다로 보인다", () => {

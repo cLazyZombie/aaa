@@ -90,6 +90,8 @@ pub(crate) struct Scope {
     source_repos: BTreeSet<(String, String)>,
     targets: BTreeMap<String, Option<String>>,
     profiles: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review_profile: Option<String>,
     /// `machines`를 비운 자동 머신 규칙의 workspace 이름(저장소 이름 또는 `작업 폴더`). 후보는 그 workspace 자동 배정을
     /// 사람이 허용한 머신이다. 고정 머신 규칙은 생략해 기존 승인 hash를 그대로 둔다
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -139,6 +141,7 @@ impl Scope {
             && covers_on(&self.on, &new.on)
             && new.targets.iter().all(|(m, r)| self.targets.get(m) == Some(r))
             && new.profiles.is_subset(&self.profiles)
+            && self.review_profile == new.review_profile
             && (matches!(&self.on,Trigger::Thread(t) if t.repos.is_empty())
                 || new.source_repos.is_subset(&self.source_repos))
     }
@@ -163,6 +166,8 @@ pub(crate) enum Decision {
     Wait(String),
     Skip(String),
 }
+
+type StartReview = (String, bool, String, Vec<String>);
 
 impl Host {
     pub(crate) fn automation_start_scope(&self, p: &str, r: &Routine, a: &Start) -> Result<Scope, ErrorBody> {
@@ -225,7 +230,15 @@ impl Host {
             };
             targets.insert(mid, repo);
         }
-        for profile in &a.profiles {
+        let profiles: BTreeSet<_> = if a.project_profile {
+            BTreeSet::from([self.default_thread_profile(p)])
+        } else {
+            a.profiles.iter().cloned().collect()
+        };
+        if let Some(name) = &a.review_profile {
+            self.configured_review_profile(p, name)?;
+        }
+        for profile in &profiles {
             self.check_profile_allowed(p, profile)?;
         }
         let mut source_repos = BTreeSet::new();
@@ -273,7 +286,8 @@ impl Host {
             query_machine,
             source_repos,
             targets,
-            profiles: a.profiles.iter().cloned().collect(),
+            profiles,
+            review_profile: a.review_profile.clone(),
             auto,
             spread,
         })
@@ -286,25 +300,53 @@ impl Host {
             .map(|repo| self.resolve_machine(repo.machine.as_deref()).map(|m| (m, repo.path.clone())))
             .collect()
     }
-    pub(crate) fn automation_start_approval(&self, p: &str, r: &Routine) -> Result<Option<(String, bool)>, ErrorBody> {
-        let crate::automation::Action::Start(a) = &r.action else { return Ok(None) };
-        let scope = self.automation_start_scope(p, r, a)?;
-        let approved = self
-            .db
-            .meta(&approval_key(p, &r.name))
+    fn previous_start_scope(&self, p: &str, name: &str) -> Result<Option<Scope>, ErrorBody> {
+        self.db
+            .meta(&approval_key(p, name))
             .map_err(internal)?
             .map(|s| serde_json::from_str::<Scope>(&s))
             .transpose()
-            .map_err(internal)?
-            .is_some_and(|old| old.covers(&scope));
+            .map_err(internal)
+    }
+    pub(crate) fn automation_start_approval(&self, p: &str, r: &Routine) -> Result<Option<(String, bool)>, ErrorBody> {
+        let crate::automation::Action::Start(a) = &r.action else { return Ok(None) };
+        let scope = self.automation_start_scope(p, r, a)?;
+        let approved = self.previous_start_scope(p, &r.name)?.is_some_and(|old| old.covers(&scope));
         Ok(Some((hash(&(p, &r.name, &scope)), approved)))
     }
     pub(crate) fn automation_start_scope_text(&self, p: &str, r: &Routine) -> Result<Option<String>, ErrorBody> {
         let crate::automation::Action::Start(a) = &r.action else { return Ok(None) };
+        Ok(Some(self.describe_start_scope(&self.automation_start_scope(p, r, a)?)))
+    }
+    pub(crate) fn automation_start_review(&self, p: &str, r: &Routine) -> Result<Option<StartReview>, ErrorBody> {
+        let crate::automation::Action::Start(a) = &r.action else { return Ok(None) };
         let scope = self.automation_start_scope(p, r, a)?;
+        let previous = self.previous_start_scope(p, &r.name)?;
+        let approved = previous.as_ref().is_some_and(|old| old.covers(&scope));
+        let text = self.describe_start_scope(&scope);
+        let changes = match previous {
+            _ if approved => Vec::new(),
+            None => vec!["처음 요청한 시작 범위".into()],
+            Some(old) => {
+                let before = self.describe_start_scope(&old);
+                let previous: BTreeSet<_> = before.lines().collect();
+                let current: BTreeSet<_> = text.lines().collect();
+                let mut changes: Vec<_> =
+                    current.difference(&previous).map(|v| format!("요청 · {}", v.trim_start_matches("- "))).collect();
+                changes.extend(previous.difference(&current).map(|v| format!("기존 · {}", v.trim_start_matches("- "))));
+                if changes.is_empty() {
+                    changes.push("시작 대상 또는 자동 배정 방식 변경".into());
+                }
+                changes
+            }
+        };
+        Ok(Some((hash(&(p, &r.name, &scope)), approved, text, changes)))
+    }
+    fn describe_start_scope(&self, scope: &Scope) -> String {
         let list = |values: &[String]| if values.is_empty() { "모두".to_string() } else { values.join(", ") };
         let condition = match &scope.on {
-            Trigger::Schedule(_) => r.schedule_text.clone(),
+            Trigger::Schedule(Schedule::Daily(h, m)) => format!("daily {h:02}:{m:02}"),
+            Trigger::Schedule(Schedule::Every(n)) => format!("every {}", crate::automation::duration_text(*n)),
             Trigger::Thread(t) => format!("thread 사건 {} · 저장소 {}", list(&t.events), list(&t.repos)),
             Trigger::Ci(c) => format!(
                 "CI 저장소 {:?} · branch {} · workflow {} · 사건 {}",
@@ -323,7 +365,11 @@ impl Host {
                 text.push_str("- 기획 폴더가 있는 저장소 없음\n");
             }
             for (name, places) in &spread.repos {
-                let machines = places.iter().map(|(mid, _)| self.machine_name(mid)).collect::<Vec<_>>().join(", ");
+                let machines = places
+                    .iter()
+                    .map(|(mid, path)| format!("{} · {path:?}", self.machine_name(mid)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 text.push_str(&format!(
                     "- 저장소 {name}마다 thread 하나 · {}{machines}\n",
                     if spread.auto { "자동 배정을 허용한 머신 중: " } else { "" }
@@ -343,6 +389,9 @@ impl Host {
             ));
         }
         text.push_str(&format!("profile: {}\n", scope.profiles.iter().cloned().collect::<Vec<_>>().join(", ")));
+        if let Some(name) = &scope.review_profile {
+            text.push_str(&format!("검수 모델: {name}\n"));
+        }
         if let Some(mid) = &scope.query_machine {
             text.push_str(&format!("조회 머신: {}\n", self.machine_name(mid)));
         }
@@ -352,7 +401,7 @@ impl Host {
         if !scope.command.is_empty() {
             text.push_str(&format!("조회 명령: {:?}\n", scope.command));
         }
-        Ok(Some(text))
+        text
     }
     pub(crate) fn automation_approve(
         &self,
@@ -581,6 +630,8 @@ impl Host {
         {
             return self.automation_wait(p, r, event, a, now, "명시한 프로젝트 자동화 thread 상한".into());
         }
+        // 고정 후보는 원래 우선순위, 자동 후보는 방금 승인 대조한 기본 모델이다.
+        let profiles = if a.project_profile { scope.profiles.iter().cloned().collect() } else { a.profiles.clone() };
         let mut candidates = Vec::new();
         let mut blocked = Vec::new();
         // 자동 머신: workspace 허용 → 독점 예약·착지 중 제외 → 열린 thread÷비중 차례. 고정 목록도 예약·착지 중 머신은 뺀다
@@ -674,8 +725,7 @@ impl Host {
                 ));
                 continue;
             }
-            let profiles: Vec<_> = a
-                .profiles
+            let profiles: Vec<_> = profiles
                 .iter()
                 .filter(|n| {
                     self.resolved_profile(Some(p), &mid, n)
@@ -793,6 +843,10 @@ impl Host {
             });
         }
         let origin = crate::orch::StartOrigin {
+            review: a
+                .review_profile
+                .as_ref()
+                .map(|name| aaa_proto::TaskReview { profile: Some(name.clone()), account: None }),
             usage_minimum: [r.limits.usage_session_below, r.limits.usage_week_below],
             key: start_key(p, &r.name, &event.id),
             rule: r.name.clone(),

@@ -6,7 +6,7 @@ import { action, actionKind, condition, conditionKind, type Form } from "./autom
 
 export type ProfileChoice = { name: string; model: string; effort: string; known: boolean };
 export type MachineChoice = { name: string; connected: boolean };
-export type Choices = { profiles: ProfileChoice[]; machines: MachineChoice[]; repos: string[] };
+export type Choices = { owners: OwnerChoice[] | null; reviewProfiles: Map<string, string>; refresh: () => void; profiles: ProfileChoice[]; machines: MachineChoice[]; repos: string[] };
 
 /** 모델 칸 글: 모델이 없는 기본 profile(claude·codex)은 harness 이름이다 */
 export const modelLabel = (p: Pick<ProfileView, "model" | "harness">): string => p.model?.trim() || p.harness;
@@ -44,11 +44,6 @@ export function repoNames(repos: readonly RepoChoice[]): string[] {
   return out;
 }
 
-export const modelsOf = (choices: readonly ProfileChoice[]): string[] => [...new Set(choices.map((c) => c.model))];
-export const effortsOf = (choices: readonly ProfileChoice[], model: string): string[] => [...new Set(choices.filter((c) => c.model === model).map((c) => c.effort))];
-export const matching = (choices: readonly ProfileChoice[], model: string, effort: string): ProfileChoice[] =>
-  choices.filter((c) => c.model === model && c.effort === effort);
-
 /** 칩 하나: 이름과 붙일 글. 목록에 없는 기존 값도 지우지 않고 「목록에 없음」 표지로 보인다 */
 export function profileChip(name: string, choices: readonly ProfileChoice[] | null): ProfileChoice {
   return choices?.find((c) => c.name === name) ?? { name, model: "", effort: "", known: false };
@@ -71,6 +66,13 @@ export const span = (text: unknown): string => {
 };
 const list = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v : null);
+
+export function hostScheduleTime(preview?: [number, number]): string | null {
+  if (!preview) return null;
+  const date = new Date(preview[0] + preview[1] * 1000);
+  if (!Number.isFinite(date.getTime())) return null;
+  return date.toLocaleString("ko-KR", { timeZone: "UTC", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }) + " · host 시각";
+}
 
 export type FlowRow = { label: string; chips?: string[]; kind?: "profile" | "machine" | "repo" | "text"; empty?: string; code?: boolean };
 export type FlowCard = { title: string; notes: string[]; rows: FlowRow[] };
@@ -141,8 +143,9 @@ export function flowOf(form: Form): Flow | null {
       if (a.reuse === "open" && a.memory === true) what.notes.push("규칙 기억 씀");
       if (a.reuse === "open" && str(a.close_idle)) what.notes.push(`조용하면 ${span(a.close_idle)} 뒤 끝냄`);
       if (a.reports === true) what.notes.push("사건 thread 보고 붙임");
-      where.rows.push({ label: "profile", chips: list(a.profiles), kind: "profile", empty: "없음" });
+      where.rows.push({ label: "모델", chips: list(a.profiles), kind: "profile", empty: a.project_profile ? "자동" : "없음" });
       where.rows.push({ label: "머신", chips: list(a.machines), kind: "machine", empty: "자동" });
+      where.rows.push({ label: "검수 모델", chips: str(a.review_profile) ? [a.review_profile as string] : [], kind: "text", empty: "구현 모델과 같음" });
       if (a.repos === "design") where.rows.push({ label: "저장소", chips: ["기획 폴더가 있는 저장소마다"], kind: "text" });
       else where.rows.push({ label: "저장소", chips: str(a.repo) ? [a.repo as string] : [], kind: "repo", empty: "작업 폴더" });
       break;

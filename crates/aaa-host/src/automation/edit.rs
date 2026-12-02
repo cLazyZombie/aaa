@@ -2,7 +2,7 @@
 //! 원본은 프로젝트의 TOML 파일이다. 저장은 사람이 본 판(sha256)일 때만 쓰고, 다르면 아무것도 쓰지 않고 `conflict`로 거부한다.
 //! 쓰기는 공용 저장 helper(`file_rev`, plan §8.311)로 한다: 파일마다 lock, rename 직전 다시 읽어 그사이 바뀌었으면 판 대조를 다시 한다.
 //! 폼 값은 정본 타입(`File`)으로 읽은 뒤 바뀐 칸만 원문에 고친다: 주석·순서·나머지 칸은 toml_edit로 그대로 둔다.
-use super::{File, field_error, parse_with, project_text};
+use super::{Condition, File, Scheduled, field_error, parse_with, project_text};
 use crate::{Host, err};
 use aaa_proto::{AutomationCheck, AutomationDoc, AutomationReview, AutomationTrashEntry, ErrorBody, ErrorCode};
 use serde_json::{Map, Value};
@@ -324,6 +324,27 @@ impl Host {
         } else {
             match crate::automation::model::read(file, text) {
                 Ok(f) => {
+                    if f.enabled {
+                        let timing = match &f.on {
+                            Condition::Schedule(s) => s.expression().ok(),
+                            Condition::Command(c) => Scheduled {
+                                every: c.every.clone(),
+                                daily: c.daily.clone(),
+                                catch_up: c.catch_up,
+                                min_open_threads: c.min_open_threads,
+                            }
+                            .expression()
+                            .ok(),
+                            _ => None,
+                        };
+                        if let Some(schedule) = timing.and_then(|v| crate::routine::parse_configured_schedule(&v).ok())
+                        {
+                            match self.automation_next_schedule(p, name, &schedule) {
+                                Ok(preview) => check.next_schedule = Some(preview),
+                                Err(e) => check.warnings.push(e.message),
+                            }
+                        }
+                    }
                     check.form = serde_json::to_value(&f)
                         .inspect_err(|error| {
                             aaa_common::diagnostic::observe(error, "선택 자료를 읽지 못해 기존 fallback을 쓴다")
@@ -369,17 +390,16 @@ impl Host {
             commands_allowed: self.routine_commands_allowed(p),
             ..Default::default()
         };
-        match self.automation_start_approval(p, &r) {
-            Ok(Some((sha, approved))) => {
+        match self.command_approval_reason(p, &r) {
+            Ok(reason) => review.command_approval_reason = reason,
+            Err(e) => check.warnings.push(e.message),
+        }
+        match self.automation_start_review(p, &r) {
+            Ok(Some((sha, approved, scope, changes))) => {
                 review.start_approval_sha256 = Some(sha);
                 review.start_approved = Some(approved);
-                review.start_scope = self
-                    .automation_start_scope_text(p, &r)
-                    .inspect_err(|error| {
-                        aaa_common::diagnostic::observe(error, "선택 자료를 읽지 못해 기존 fallback을 쓴다")
-                    })
-                    .ok()
-                    .flatten();
+                review.start_scope = Some(scope);
+                review.approval_changes = changes;
             }
             Ok(None) => {}
             Err(e) => check.warnings.push(format!("자동 시작 대상을 지금 풀지 못한다: {}", e.message)),

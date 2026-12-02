@@ -61,6 +61,7 @@
           "type": "object"
         },
         {
+          "$ref": "#/$defs/AutomationThread",
           "additionalProperties": false,
           "properties": {
             "brief_file": {
@@ -104,6 +105,10 @@
               },
               "type": "array"
             },
+            "project_profile": {
+              "description": "명시 후보 대신 시작 시점의 프로젝트 기본 profile을 쓴다.",
+              "type": "boolean"
+            },
             "repo": {
               "type": [
                 "string",
@@ -128,6 +133,13 @@
             "reuse": {
               "$ref": "#/$defs/AutomationReuse",
               "default": "new"
+            },
+            "review_profile": {
+              "description": "생략하면 구현 모델로 검수한다.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "text": {
               "type": [
@@ -397,6 +409,23 @@
       "type": "string"
     },
     "AutomationThread": {
+      "else": {
+        "properties": {
+          "profiles": {
+            "minItems": 1
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "project_profile": {
+            "const": true
+          }
+        },
+        "required": [
+          "project_profile"
+        ]
+      },
       "not": {
         "anyOf": [
           {
@@ -487,6 +516,13 @@
               "const": 0
             }
           ]
+        }
+      },
+      "then": {
+        "properties": {
+          "profiles": {
+            "maxItems": 0
+          }
         }
       }
     },

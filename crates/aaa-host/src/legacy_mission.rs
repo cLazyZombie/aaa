@@ -225,6 +225,8 @@ impl Definition {
             title: string("title").filter(|v| !v.is_empty()).unwrap_or_else(|| name.into()),
             repo: string("repo"),
             repos: None,
+            project_profile: false,
+            review_profile: None,
             profiles: vec![profile],
             machines: vec![machine],
             profile_pick: Default::default(),

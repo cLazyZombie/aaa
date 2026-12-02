@@ -12,8 +12,8 @@ import { DrawerToggle, HeadMore, HeadNote } from "./drawer";
 import { Toggle } from "./herdr/SettingsControls";
 import type { AutomationExecution, RoutineRun, RoutineSource, RoutineView, ThreadView } from "./gen/proto";
 import { cardTone, cardWord, lastSkip, legacyRule, ruleTargets, runTone, runWord, shortTrigger, stuckBatch } from "./automationModel";
-import { runKey, type Form } from "./automationForm";
-import { flowOf, profileChip, type Choices, type Flow, type FlowRow } from "./automationChoices";
+import { bodyOf, runKey, type Form } from "./automationForm";
+import { flowOf, hostScheduleTime, profileChip, type Choices, type Flow, type FlowRow } from "./automationChoices";
 import { ProfileChipText, useAutomationChoices } from "./AutomationPickers";
 
 const time = (at: number) => new Date(at).toLocaleString();
@@ -133,13 +133,19 @@ function FlowCards({ flow, choices, pending }: { flow: Flow; choices: Choices | 
 }
 
 /** host가 읽은 폼(`automation_read` check.form). 판(sha)이 바뀌면 다시 읽는다. 못 읽으면 null(화면은 host 낱말 줄) */
-function useFlow(project: string, name: string, enabled: boolean, stamp: string | undefined): Flow | null {
-  const [flow, setFlow] = useState<Flow | null>(null);
+function useFlow(project: string, name: string, enabled: boolean, stamp: string | undefined) {
+  const [flow, setFlow] = useState<(Flow & { body: string | null }) | null>(null);
   useEffect(() => {
     if (!enabled) { setFlow(null); return; }
     let live = true;
     call({ op: "automation_read", project, name })
-      .then((r) => { if (live) setFlow(r.kind === "automation_doc" && r.doc.check.form && !r.doc.legacy ? flowOf(r.doc.check.form as Form) : null); })
+      .then(r => {
+        if (!live) return;
+        const form = r.kind === "automation_doc" && !r.doc.legacy ? r.doc.check.form as Form | undefined : null;
+        const flow = form && flowOf(form);
+        if (!flow || !form || r.kind !== "automation_doc") { setFlow(null); return; }
+        setFlow({ ...flow, body: r.doc.body ?? bodyOf(form).inline });
+      })
       .catch(() => { if (live) setFlow(null); });
     return () => { live = false; };
   }, [project, name, enabled, stamp]);
@@ -185,9 +191,14 @@ function useRuns(project: string, name: string, stamp: unknown) {
   return { runs, executions, next, moreBusy, loadMore, source, error, loading, load };
 }
 
-export function RuleDetail({ project, rule, canControl, canEdit = false, running = [], onEdit = () => {}, onChanged, onThread, onClose, onDeleted }: {
+type ApprovalSnapshot = Pick<RoutineView, "name" | "title" | "start_scope" | "start_approval_sha256" | "approval_changes" | "command" | "machine" | "command_sha256" | "commands_allowed" | "command_approval_reason">;
+export type ApprovalDialog = { kind: "command" | "start"; snapshot: ApprovalSnapshot };
+
+export function RuleDetail({ reviewAfterSave, onReviewOpened, project, rule, canControl, canEdit = false, running = [], onEdit = () => {}, onChanged, onThread, onClose, onDeleted }: {
   project: string;
   rule: RoutineView;
+  reviewAfterSave?: ApprovalDialog;
+  onReviewOpened?: () => void;
   canControl: boolean;
   /** host가 편집·지금 실행을 안다(FRONT_API 1.76) */
   canEdit?: boolean;
@@ -210,7 +221,13 @@ export function RuleDetail({ project, rule, canControl, canEdit = false, running
     submitted?: { thread: string | null; events: number; pending: number };
   } | null>(null);
   // 지금 실행·지우기·명령 승인·자동 시작 승인 확인창. 지금 실행 key는 창을 열 때 한 번 정한다(같은 누름은 host가 한 번만 받는다)
-  const [ask, setAsk] = useState<{ kind: "run"; key: string } | { kind: "delete" } | { kind: "command" } | { kind: "start" } | null>(null);
+  const [tab, setTab] = useState<"settings" | "history">("settings");
+  const [ask, setAsk] = useState<{ kind: "run"; key: string } | { kind: "delete" } | ApprovalDialog | null>(null);
+  useEffect(() => {
+    if (!reviewAfterSave) return;
+    if (canControl && (reviewAfterSave.kind === "start" || canEdit)) setAsk(reviewAfterSave);
+    onReviewOpened?.();
+  }, [reviewAfterSave, canControl, canEdit, onReviewOpened]);
   const [notice, setNotice] = useState<string | null>(null);
   const [toggling, setToggling] = useState(false);
   const [toggleError, setToggleError] = useState<string | null>(null);
@@ -241,6 +258,11 @@ export function RuleDetail({ project, rule, canControl, canEdit = false, running
     badge={<>{tone !== "on" && <span className={`automation-badge is-${tone}`} data-testid="automation-detail-tone">{cardWord[tone]}</span>}{legacy && <span className="automation-badge is-legacy">이전 형식</span>}{rule.web_read_only_reason && <span className="automation-badge is-legacy">시스템 · 읽기 전용</span>}</>}
     tools={<label className="automation-switch"><span>{rule.enabled ? "켜짐" : "꺼짐"}</span>
       <Toggle checked={rule.enabled} label={`${project}/${rule.name} 켜기`} disabled={!canControl || toggling || rule.error != null} onChange={() => void toggle()} /></label>}>
+    <div className="automation-tabs" aria-label="규칙 보기">
+      <button type="button" aria-pressed={tab === "settings"} onClick={() => setTab("settings")}>설정</button>
+      <button type="button" aria-pressed={tab === "history"} onClick={() => setTab("history")}>실행 기록</button>
+    </div>
+    {tab === "settings" && <>
     {rule.web_read_only_reason && <Callout tone="notice" title="시스템 자동화 · 읽기 전용" testid="automation-read-only"><p>{rule.web_read_only_reason}</p></Callout>}
     {error && <p role="alert">{error}</p>}
     {toggleError && <p role="alert">{toggleError}</p>}
@@ -267,25 +289,17 @@ export function RuleDetail({ project, rule, canControl, canEdit = false, running
       </div> : <p className="automation-dim">보기 권한에서는 풀 수 없습니다.</p>}
     </Callout>}
     {rule.start_approved === false && <Callout tone="notice" title="자동 시작 승인 필요" testid="automation-start-approval">
-      {rule.start_scope && <pre className="automation-scope">{rule.start_scope}</pre>}
-      {canControl && <div className="automation-actions"><button type="button" className="btn btn-primary" onClick={() => setAsk({ kind: "start" })}>승인 검토</button></div>}
+      {rule.approval_changes?.length ? <ul className="automation-list">{rule.approval_changes.map(reason => <li key={reason}>{reason}</li>)}</ul> : rule.start_scope && <pre className="automation-scope">{rule.start_scope}</pre>}
+      {canControl && <div className="automation-actions"><button type="button" className="btn btn-primary" onClick={() => setAsk({ kind: "start", snapshot: rule })}>승인 검토</button></div>}
     </Callout>}
     {!!rule.command && !rule.approved && <Callout tone="notice" title="명령 승인 필요" testid="automation-command-approval">
+      {rule.command_approval_reason && <p>{rule.command_approval_reason}</p>}
       <p>명령 <code>{rule.command}</code>을 {rule.machine ?? "host 머신"}에서 돌리려면 승인이 필요합니다. 명령이나 머신이 바뀌면 다시 승인합니다.</p>
-      {canControl && canEdit && <div className="automation-actions"><button type="button" className="btn btn-primary" onClick={() => setAsk({ kind: "command" })}>명령 승인 검토</button></div>}
+      {canControl && canEdit && <div className="automation-actions"><button type="button" className="btn btn-primary" onClick={() => setAsk({ kind: "command", snapshot: rule })}>명령 승인 검토</button></div>}
     </Callout>}
 
-    <dl className="automation-stats" aria-label="요약" data-testid="automation-summary">
-      <Stat label="지난" value={rule.last_result ? short(rule.last_result.at_ms) : "기록 없음"}
-        sub={rule.last_result && `${runWord[rule.last_result.status] ?? rule.last_result.status} · ${rule.last_result.detail}`} />
-      <Stat label="다음" value={rule.enabled ? rule.next_run_ms === null ? "사건 오면" : short(rule.next_run_ms) : "꺼짐"} sub={shortTrigger(rule)} />
-      <Stat label="오늘" value={`${rule.today}번`} sub={rule.max_per_day ? `하루 상한 ${rule.max_per_day}번` : "하루 상한 없음"} />
-      <Stat label="열린 thread" value={running.length === 0 ? "없음" : <span className="automation-open">{running.map((t) => <button key={t.id} type="button" className="automation-open-chip"
-        data-testid={`automation-open-${project}-${t.id}`} title={`${t.id} · ${t.title} 열기`} onClick={() => onThread?.(t.id)}>{t.id}</button>)}</span>}
-        sub={rule.closing?.filter((c) => running.some((t) => t.id === c.thread)).map((c) => <Closing key={c.thread} at={c.close_at_ms} />)} />
-    </dl>
-
-    <Section title="설정" testid="automation-settings">
+    <div className="automation-layout automation-overview"><div className="automation-sections">
+    <Section title="실행 설정" testid="automation-settings">
       {flow ? <FlowCards flow={flow} choices={choices} pending={queue ? queue.pending : null} /> : <Facts rows={[
         ["조건", <>{shortTrigger(rule)}{(rule.trigger || rule.schedule) !== shortTrigger(rule) && <> <code>{rule.trigger || rule.schedule}</code></>}</>],
         ["동작", rule.action || "동작 정보 없음"],
@@ -295,8 +309,12 @@ export function RuleDetail({ project, rule, canControl, canEdit = false, running
         ["대기 입력", queue ? `${queue.pending}건 · 처리 중 묶음 ${queue.inflight ? `${queue.inflight.events}건${queue.inflight.unknown ? "(보낸 결과 모름)" : ""}` : "없음"}` : "이 host는 큐 상태를 알리지 않는다(옛 판)"],
         ["파일", <>{legacy ? "이전 형식(.md) · 웹은 고치지 않는다. 목록의 「새 형식으로 바꾸기」" : "TOML"} · <code>{rule.file || "—"}</code></>],
       ]} />}
+      {flow?.body && <details className="automation-fold"><summary>본문</summary><p className="automation-rule-body">{flow.body}</p></details>}
       {flow && queue?.inflight && <p className="automation-dim">처리 중 묶음 {queue.inflight.events}건{queue.inflight.unknown ? "(보낸 결과 모름)" : ""}</p>}
       {!canEdit && <p className="automation-dim">이 host는 웹 편집을 모른다(1.76 이전). 파일 원문을 본다.</p>}
+    </Section>
+    <Section title="최근 실행" tools={<button type="button" className="ghost small" onClick={() => setTab("history")}>기록 보기</button>}>
+      <Runs runs={runs.slice(0, 1)} loading={loading} onThread={onThread} />
     </Section>
     <Section title="승인 범위">
       <Facts rows={[
@@ -306,20 +324,6 @@ export function RuleDetail({ project, rule, canControl, canEdit = false, running
         !rule.command && rule.start_approved == null && ["필요한 승인", "없음(안내·글·깨움은 범위 승인이 없다)"],
       ]} />
       {rule.start_approved === true && rule.start_scope && <pre className="automation-scope">{rule.start_scope}</pre>}
-    </Section>
-    {executions.length > 0 && <Section title="실행 원장" testid="automation-executions">
-      {executions.map(run => <details key={run.id} data-testid="automation-execution">
-        <summary>{short(run.updated_at_ms)} · {executionWord(run)}{run.repo ? ` · ${run.repo}` : ""} · {run.reason}</summary>
-        <Facts rows={[["실행",<code>{run.id}</code>],["원인",<code>{run.source} · {run.input_id}</code>],["설정 판",<code>{run.revision || "옛 입력"}</code>],
-          ["후속 작업",run.thread ? <button type="button" className="ghost small" onClick={() => onThread?.(run.thread!)}>{run.thread}</button> : "미연결"],
-          ["할 일",run.task ?? "미연결"],["입력 처리",run.processed ? "확인됨(작업 성공과 별도)" : "미확인"],["후속 결과",run.outcome ? ({completed:"완료 신고",failed:"실패 신고",needs_decision:"결정 필요 신고"}[run.outcome] ?? run.outcome) : "미연결"],["보고",run.report ?? "미연결"]]} />
-        <ol>{run.events.map((e,i) => <li key={i} className="automation-run-detail">{time(e.at_ms)} · {stageWord[e.stage]} · {e.reason}</li>)}</ol>
-      </details>)}
-      {next && <button type="button" className="ghost small" disabled={moreBusy} onClick={()=>void loadMore()}>이전 실행 더 읽기</button>}
-    </Section>}
-    <Section title={`기록 · 최근 ${runs.length}건(최대 50)`} testid="automation-runs" tools={<button type="button" className="ghost small" onClick={() => void load()}>기록 다시 읽기</button>}>
-      {skip && <p className="automation-run automation-skip" aria-label="마지막 건너뜀"><span className="automation-dim">마지막 건너뜀</span><RunLine run={skip} /></p>}
-      <Runs runs={runs} loading={loading} onThread={onThread} />
     </Section>
     {rule.memory && <details className="automation-fold" data-testid="automation-memory">
       <summary>기억 <span>{rule.memory.bytes.toLocaleString()}바이트 · {rule.memory.thread
@@ -335,9 +339,43 @@ export function RuleDetail({ project, rule, canControl, canEdit = false, running
       </> : <p className="automation-dim">{loading ? "읽는 중…" : "원문 없음"}</p>}
     </details>
 
-    {ask?.kind === "start" && <ConfirmDialog title={`${title} 자동 시작 범위`} body={`${rule.start_scope || ""}\n\n처음·넓힌 조건과 대상에만 승인합니다. 작업 본문과 선택 예산은 승인 범위에 포함하지 않습니다.`} confirmLabel="승인" onClose={() => setAsk(null)} onConfirm={async () => {
-      if (!rule.start_approval_sha256) throw new Error("승인할 범위 hash가 없습니다.");
-      await call({ op: "automation_approve", project, name: rule.name, approval_sha256: rule.start_approval_sha256 });
+    </div><aside className="automation-section automation-summary-side"><h3>실행 현황</h3>
+    <dl className="automation-stats" aria-label="요약" data-testid="automation-summary">
+      <Stat label="지난" value={rule.last_result ? short(rule.last_result.at_ms) : "기록 없음"}
+        sub={rule.last_result && `${runWord[rule.last_result.status] ?? rule.last_result.status} · ${rule.last_result.detail}`} />
+      <Stat label="다음 예정" value={rule.enabled ? hostScheduleTime(rule.next_schedule) ?? (rule.next_run_ms == null ? (/^(every|daily) /.test(rule.schedule) ? "첫 차례 대기" : "사건 대기") : short(rule.next_run_ms)) : "꺼짐"} sub={shortTrigger(rule)} />
+      <Stat label="오늘" value={`${rule.today}번`} sub={rule.max_per_day ? `하루 상한 ${rule.max_per_day}번` : "하루 상한 없음"} />
+      <Stat label="열린 thread" value={running.length === 0 ? "없음" : <span className="automation-open">{running.map((t) => <button key={t.id} type="button" className="automation-open-chip"
+        data-testid={`automation-open-${project}-${t.id}`} title={`${t.id} · ${t.title} 열기`} onClick={() => onThread?.(t.id)}>{t.id}</button>)}</span>}
+        sub={rule.closing?.filter((c) => running.some((t) => t.id === c.thread)).map((c) => <Closing key={c.thread} at={c.close_at_ms} />)} />
+    </dl>
+
+    </aside></div>
+    </>}
+    {tab === "history" && <>
+      {error && <p role="alert">{error}</p>}
+    <Section title="실행 기록" testid="automation-executions">
+      {executions.length === 0 ? <p className="automation-dim">{loading ? "읽는 중…" : "실행 기록 없음"}</p> :
+        <div className="automation-ledger-row automation-ledger-head"><span>시각</span><span>상태</span><span>결과</span></div>}
+      {executions.map(run => <details key={run.id} data-testid="automation-execution">
+        <summary><span className="automation-ledger-row"><time>{short(run.updated_at_ms)}</time><strong>{executionWord(run)}</strong><span>{[run.repo, run.thread || run.reason].filter(Boolean).join(" · ")}</span></span></summary>
+        <Facts rows={[["실행",<code>{run.id}</code>],["원인",<code>{run.source} · {run.input_id}</code>],["설정 판",<code>{run.revision || "옛 입력"}</code>],
+          ["후속 작업",run.thread ? <button type="button" className="ghost small" onClick={() => onThread?.(run.thread!)}>{run.thread}</button> : "미연결"],
+          ["할 일",run.task ?? "미연결"],["입력 처리",run.processed ? "확인됨(작업 성공과 별도)" : "미확인"],["후속 결과",run.outcome ? ({completed:"완료 신고",failed:"실패 신고",needs_decision:"결정 필요 신고"}[run.outcome] ?? run.outcome) : "미연결"],["보고",run.report ?? "미연결"]]} />
+        <ol>{run.events.map((e,i) => <li key={i} className="automation-run-detail">{time(e.at_ms)} · {stageWord[e.stage]} · {e.reason}</li>)}</ol>
+      </details>)}
+      {next && <button type="button" className="ghost small" disabled={moreBusy} onClick={()=>void loadMore()}>이전 실행 더 읽기</button>}
+    </Section>
+    <details className="automation-fold"><summary>관측 기록 · 최근 {runs.length}건</summary>
+    <Section title="관측 기록" testid="automation-runs" tools={<button type="button" className="ghost small" onClick={() => void load()}>기록 다시 읽기</button>}>
+      {skip && <p className="automation-run automation-skip" aria-label="마지막 건너뜀"><span className="automation-dim">마지막 건너뜀</span><RunLine run={skip} /></p>}
+      <Runs runs={runs} loading={loading} onThread={onThread} />
+    </Section></details>
+    </>}
+
+    {ask?.kind === "start" && <ConfirmDialog title={`${ask.snapshot.title || ask.snapshot.name} 자동 시작 범위`} body={`${[...(ask.snapshot.approval_changes ?? []), ask.snapshot.start_scope].filter(Boolean).join("\n")}\n범위 hash: ${ask.snapshot.start_approval_sha256 ?? "—"}\n\n처음·넓힌 조건과 대상에만 승인합니다. 작업 본문과 선택 예산은 승인 범위에 포함하지 않습니다.`} confirmLabel="승인" onClose={() => setAsk(null)} onConfirm={async () => {
+      if (!ask.snapshot.start_approval_sha256) throw new Error("승인할 범위 hash가 없습니다.");
+      await call({ op: "automation_approve", project, name: ask.snapshot.name, approval_sha256: ask.snapshot.start_approval_sha256 });
       setAsk(null);
       await onChanged();
     }} />}
@@ -369,12 +407,12 @@ export function RuleDetail({ project, rule, canControl, canEdit = false, running
       }}
     />}
     {ask?.kind === "command" && <ConfirmDialog
-      title={`${title} 명령 승인`}
-      body={`명령: ${rule.command}\n머신: ${rule.machine ?? "host 머신"}\nhash: ${rule.command_sha256}\nsafety routine_commands: ${rule.commands_allowed ? "켜짐" : "꺼짐(승인해도 돌지 않습니다)"}\n\n이 명령을 이 머신에서 일정마다 돌립니다. 명령이나 머신이 바뀌면 다시 승인합니다.`}
+      title={`${ask.snapshot.title || ask.snapshot.name} 명령 승인`}
+      body={`${ask.snapshot.command_approval_reason || "명령 실행 승인"}\n명령: ${ask.snapshot.command}\n머신: ${ask.snapshot.machine ?? "host 머신"}\nhash: ${ask.snapshot.command_sha256}\nsafety routine_commands: ${ask.snapshot.commands_allowed ? "켜짐" : "꺼짐(승인해도 돌지 않습니다)"}\n\n이 명령을 이 머신에서 일정마다 돌립니다. 명령이나 머신이 바뀌면 다시 승인합니다.`}
       confirmLabel="승인"
       onClose={() => setAsk(null)}
       onConfirm={async () => {
-        await call({ op: "routine_approve", project, name: rule.name, command_sha256: rule.command_sha256 });
+        await call({ op: "routine_approve", project, name: ask.snapshot.name, command_sha256: ask.snapshot.command_sha256 });
         setAsk(null);
         await onChanged();
       }}

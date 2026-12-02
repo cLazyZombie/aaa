@@ -54,6 +54,17 @@ pub struct RoutineRun {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(default)]
 pub struct RoutineView {
+    /// 최근 일정 cursor에 따른 예정 시각과 그때의 host UTC 오프셋.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "[number, number]")]
+    pub next_schedule: Option<(u64, i64)>,
+    /// 아직 승인되지 않은 시작 범위의 변경 내용.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<String>>")]
+    pub approval_changes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub command_approval_reason: Option<String>,
     /// 프로젝트별 영속 번호(a-0001부터). 같은 규칙 이름의 수정·복원·형식 변환에도 유지한다. 옛 host는 생략한다.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -196,6 +207,10 @@ pub struct AutomationDoc {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(default)]
 pub struct AutomationCheck {
+    /// 초안의 다음 예정(UTC 밀리초)과 그 시각의 host UTC 오프셋(초).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "[number, number]")]
+    pub next_schedule: Option<(u64, i64)>,
     #[ts(type = "Record<string, unknown> | null")]
     pub form: Option<serde_json::Value>,
     /// `파일:줄:열 칸: 이유`. 하나라도 있으면 저장하지 않는다
@@ -209,6 +224,13 @@ pub struct AutomationCheck {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(default)]
 pub struct AutomationReview {
+    /// 아직 승인되지 않은 시작 범위의 변경 내용.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<String>>")]
+    pub approval_changes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub command_approval_reason: Option<String>,
     pub enabled: bool,
     /// 조건·동작 낱말(목록 줄과 같다)
     pub trigger: String,
