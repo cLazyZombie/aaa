@@ -76,6 +76,7 @@
 - t-1338: [사용량 조회 오류와 작업 인증 건강 분리 검증](testing-account-usage-auth-separation.md)
 - t-2007: [개발 E2E 선택·포맷 실패·Unix 빌드의 전후 시간](testing-verify-time-t-2007.md)
 - t-2391: [warm 착지 3분 검증과 전수 점검 범위](testing-warm-landing-t-2391.md)
+- t-2449: [병합부터 세 OS Clippy까지 warm 착지 3분](testing-warm-landing-t-2449.md)
 - [t-1310 후속: 전체 gate 재빌드 예산과 179.7/208초 차이](testing-ci-rebuild-t-1310.md)
 - t-1314: [탭 붙여넣기 수신 확인과 기존 경고 복구](testing-chat-tab-receipts.md)
 - t-1309: [검증 중복 축소·Windows 산출물 재사용 검증](testing-verification-dedup.md)

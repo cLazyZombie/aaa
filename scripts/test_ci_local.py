@@ -23,6 +23,10 @@ import json, os, pathlib, socket, sys
 root = pathlib.Path(os.environ["FIXTURE_ROOT"])
 tool = pathlib.Path(sys.argv[0]).name
 args = sys.argv[1:]
+def gate(stage):
+    with socket.create_connection(("127.0.0.1", int(os.environ["GATE"])), timeout=10) as link:
+        link.sendall(stage.encode())
+        assert link.recv(1) == b"!"
 if os.environ.get("PREP_GATE") and ((tool == "cargo" and args[0] == "fmt") or (tool == "npm" and args[0] == "ci")):
     stage = "fmt" if tool == "cargo" else "web"
     with socket.create_connection(("127.0.0.1", int(os.environ["GATE"])), timeout=10) as link:
@@ -44,7 +48,22 @@ if tool == "python3":
         if "EXPECT_RUST_LANDING" in os.environ:
             assert os.environ.get("AAA_RUST_TEST_LANDING") == os.environ["EXPECT_RUST_LANDING"]
 elif tool == "cargo":
+    if args[:2] == ["xwin", "clippy"]:
+        args = args[1:]
     stage = "build" if "--no-run" in args else args[0]
+    target_dir = pathlib.Path(os.environ["CARGO_TARGET_DIR"]).resolve()
+    if stage == "clippy" and target_dir.parent == (root / "target/lint").resolve():
+        stage = "lint-" + target_dir.name
+        print(json.dumps({"stage": stage, "target": args[args.index("--target") + 1] if "--target" in args else "native"}))
+    elif stage in ("build", "clippy"):
+        assert target_dir == (root / "target").resolve(), target_dir
+    if os.environ.get("BUILD_GATE") and (stage == "build" or stage.startswith("lint-")):
+        # build와 세 OS lint가 모두 들어온 뒤에야 풀린다. 실행 단계는 아직 시작하지 않았다.
+        gate(stage)
+        assert not any((root / f"{name}.finished").exists() for name in ("test", "e2e"))
+    if stage.startswith("lint-"):
+        (root / (stage + ".finished")).touch()
+        sys.exit(7 if os.environ.get("FAIL_STAGE") == stage else 0)
     if stage == "build":
         profile = args[args.index("--profile") + 1]
         print(json.dumps(args), flush=True)
@@ -56,6 +75,8 @@ elif tool == "cargo":
 elif tool == "npm":
     if args[:2] == ["root", "-g"]:
         print(root)
+    else:
+        print(json.dumps(["npm", *args]))
     sys.exit(0)
 elif tool == "node":
     if args[0] == "-e":
@@ -85,16 +106,16 @@ print(f"LIVE-{stage}-한글", end="", flush=True)
 print(f"stderr-{stage}", file=sys.stderr, flush=True)
 if stage in ("test", "e2e") and os.environ.get("EXPECT_CLIPPY_FIRST"):
     assert (root / "clippy.finished").exists(), "clippy가 끝나기 전에 시험 시작"
+if stage in ("test", "e2e") and os.environ.get("BUILD_GATE"):
+    assert all((root / f"lint-{name}.finished").exists() for name in ("macos", "linux", "windows")), "lint 전에 시험 시작"
 if os.environ.get("PANIC_FIXTURE"):
     print("test rollout::owner ... FAILED")
     print("thread 'rollout::owner' (3140) panicked at crates/aaa-host/src/rollout/web_tests.rs:372:102:")
     print('called `Result::unwrap()` on an `Err` value: ErrorBody { code: BadRequest, message: "경로% 검사 ' + os.environ['CI_EXCERPT_TOKEN'] + '" }')
     for frame in range(30):
         print(f"   {frame}: stack frame")
-if os.environ.get("GATE") and stage != "clippy":
-    with socket.create_connection(("127.0.0.1", int(os.environ["GATE"])), timeout=10) as link:
-        link.sendall(stage.encode())
-        assert link.recv(1) == b"!"
+if os.environ.get("GATE") and stage != "clippy" and not os.environ.get("BUILD_GATE"):
+    gate(stage)
 print("x" * 20000)
 print(f"TAIL-{stage}", end="", flush=True)
 (root / (stage + ".finished")).touch()
@@ -173,7 +194,7 @@ class CiLocal(unittest.TestCase):
         (self.root / "web/dist").mkdir(parents=True)
         # e2e의 기존 번들 최신성 검사도 그대로 실행한다.
         (self.root / "web/dist/index.html").touch()
-        for name in ("ci-local.sh", "ci_resources.py", "ci_stream.py", "ci_failure_excerpt.py", "workspace_metrics.py", "check_fixture_secrets.py", "ci_machine_lock.py"):
+        for name in ("ci-local.sh", "ci_resources.py", "ci_stream.py", "ci_failure_excerpt.py", "workspace_metrics.py", "check_fixture_secrets.py", "ci_machine_lock.py", "ci-linux-clippy.sh"):
             shutil.copyfile(ROOT / "scripts" / name, self.root / "scripts" / name)
         for name in ("cargo", "npm", "node", "python3", "public"):
             self.write_tool(self.root / "tools" / name)
@@ -191,6 +212,12 @@ class CiLocal(unittest.TestCase):
     def write_tool(self, path):
         path.write_text(f"#!{sys.executable}\n" + TOOL)
         path.chmod(0o755)
+
+    def fake_os(self, name):
+        # lint는 macOS 전용이다. Linux CI에서도 같은 분기를 보도록 이 실험실의 OS 이름만 고정한다.
+        tool = self.root / "tools/uname"
+        tool.write_text(f"#!/bin/sh\necho {name}\n")
+        tool.chmod(0o755)
 
     def test_local_gate_rejects_ci_sharding_and_retry_but_keeps_zero_retry(self):
         for key, value in (("AAA_E2E_SHARD", "1/3"), ("AAA_E2E_RETRIES", "1")):
@@ -370,11 +397,17 @@ class CiLocal(unittest.TestCase):
         self.assertEqual(rejected.returncode, 2, rejected.stdout)
 
     def test_landing_scope_reaches_both_runners_and_full_ci_keeps_its_scope(self):
+        self.fake_os("Darwin")
         self.env.update(AAA_CI_LANDING_SPECS="23-case.mjs,109-case.mjs", EXPECT_SPEC="23-case.mjs,109-case.mjs",
                         EXPECT_RUST_LANDING="1")
         result = self.run_ci()
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual((self.root / "logs/e2e-selection.txt").read_text(), "23-case.mjs,109-case.mjs\n")
+        self.assertIn("lint|ok|", (self.root / "logs/workspace-summary.tsv").read_text())
+        # 웹 전용 착지는 Rust 교차 검사를 다시 돌지 않는다.
+        web = self.run_ci("--only", "web,e2e,public")
+        self.assertEqual(web.returncode, 0, web.stdout)
+        self.assertNotIn("lint|", (self.root / "logs/workspace-summary.tsv").read_text())
         rejected = self.run_ci("--only", "e2e", "--spec", "23")
         self.assertEqual(rejected.returncode, 2, rejected.stdout)
         self.env.pop("AAA_CI_LANDING_SPECS")
@@ -382,6 +415,59 @@ class CiLocal(unittest.TestCase):
         full = self.run_ci()
         self.assertEqual(full.returncode, 0, full.stdout)
         self.assertEqual((self.root / "logs/e2e-selection.txt").read_text(), "\n")
+        self.assertNotIn("lint|", (self.root / "logs/workspace-summary.tsv").read_text())
+
+    def test_landing_lints_three_os_beside_build_and_tests_wait_for_both(self):
+        self.fake_os("Darwin")
+        (self.root / "scripts/ci_resources.py").write_text('print("2|1|1")\n')
+        self.env.update(AAA_CI_LANDING_SPECS="23-case.mjs", EXPECT_SPEC="23-case.mjs", EXPECT_RUST_LANDING="1",
+                        BUILD_GATE="1", FAIL_STAGE="lint-linux")
+        result = self.run_ci("--tee", gate=True, stages=("build", "lint-macos", "lint-linux", "lint-windows"),
+                             live_output=False)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("── 함께: build lint web-test", result.stdout)
+        summary = (self.root / "logs/workspace-summary.tsv").read_text()
+        for stage, status in (("web", "ok"), ("fmt", "ok"), ("build", "ok"), ("lint", "FAIL"), ("web-test", "ok"),
+                              ("test", "ok"), ("e2e", "ok"), ("public", "ok")):
+            self.assertIn(f"{stage}|{status}|", summary)
+        log = (self.root / "logs/lint.log").read_text()
+        for name, target in (("macos", "native"), ("linux", "x86_64-unknown-linux-gnu"),
+                             ("windows", "x86_64-pc-windows-msvc")):
+            self.assertIn(json.dumps({"stage": f"lint-{name}", "target": target}), log)
+            self.assertIn(f"[lint] ── lint {name}", result.stdout)
+        self.assertIn("세 OS Clippy 종료 코드: macos=0 linux=7 windows=0", log)
+        # Rust 빌드는 웹 자산만 기다리고 웹 유닛 시험은 함께 돈다.
+        self.assertIn('["npm", "run", "build"]', (self.root / "logs/web.log").read_text())
+        self.assertNotIn('["npm", "test"]', (self.root / "logs/web.log").read_text())
+        self.assertIn('["npm", "test"]', (self.root / "logs/web-test.log").read_text())
+
+    def test_partial_web_keeps_unit_tests_inside_web(self):
+        for args in (["--only", "web"], ["--only", "web,e2e,public"]):
+            with self.subTest(args=args):
+                result = self.run_ci(*args)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertIn('["npm", "test"]', (self.root / "logs/web.log").read_text())
+                self.assertNotIn("web-test|", (self.root / "logs/workspace-summary.tsv").read_text())
+
+    def test_dev_lint_runs_alone_and_other_os_skips_it(self):
+        self.fake_os("Darwin")
+        result = self.run_ci("--only", "lint")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        summary = (self.root / "logs/workspace-summary.tsv").read_text()
+        self.assertNotIn("build|", summary)
+        self.assertIn("lint|ok|", summary)
+        self.assertIn("세 OS Clippy 종료 코드: macos=0 linux=0 windows=0", (self.root / "logs/lint.log").read_text())
+        # Linux 착지 gate는 lint를 건너뛴 사유를 남기고 나머지 단계를 그대로 돈다.
+        shutil.rmtree(self.root / "logs")
+        self.fake_os("Linux")
+        self.env.update(AAA_CI_LANDING_SPECS="23-case.mjs", EXPECT_SPEC="23-case.mjs", EXPECT_RUST_LANDING="1")
+        linux = self.run_ci()
+        self.assertEqual(linux.returncode, 0, linux.stdout)
+        summary = (self.root / "logs/workspace-summary.tsv").read_text()
+        self.assertIn("lint|건너뜀: macOS만", summary)
+        for stage in ("build", "test", "e2e", "public"):
+            self.assertIn(f"{stage}|ok|", summary)
+        self.assertFalse((self.root / "logs/lint.log").exists())
 
     def test_landing_python_groups_overlap_and_keep_one_groups_failure(self):
         self.env.update(AAA_CI_LANDING_SPECS="23-case.mjs", PYTHON_STAGE="1", PYTHON_GROUPS="1",
