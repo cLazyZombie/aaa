@@ -48,7 +48,7 @@ import { Icon } from "./icons";
 import { hasAgentMark } from "./herdr/AgentMark.tsx";
 import { Sidebar } from "./Sidebar";
 import type { RolloutSnapshot } from "./RolloutCard";
-import { chatOnly, inSidebar, needsYou, paneAgentStatus, rosterRows, shortPath, threadKey } from "./sidebarModel";
+import { chatOnly, inSidebar, paneAgentStatus, rosterRows, shortPath, threadKey } from "./sidebarModel";
 import { useShortcuts } from "./herdr/shortcuts.ts";
 import type { AppActions, PaneControls } from "./actions";
 import { UsageMeters } from "./UsageMeters";
@@ -84,7 +84,6 @@ import { watchDrawerSwipe } from "./herdr/edgeSwipe.ts";
 import { DrawerContext, DrawerToggle, HeadContext, HeadMenuExtraContext, HeadMore, HeadNote } from "./drawer";
 import { DrawerDiagnostics } from "./DrawerDiagnostics";
 import { drawerTrace } from "./herdr/drawerTrace";
-import { highMachines, HIGH_STAT } from "./machineStats";
 import { reservedMachines } from "./machineReservation";
 import { automationAttention } from "./automationModel";
 import { ErrorBoundary } from "./ErrorBoundary";
@@ -1348,7 +1347,7 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
   const openThreadIds = allThreads.filter((t) => t.group !== "resolved").map((t) => `${t.id}:${t.stage ?? ""}${t.group === "parked" ? ":parked" : ""}`).sort().join(" ");
   const taskBoard = useTaskBoard(up, openThreadIds, tasksShown ? "tasks" : asksShown || panel === "asks" ? "asks" : null);
   const seenMine = useSeenMine(taskBoard.board);
-  // 기획 대화 thread는 작업 목록·배지에 보이지 않는다(기획 화면의 대화다, t-1894). 그 pane도 목록에서 뺀다
+  // 기획 대화 thread는 작업 목록에 보이지 않는다(기획 화면의 대화다, t-1894). 그 pane도 목록에서 뺀다
   const shownThreads = allThreads.filter((t) => inSidebar(t) && !chatOnly(t));
   // 질문 카드는 기획 대화 thread의 것도 「답할 것」에 보인다(최후의 수단)
   const askThreads = allThreads.filter(inSidebar);
@@ -1589,18 +1588,12 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
     toggleSidebar: actions.toggleSidebar,
   };
 
-  // 막대 단추의 배지(VS Code activity bar badge): 접었거나 다른 패널을 보는 동안에도 볼 일이 보인다
-  // 「작업」은 예전 프로젝트·에이전트 두 배지의 합집합이다(plan §8.280): 확인 필요·검토 대기 thread와, 그 밖에 답을 기다리는 agent pane.
-  const needThreads = shownThreads.filter((t) => needsYou(t.group));
-  const needPanes = new Set(needThreads.flatMap((t) => (t.pane ? [t.pane] : [])));
-  const waitingAgents = panes.filter(
-    (p) => p.connection === "connected" && !needPanes.has(p.id) && paneAgentStatus(p) === "blocked" && agentOf(p, threadOfPane.get(p.id)) !== null,
-  );
+  // 작업은 host의 작업 중 묶음, 머신은 연결되어 새 세션을 받을 수 있는 상태를 센다.
+  const workingThreads = allThreads.filter((t) => t.group === "working" && t.role !== "coordinator").length;
+  const activeMachines = machines.filter((m) => m.connection === "connected" && m.problems.length === 0).length;
   useEffect(() => { const refresh = () => loadAutomations(); window.addEventListener("aaa:automations-changed", refresh); return () => window.removeEventListener("aaa:automations-changed", refresh); }, []);
   const badges = {
     asks: { count: askList.length, label: "질문·확인 필요·할 일", ask: true },
-    work: { count: needThreads.length + waitingAgents.length, label: "확인 필요·검토 대기·답을 기다림" },
-    machines: { count: highMachines(machines), label: `CPU·MEM ${HIGH_STAT}% 넘음` },
     automations: { count: automationBadge, label: "막힌 큐·승인 필요" },
   };
   // 막대 맨 위 「coordinator」(t-0621): 도는 coordinator pane(「작업」 트리의 coordinator 줄, sidebarModel `roster`와 같은 판정)을 연다.
@@ -1673,6 +1666,8 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
           shown={sidebarShown && !settingsOpen}
           onPanel={showPanel}
           badges={badges}
+          workingThreads={workingThreads}
+          activeMachines={activeMachines}
           reservedMachines={reservedMachines(machines)}
           search={searchShown && !settingsOpen}
           onSearch={()=>goSel(searchShown && !settingsOpen ? beforeSearch.current : "search:")}

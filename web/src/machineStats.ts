@@ -32,11 +32,3 @@ export function machineStats(m: MachineView, now = Date.now()): MachineStatsValu
 }
 
 export const isHigh = (v: number | null) => v !== null && v >= HIGH_STAT;
-
-/** 활동 막대 머신 단추 배지: CPU나 MEM이 높은 연결 중 머신 수(접힌 사이드바에서도 보인다) */
-export function highMachines(machines: MachineView[]): number {
-  return machines.filter((m) => {
-    const s = machineStats(m);
-    return s !== null && (isHigh(s.cpu) || isHigh(s.mem));
-  }).length;
-}

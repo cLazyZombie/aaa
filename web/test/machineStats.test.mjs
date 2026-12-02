@@ -1,7 +1,7 @@
-// 머신 CPU·MEM(src/machineStats.ts, plan §8.245): 연결 중일 때만, 옛 agent는 값 없음, 90%부터 높음과 활동 막대 배지.
+// 머신 CPU·MEM(src/machineStats.ts, plan §8.245): 연결 중일 때만, 옛 agent는 값 없음, 90%부터 높음.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { highMachines, isHigh, machineStats } from "../src/machineStats.ts";
+import { isHigh, machineStats } from "../src/machineStats.ts";
 
 const GB = 2 ** 30;
 const machine = (name, health, connection = "connected") => ({
@@ -24,15 +24,7 @@ describe("머신 CPU·MEM", () => {
     assert.equal(machineStats(machine("win-e", { cpu_pct: 99 }, "disconnected")), null);
     assert.equal(machineStats(machine("mac-f", null)), null);
   });
-  it("90%부터 높음, 배지는 CPU나 MEM이 높은 연결 중 머신 수", () => {
+  it("90%부터 높음", () => {
     assert.deepEqual([isHigh(89), isHigh(90), isHigh(null)], [false, true, false]);
-    const list = [
-      machine("a", { cpu_pct: 23, mem_used_bytes: 10, mem_total_bytes: 100 }),
-      machine("b", { cpu_pct: 94 }),
-      machine("c", { cpu_pct: 12, mem_used_bytes: 92, mem_total_bytes: 100 }),
-      machine("d", { cpu_pct: 99, mem_used_bytes: 99, mem_total_bytes: 100 }, "disconnected"),
-    ];
-    assert.equal(highMachines(list), 2);
-    assert.equal(highMachines(list.slice(0, 1)), 0);
   });
 });

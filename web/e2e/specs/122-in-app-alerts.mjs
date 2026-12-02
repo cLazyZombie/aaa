@@ -32,7 +32,7 @@ window.showNotice = showDroplet;
 function UI() {
   useEffect(() => { document.body.dataset.ready = "true"; }, []);
   return h(Fragment, null,
-    h(ActivityBar, { coordinator: null, panel: "asks", shown: true, onPanel() {}, badges: {}, reports: false, onReports() {}, unseenReports: 0,
+    h(ActivityBar, { coordinator: null, panel: "asks", shown: true, onPanel() {}, badges: {}, workingThreads: 0, activeMachines: 0, reports: false, onReports() {}, unseenReports: 0,
       tasks: false, onTasks() {}, taskBadge: 0, up: true, reader: false, settings: null }),
     h("main", { style: { marginLeft: 54, padding: 12, width: "calc(100% - 54px)", height: "100vh" } }, h(InboxPanel, { canControl: false })),
     h(Droplet, { onOpen: target => { location.hash = target; } }));
@@ -91,7 +91,13 @@ async function scenario(engine, width) {
       await card.waitFor();
       // 실제 애니메이션 완료로 배치가 보이는 때를 정한다.
       await toast.evaluate(async el => { await Promise.all(el.getAnimations({ subtree: true }).map(a => a.finished)); });
-      assert.equal(await toast.locator(".droplet-mark svg").innerHTML(), await page.getByTestId(`activity-${topic}`).locator("svg").first().innerHTML());
+      const mark = toast.locator(".droplet-mark svg");
+      if (topic === "work") {
+        assert.equal(await mark.locator("path").count(), 4, "작업 알림은 칸반 폴더 도안을 쓴다");
+        assert.ok((await mark.getAttribute("class")).includes("lucide-folder-kanban"));
+      } else {
+        assert.equal(await mark.innerHTML(), await page.getByTestId(`activity-${topic}`).locator("svg").first().innerHTML());
+      }
       assert.equal(await toast.locator(".droplet-title").innerText(), label);
       assert.ok((await card.getAttribute("title")).includes(original));
       assert.ok((await card.getAttribute("aria-label")).length < 100, "읽어 주는 알림도 짧게 유지한다");

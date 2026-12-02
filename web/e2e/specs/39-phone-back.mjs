@@ -129,10 +129,10 @@ export default async function () {
           await painted(p);
           if (!(await screen(p)).drawer) throw new Error(`${b.browserType().name()}: x=${x} 누름이 메뉴를 닫았다`);
         }
-        const machines = p.getByRole("tab", { name: "머신", exact: true });
+        const machines = p.getByTestId("activity-machines");
         const box = await machines.boundingBox();
         await p.touchscreen.tap(4, box.y + box.height / 2);
-        await domIs(p, "왼쪽 끝에서 머신 패널 선택", () => document.querySelector('.activity-bar [role="tab"][aria-selected="true"]')?.getAttribute("aria-label") === "머신");
+        await domIs(p, "왼쪽 끝에서 머신 패널 선택", () => document.querySelector('[data-testid="activity-machines"]')?.getAttribute("aria-selected") === "true");
         if (!(await screen(p)).drawer) throw new Error("패널 왼쪽 끝 누름이 메뉴를 닫았다");
       } finally { await p.context().close(); }
     }
