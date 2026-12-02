@@ -215,6 +215,8 @@ function terminalNote(c: SlashCommand, action: "picker" | "screen"): Note {
 
 export interface ChatComposerProps {
   active?: boolean;
+  /** 데려온 스레드인지 조회하는 동안 입력과 자동 전송을 쉬되 진행 중인 첨부는 보존한다. */
+  awaitingRole?: boolean;
   /** 붙잡은 메시지의 주인(머신:pane, 참고 `queueOwner`) */
   owner: string;
   pane: string;
@@ -264,7 +266,8 @@ export interface ChatComposerProps {
 }
 
 export function ChatComposer({
-  active = true,
+  active: paneActive = true,
+  awaitingRole = false,
   owner,
   pane,
   touch,
@@ -293,6 +296,7 @@ export function ChatComposer({
   uploadImage,
   onOpenAttachment,
 }: ChatComposerProps) {
+  const active = paneActive && !awaitingRole;
   const activeRef = useRef(active);
   activeRef.current = active;
   const auto = useAutoMode();
@@ -949,6 +953,7 @@ export function ChatComposer({
     return () => { live = false; };
   }, [active, visible, compacting, connected, asking, flight, queued, working, autoSendQueued]);
 
+  if (awaitingRole) return null;
   const placeholder = connectionNotice ?? (autoOn ? "coordinator에게 지시하기" : `${agentLabel}에게 메시지…`);
   return (
     <>

@@ -2512,7 +2512,7 @@ export function TermView({
         />
       )}
       {/* 대화 보기의 입력창(차이 목록 C2): 터미널 입력줄과 같은 길로 보낸다. 키 막대는 터미널 보기 것이다 */}
-      {chatView && chatable && canControl && !stopped && threadRole !== undefined && (chatInputLocked ? (
+      {chatView && chatable && canControl && !stopped && (threadRole !== undefined && chatInputLocked ? (
         <div className="composer">
           <div className="chat-unlock">
             <span><LockKeyhole aria-hidden="true" />대화 입력 잠김</span>
@@ -2527,6 +2527,7 @@ export function TermView({
         <ChatComposer
           key={pane.id}
           active={active}
+          awaitingRole={threadRole === undefined}
           owner={`${pane.machine_id}:${pane.id}`}
           agentLabel={pane.agent?.harness === "codex" ? "Codex" : "Claude"}
           harness={pane.agent?.harness === "codex" ? "codex" : "claude"}

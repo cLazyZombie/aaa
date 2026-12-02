@@ -13,7 +13,7 @@ while IFS= read -r line; do printf '받음 %s\\nready> ' "$line"; done
 `);
 
 export default async function () {
-  let worker, adopted, coordinator;
+  let worker, adopted, coordinator, ordinary;
   await step("잠금 확인용 스레드와 coordinator 준비", async () => {
     aaa("project", "create", "demo");
     coordinator = aaa("project", "open", "demo", "--profile", "fake").pane.id;
@@ -23,6 +23,9 @@ export default async function () {
     await waitOutput(worker, "받음 .aaa/", "recent");
     aaa("tab", "create", "--label", "adopt-chat", "--machine", "labA", "--cwd", `${root}/work`, "--", "/bin/sh", `${root}/fake.sh`);
     await waitOutput("adopt-chat", "ready>");
+    ordinary = aaa("tab", "create", "--label", "ordinary-chat", "--machine", "labA", "--cwd", `${root}/work`, "--",
+      "/bin/sh", `${root}/fake.sh`).tabs.at(-1).root.pane;
+    await waitOutput(ordinary, "ready>");
     adopted = aaa("thread", "adopt", "--pane", "adopt-chat", "--title", "데려온 스레드").pane;
   });
 
@@ -31,7 +34,7 @@ export default async function () {
     for (const [engine, width] of [[browser, 1280], [wk, 390]]) {
       await step(`스레드 대화 잠금과 세션별 해제 ${engine.browserType().name()}`, async () => {
         const { page, errors } = await pairPage(engine, aaa("web", "pair").code, { width, height: 844 }, {
-          hash: `#pane=${worker}`, line: true, init: () => localStorage.setItem("aaa:default-view", "chat"),
+          hash: `#pane=${worker}`, line: true, serviceWorkers: "block", init: () => localStorage.setItem("aaa:default-view", "chat"),
         });
         const panel = id => page.locator(`section.term[data-pane="${id}"]:not([hidden])`);
         const navigate = id => page.evaluate(id => { location.hash = `pane=${id}`; }, id);
@@ -86,5 +89,42 @@ export default async function () {
         } finally { await page.context().close(); }
       });
     }
+
+    await step("일반 pane 재연결 중의 그림 첨부를 보존한다", async () => {
+      const { page } = await pairPage(browser, aaa("web", "pair").code, { width: 1280, height: 800 }, {
+        hash: `#pane=${ordinary}`, serviceWorkers: "block", init: () => localStorage.setItem("aaa:default-view", "chat"),
+      });
+      const composer = page.getByTestId("chat-composer");
+      const releaseImage = Promise.withResolvers();
+      const releaseThreads = Promise.withResolvers();
+      try {
+        await composer.waitFor();
+        await page.route("**/api/v1/panes/*/image", async route => {
+          await releaseImage.promise;
+          await route.continue();
+        });
+        await composer.locator('input[type="file"]').setInputFiles(`${root}/pic.png`);
+        await composer.getByText("올리는 중", { exact: true }).waitFor();
+        await page.route("**/api/v1/call", async route => {
+          const req = route.request().postDataJSON();
+          if (req.op === "threads" && req.open) await releaseThreads.promise;
+          await route.continue();
+        });
+        await page.evaluate(() => {
+          window.dispatchEvent(new Event("offline"));
+          window.dispatchEvent(new Event("online"));
+        });
+        await composer.waitFor({ state: "detached" });
+        releaseThreads.resolve();
+        await composer.getByText("올리는 중", { exact: true }).waitFor();
+        releaseImage.resolve();
+        await composer.getByText("첨부됨", { exact: true }).waitFor();
+      } finally {
+        releaseImage.resolve();
+        releaseThreads.resolve();
+        await page.unrouteAll({ behavior: "wait" });
+        await page.context().close();
+      }
+    });
   } finally { await wk.close(); }
 }
