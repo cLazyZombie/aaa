@@ -20,34 +20,38 @@ if sys.argv[-1] == "deny":
     assert "자기 thread" in call("fetch", owner_id, fail=True)
     assert "자기 thread" in call("cancel", owner_id, fail=True)
 else:
-    def start(profile):
-        return call("start", "--profile", profile, "--base", base)["job"]["id"]
+    def start(*profile):
+        return call("start", *profile, "--base", base)["job"]["id"]
 
     def wait(job):
         return call("status", job, "--wait")["job"]
 
-    assert "profile" in call("start", "--base", base, fail=True)
-    assert not (fixture / "review-runs.jsonl").exists()
-    codex = start("review-codex")
-    assert wait(codex)["state"] == "done"
-    result = call("fetch", codex)
-    assert result["job"]["account"] == "review-openai"
-    assert result["job"]["target"]["base"] == base
-    assert result["result"]["model"] == "review-codex-model"
-    assert result["result"]["findings"][0]["path"] == "README.md"
-    assert result["result"]["findings"][0]["line"] == 1
-    assert result["earlier"] is False
-    assert call("start", "--profile", "review-codex", "--base", base, "--id", codex)["job"]["state"] == "done"
-    (fixture / "review-owner-id").write_text(codex)
-    pathlib.Path("dirty.txt").write_text("live-only\n")
-    assert call("fetch", codex)["earlier"] is True
+    if sys.argv[-1] == "owner":
+        codex = start()
+        assert wait(codex)["state"] == "done"
+        result = call("fetch", codex)
+        assert result["job"]["profile"] == "review-codex"
+        assert result["job"]["account"] == "review-openai"
+        assert result["job"]["target"]["base"] == base
+        assert result["result"]["model"] == "review-codex-model"
+        assert result["result"]["findings"][0]["path"] == "README.md"
+        assert result["result"]["findings"][0]["line"] == 1
+        assert result["earlier"] is False
+        (fixture / "review-owner-id").write_text(codex)
+        pathlib.Path("dirty.txt").write_text("live-only\n")
+        assert call("fetch", codex)["earlier"] is True
+        sys.exit()
 
-    claude = start("review-claude")
-    assert wait(claude)["state"] == "done"
+    codex = (fixture / "review-owner-id").read_text()
+    same = call("start", "--base", base, "--id", codex)["job"]
+    assert (same["state"], same["profile"], same["account"]) == ("done", "review-codex", "review-openai")
+    claude = start()
+    new = wait(claude)
+    assert (new["state"], new["profile"], new["account"]) == ("done", "review-claude", "review-anthropic"), new
     result = call("fetch", claude)["result"]
     assert result == {"model": "claude-review-actual", "findings": []}
 
-    rejected = start("review-claude")
+    rejected = start("--profile", "review-claude")
     failed = wait(rejected)
     assert failed["state"] == "failed" and "인증" in failed["reason"], failed
     assert call("start", "--profile", "review-claude", "--base", base, "--id", rejected)["job"]["state"] == "failed"
@@ -57,7 +61,7 @@ else:
         server.listen()
         server.settimeout(8)
         (fixture / "review-cancel-port").write_text(str(server.getsockname()[1]))
-        cancelled = start("review-claude")
+        cancelled = start("--profile", "review-claude")
         peer, _ = server.accept()
         with peer:
             peer.settimeout(8)

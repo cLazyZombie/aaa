@@ -76,6 +76,7 @@ fn open_thread() -> ThreadRec {
         task_clean: TaskClean::default(),
         task_id: None,
         profile_changes: Vec::new(),
+        review_changes: Vec::new(),
         attachments: Vec::new(),
         prepare_started_ms: None,
         leftover: None,
@@ -136,6 +137,7 @@ fn with_report(r: ThreadRec) -> ThreadRec {
 #[test]
 fn independent_review_uses_another_profile_or_the_same_profile_with_a_pinned_account() {
     let mut thread = open_thread();
+    assert_eq!(thread.review_profile(), "claude");
     assert_eq!(thread.independent_review_profile(), None);
     thread.review = Some(aaa_proto::TaskReview { profile: Some("review-codex".into()), account: None });
     assert_eq!(thread.independent_review_profile(), Some("review-codex"));
@@ -143,6 +145,8 @@ fn independent_review_uses_another_profile_or_the_same_profile_with_a_pinned_acc
     assert_eq!(thread.independent_review_profile(), None);
     thread.review = Some(aaa_proto::TaskReview { profile: None, account: Some("review-account".into()) });
     assert_eq!(thread.independent_review_profile(), Some("claude"));
+    thread.profile = "another-implementation".into();
+    assert_eq!(thread.review_profile(), "another-implementation");
 }
 
 use AgentActivity::*;

@@ -1454,6 +1454,20 @@ pub enum FrontRequest {
         #[ts(optional, as = "Option<bool>")]
         stop_running: bool,
     },
+    /// FRONT_API 1.196. 열린 thread의 다음 검수 profile만 바꾼다. 빈 값은 구현 profile을 따른다.
+    ThreadReviewProfile {
+        #[serde(default)]
+        #[ts(optional, as = "Option<String>")]
+        project: String,
+        thread: String,
+        profile: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        user_request: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(optional, as = "Option<bool>")]
+        auto_account: bool,
+    },
     /// 사람이 명시적으로 brief 안내를 다시 보낸다(자동 재전송은 하지 않는다)
     ThreadBrief {
         #[serde(default)]
@@ -1969,6 +1983,7 @@ impl FrontRequest {
             | FrontRequest::AutoMergeSet { project, .. }
             | FrontRequest::ThreadUnpark { project, .. }
             | FrontRequest::ThreadRestart { project, .. }
+            | FrontRequest::ThreadReviewProfile { project, .. }
             | FrontRequest::ThreadBrief { project, .. }
             | FrontRequest::ThreadRead { project, .. }
             | FrontRequest::ThreadKeys { project, .. }

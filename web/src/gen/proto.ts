@@ -1843,7 +1843,7 @@ user_request?: string,
 /**
  * FRONT_API 1.195. 모델을 바꾸기 전에 실행 중인 pane 종료를 허용한다.
  */
-stop_running?: boolean, } | { "op": "thread_brief", project?: string, thread: string, } | { "op": "thread_read", project?: string, thread: string, lines: number | null, } | { "op": "thread_keys", project?: string, thread: string, keys: Array<string>, text: string | null, } | { "op": "questions", all: boolean, } | { "op": "question_answer", id: string, choice: string, menu: string | null, pick: MenuPick | null, } | { "op": "thread_message", project?: string, thread: string, text: string, mode: MessageMode, } | { "op": "thread_answer", project?: string, thread: string,
+stop_running?: boolean, } | { "op": "thread_review_profile", project?: string, thread: string, profile: string, user_request?: string, auto_account?: boolean, } | { "op": "thread_brief", project?: string, thread: string, } | { "op": "thread_read", project?: string, thread: string, lines: number | null, } | { "op": "thread_keys", project?: string, thread: string, keys: Array<string>, text: string | null, } | { "op": "questions", all: boolean, } | { "op": "question_answer", id: string, choice: string, menu: string | null, pick: MenuPick | null, } | { "op": "thread_message", project?: string, thread: string, text: string, mode: MessageMode, } | { "op": "thread_answer", project?: string, thread: string,
 /**
  * 답하는 질문의 보고 hash(`ThreadQuestions.report_hash`)
  */
@@ -2254,9 +2254,9 @@ park?: ThreadPark,
  */
 auto_merge?: boolean,
 /**
- * 시작할 때 받은 할 일 검수 설정(FRONT_API 1.194).
+ * thread의 다음 검수 설정. 시작할 때 할 일에서 받는다(FRONT_API 1.194).
  */
-review?: TaskReview,
+review?: TaskReview, review_changes?: Array<ThreadReviewChange>,
 /**
  * 실행 중인 pane의 번개 표지(`fast`·`ultrafast`). 표준 또는 미확인일 때는 생략한다.
  */
@@ -2356,6 +2356,8 @@ details?: boolean, };
 export type ThreadLimitOverride = { actor: string, at_ms: number, user_request: string | null, };
 
 export type ThreadProfileChange = { before: string, after: string, actor: string, at_ms: number, user_request: string | null, from_thread: string, to_thread: string, };
+
+export type ThreadReviewChange = { before: TaskReview, after: TaskReview, actor: string, at_ms: number, user_request: string | null, };
 
 export type ThreadPark = { actor: string, requested_at_ms: number,
 /**

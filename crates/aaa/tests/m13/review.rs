@@ -85,7 +85,7 @@ fn remote_review_is_pinned_owned_and_cancellable() {
     let show = w.wait_show("검수 thread 준비", id, |v| v["brief"] == "delivered");
     assert_eq!(show["review"], serde_json::json!({"profile":"review-codex","account":"review-openai"}));
     let brief = fs::read_to_string(Path::new(show["work_dir"].as_str().unwrap()).join("brief.md")).unwrap();
-    assert!(brief.contains("aaa review start --profile review-codex --base <sha>"));
+    assert!(brief.contains("aaa review start --base <sha>"));
     assert!(brief.contains("검수 계정: review-openai"));
     let base = git(cwd, &["rev-parse", "HEAD"]);
     fs::write(cwd.join("README.md"), "candidate-only\n").unwrap();
@@ -97,6 +97,50 @@ fn remote_review_is_pinned_owned_and_cancellable() {
     }).to_string()).unwrap();
 
     run_probe(&w, pane, &base, "owner");
+    let coord = w.h.ok(&["project", "open", "demo", "--profile", "fake"]);
+    let cpane = coord["pane"]["id"].as_str().unwrap();
+    w.wait_screen(cpane, "fake>");
+    let command = format!("thread review-profile {id} review-claude");
+    let reason = "사용자가 다음 검수를 review-claude와 자동 계정으로 지시";
+    for (label, args, expected) in [
+        ("missing-quote", "--auto-account".into(), "정해진 모델 변경"),
+        ("account-conflict", format!("--user-request '{reason}'"), "harness가 다르다"),
+        ("with-quote", format!("--auto-account --user-request '{reason}'"), ""),
+    ] {
+        let output = w.lab.root.join(format!("review-change-{label}.out"));
+        let done = w.lab.root.join(format!("review-change-{label}.rc"));
+        let script = w.task(
+            &format!("review-change-{label}.sh"),
+            &format!(
+                "'{}' --json {command} {args} > {output:?} 2>&1\nprintf '%s' \"$?\" > {done:?}\necho review-{label}-done\n",
+                lab::BIN
+            ),
+        );
+        w.h.ok(&["pane", "run", cpane, &format!("post-probe {script}")]);
+        w.h.wait_output(cpane, &format!("review-{label}-done"), T);
+        let code = fs::read_to_string(done).unwrap();
+        let message = fs::read_to_string(output).unwrap();
+        if expected.is_empty() {
+            assert_eq!(code, "0", "{message}");
+        } else {
+            assert_ne!(code, "0", "{message}");
+            assert!(message.contains(expected), "{message}");
+            assert_eq!(w.show(id)["review"], show["review"]);
+            assert!(w.show(id)["review_changes"].is_null());
+        }
+    }
+    let changed = w.show(id);
+    assert_eq!(changed["review"], serde_json::json!({"profile": "review-claude"}));
+    assert_eq!(changed["pane"], pane);
+    assert_eq!(changed["profile"], "fake");
+    let change = &changed["review_changes"][0];
+    assert_eq!(change["before"], show["review"]);
+    assert_eq!(change["after"], changed["review"]);
+    assert_eq!(change["user_request"], reason);
+    assert!(change["actor"].as_str().unwrap().ends_with(cpane));
+    assert!(change["at_ms"].as_u64().unwrap() >= show["updated_at_ms"].as_u64().unwrap());
+
+    run_probe(&w, pane, &base, "changed");
     assert_eq!(git(cwd, &["rev-parse", "HEAD"]), candidate);
     assert_eq!(fs::read_to_string(cwd.join("dirty.txt")).unwrap(), "live-only\n");
     assert_eq!(fs::read_dir(remote.state.join("agent/review-work")).unwrap().count(), 0);
@@ -134,9 +178,9 @@ fn run_probe(w: &World, pane: &str, base: &str, mode: &str) {
     let done = w.lab.root.join(format!("review-{mode}.done"));
     let script = w.task(
         &format!("review-{mode}.sh"),
-        &format!("python3 {python:?} {:?} {:?} {base} {mode} > {output:?} 2>&1\nprintf '%s' \"$?\" > {done:?}\necho review-probe-done\n", lab::BIN, w.scripts),
+        &format!("python3 {python:?} {:?} {:?} {base} {mode} > {output:?} 2>&1\nprintf '%s' \"$?\" > {done:?}\necho review-probe-{mode}-done\n", lab::BIN, w.scripts),
     );
     w.h.ok(&["pane", "run", pane, &format!("post-probe {script}")]);
-    w.h.wait_output(pane, "review-probe-done", T);
+    w.h.wait_output(pane, &format!("review-probe-{mode}-done"), T);
     assert_eq!(fs::read_to_string(done).unwrap(), "0", "{}", fs::read_to_string(output).unwrap());
 }

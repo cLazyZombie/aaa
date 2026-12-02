@@ -68,6 +68,63 @@ pub(crate) fn pool_reservations(db: &Connection) -> anyhow::Result<Vec<TaskReser
 }
 
 impl Host {
+    pub(crate) async fn thread_review_profile(
+        &self,
+        project: &str,
+        id: &str,
+        profile: String,
+        user_request: Option<String>,
+        auto_account: bool,
+        actor: &str,
+    ) -> Result<ThreadView, ErrorBody> {
+        let user_request = self.profile_change_reason(project, actor, user_request)?;
+        let _claim = self.claim_thread(project, id)?;
+        let _account_read = self.account_rename_gate.read().await;
+        let rec = self.load(project, id)?;
+        if rec.role != Role::Worker || rec.status != ThreadStatus::Open || rec.resolve_pending.is_some() {
+            return Err(bad("검수 모델은 정리 중이 아닌 열린 worker thread에서 바꾼다"));
+        }
+        let before = rec.review.clone().unwrap_or_default();
+        let after = TaskReview {
+            profile: (!profile.is_empty()).then_some(profile),
+            account: if auto_account { None } else { before.account.clone() },
+        };
+        if before == after {
+            return Ok(self.thread_view(&rec));
+        }
+        if after.profile.is_some() || after.account.is_some() {
+            let profile = self.configured_review_profile(project, after.profile.as_deref().unwrap_or(&rec.profile))?;
+            if let Some(account) = &after.account
+                && self.accounts.list()?.iter().any(|a| a.name == *account && a.harness != profile.harness)
+            {
+                return Err(bad(
+                    "검수 모델과 지정 계정의 harness가 다르다. 자동 배정을 쓰려면 --auto-account를 붙인다",
+                ));
+            }
+        }
+        let detail = format!(
+            "{project}/{id} · {} → {}{}{}",
+            before.profile.as_deref().unwrap_or("구현 모델"),
+            after.profile.as_deref().unwrap_or("구현 모델"),
+            if before.account != after.account { " · 검수 계정 자동" } else { "" },
+            user_request.as_ref().map(|r| format!(" · 사용자 지시: {r}")).unwrap_or_default()
+        );
+        let change = ThreadReviewChange {
+            before,
+            after: after.clone(),
+            actor: actor.into(),
+            at_ms: util::now_ms(),
+            user_request,
+        };
+        let rec = self.update_rec(project, id, |rec| {
+            rec.review = (after != TaskReview::default()).then_some(after);
+            rec.review_changes.push(change);
+        })?;
+        self.db.audit(actor, "thread_review_profile", &detail);
+        self.flow(&rec, "thread_review_profile", None, detail);
+        Ok(self.thread_view(&rec))
+    }
+
     pub(crate) fn check_implicit_review_profile(
         &self,
         review: Option<&TaskReview>,
@@ -168,15 +225,13 @@ impl Host {
             if !start.target.valid() || start.cwd.is_empty() || start.cwd.len() > 4096 || start.cwd.contains('\0') {
                 return Err(bad("검수의 기준·후보·tree SHA와 작업 폴더를 확인한다"));
             }
-            let profile = self.configured_review_profile(&rec.project, &start.profile)?;
-            let required_account = rec
-                .review
-                .as_ref()
-                .filter(|_| rec.independent_review_profile() == Some(start.profile.as_str()))
-                .and_then(|r| r.account.clone());
+            let name = if start.profile.is_empty() { rec.review_profile() } else { &start.profile };
+            let profile = self.configured_review_profile(&rec.project, name)?;
+            let required_account =
+                rec.review.as_ref().filter(|_| rec.review_profile() == name).and_then(|r| r.account.clone());
             let view = ReviewView {
                 id: start.id.clone(),
-                profile: start.profile.clone(),
+                profile: name.into(),
                 target: start.target.clone(),
                 state: ReviewState::Queued,
                 account: None,
@@ -235,10 +290,10 @@ impl Host {
         } else {
             None
         };
-        let rec = self.review_owner(machine, session)?;
         let mut changes = self.changed.subscribe();
         let lock = self.thread_op_lock("review", "ledger");
         let guard = lock.lock().await;
+        let rec = self.review_owner(machine, session)?;
         let job = self.review_load(&id)?;
         if job.as_ref().is_some_and(|j| j.project != rec.project || j.thread != rec.id) {
             return Err(err(ErrorCode::NotFound, "자기 thread의 검수 작업이 없다"));
@@ -291,7 +346,7 @@ impl Host {
     }
 
     fn review_event(&self, rec: &ThreadRec, job: &Job, kind: &str) {
-        self.flow(rec, kind, None, format!("{} · {} · {}", job.start.id, job.start.profile, job.view.reason));
+        self.flow(rec, kind, None, format!("{} · {} · {}", job.start.id, job.view.profile, job.view.reason));
     }
 
     async fn review_prepare(self: &Arc<Self>, job: &mut Job) -> Result<(AgentConn, ReviewRun), ErrorBody> {
@@ -304,7 +359,7 @@ impl Host {
         if !self.machine_feature(&job.machine, REVIEW_FEATURE) {
             return Err(bad("thread 머신 agent에 review.v1 지원이 필요하다"));
         }
-        let profile = self.configured_review_profile(&job.project, &job.start.profile)?;
+        let profile = self.configured_review_profile(&job.project, &job.view.profile)?;
         if profile.harness != job.harness || profile.model != job.model || profile.effort != job.effort {
             return Err(err(ErrorCode::Conflict, "검수 profile 설정이 바뀌었다. 새 작업 ID로 요청한다"));
         }

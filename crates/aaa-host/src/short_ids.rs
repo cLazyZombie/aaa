@@ -64,6 +64,7 @@ impl Host {
             | R::ThreadUnpark { project, thread, .. }
             | R::ThreadStop { project, thread, .. }
             | R::ThreadRestart { project, thread, .. }
+            | R::ThreadReviewProfile { project, thread, .. }
             | R::ThreadBrief { project, thread, .. }
             | R::ThreadRead { project, thread, .. }
             | R::ThreadKeys { project, thread, .. }

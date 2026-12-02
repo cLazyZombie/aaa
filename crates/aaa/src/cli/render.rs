@@ -101,6 +101,20 @@ pub(super) fn render_thread(s: &mut String, t: &aaa_proto::ThreadView) {
         t.machine,
         t.brief.as_str()
     );
+    if t.role == aaa_proto::Role::Worker || t.review.is_some() {
+        let _ = writeln!(s, "{}", render_task_review(t.review.as_ref().unwrap_or(&aaa_proto::TaskReview::default())));
+    }
+    for c in &t.review_changes {
+        let reason = c.user_request.as_ref().map(|r| format!(" · 사용자 지시: {r}")).unwrap_or_default();
+        let _ = writeln!(
+            s,
+            "검수 변경: {} → {} · {} · {}{reason}",
+            render_task_review(&c.before),
+            render_task_review(&c.after),
+            c.actor,
+            c.at_ms
+        );
+    }
     for f in &t.followups {
         let state = match (&f.task, &f.reason) {
             (Some(task), _) => format!("할 일 {task}"),
@@ -114,9 +128,6 @@ pub(super) fn render_thread(s: &mut String, t: &aaa_proto::ThreadView) {
     }
     if t.auto_merge {
         let _ = writeln!(s, "자동 병합: on (병합 준비되면 사용자에게 묻지 않고 착지 창)");
-    }
-    if let Some(review) = &t.review {
-        let _ = writeln!(s, "{}", render_task_review(review));
     }
     if let Some(o) = &t.over_limit {
         let _ = writeln!(

@@ -7,9 +7,10 @@ use std::process::{Command, ExitCode};
 
 #[derive(Subcommand)]
 pub enum Cmd {
-    /// 명시한 profile로 커밋된 Git 후보를 원격 agent에 맡긴다
+    /// 커밋된 Git 후보를 원격 agent에 맡긴다
     Start {
-        #[arg(long)]
+        /// 생략하면 thread의 현재 검수 profile을 쓴다
+        #[arg(long, default_value = "")]
         profile: String,
         #[arg(long)]
         base: String,

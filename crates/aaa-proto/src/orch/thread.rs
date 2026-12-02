@@ -223,6 +223,16 @@ pub struct ThreadProfileChange {
     pub to_thread: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ThreadReviewChange {
+    pub before: TaskReview,
+    pub after: TaskReview,
+    pub actor: String,
+    #[ts(type = "number")]
+    pub at_ms: u64,
+    pub user_request: Option<String>,
+}
+
 /// 검증한 보고 사본 첫 줄의 알림 의도. 묶음·진행률과 별개다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -281,10 +291,13 @@ pub struct ThreadView {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(optional, as = "Option<bool>")]
     pub auto_merge: bool,
-    /// 시작할 때 받은 할 일 검수 설정(FRONT_API 1.194).
+    /// thread의 다음 검수 설정. 시작할 때 할 일에서 받는다(FRONT_API 1.194).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub review: Option<TaskReview>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<ThreadReviewChange>>")]
+    pub review_changes: Vec<ThreadReviewChange>,
     /// 실행 중인 pane의 번개 표지(`fast`·`ultrafast`). 표준 또는 미확인일 때는 생략한다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

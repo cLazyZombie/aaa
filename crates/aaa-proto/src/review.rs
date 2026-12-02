@@ -29,6 +29,7 @@ impl ReviewTarget {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewStart {
     pub id: String,
+    /// 빈 글은 새 작업을 접수할 때 thread의 검수 profile을 읽는다.
     pub profile: String,
     pub cwd: String,
     pub target: ReviewTarget,

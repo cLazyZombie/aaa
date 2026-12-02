@@ -1835,6 +1835,7 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
             board={taskBoard.board}
             error={taskBoard.error}
             groups={threadGroups}
+            threads={allThreads}
             machines={machines}
             stages={new Map(allThreads.map(t => [t.id, t.stage]))}
             overLimits={new Map(allThreads.map(t => [t.id, t.over_limit]))}

@@ -955,6 +955,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     }
                     FrontRequest::ThreadRestart { project, thread, resume, profile, user_request, stop_running }
                 }
+                ThreadCmd::ReviewProfile { thread, profile, user_request, auto_account } => {
+                    let (project, thread) = on_target(thread, None)?;
+                    FrontRequest::ThreadReviewProfile { project, thread, profile, user_request, auto_account }
+                }
                 ThreadCmd::Park { thread, legacy, now, note, user_request, cancel } => {
                     let (project, thread) = on_target(thread, legacy)?;
                     FrontRequest::ThreadPark { project, thread, now, note, user_request, cancel }
@@ -1625,6 +1629,9 @@ pub(crate) fn front_call(req: FrontRequest) -> Result<Result<FrontResponse, aaa_
             && ops.iter().any(|op| matches!(op, aaa_proto::TaskOp::Add { review: Some(_), .. } | aaa_proto::TaskOp::Update { review: Some(_), .. }))
         {
             anyhow::bail!("할 일 검수 설정은 Front API 1.194 이상 host가 필요하다");
+        }
+        if matches!(&req, FrontRequest::ThreadReviewProfile { .. }) && c.proto.minor < 196 {
+            anyhow::bail!("열린 thread의 검수 모델 변경은 Front API 1.196 이상 host가 필요하다");
         }
         if let FrontRequest::TaskQueue { action: aaa_proto::QueueOp::Reserve { after_all: Some(ids), .. }, .. } = &req
             && c.proto.minor < 150 && ids.len() > 1
