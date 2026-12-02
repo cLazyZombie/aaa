@@ -3500,6 +3500,54 @@ try_post barrier "$BIN" post coordinator --data --topic test --title 자료
     assert_eq!(w.h.ok(&["post", "list", "demo"])["posts"].as_array().unwrap().len(), 1);
 }
 
+#[test]
+fn machine_release_cli_succeeds_when_the_coordinator_notice_is_duplicate() {
+    let w = report_shell_world();
+    let t = w.start(&[
+        "--title",
+        "머신 예약 시험",
+        "--profile",
+        "fake",
+        "--kind",
+        "dir",
+        "--task-file",
+        &w.task("machine-release.txt", "noreport"),
+    ]);
+    let id = t["id"].as_str().unwrap();
+    let pane = t["pane"].as_str().unwrap();
+    w.wait_show("brief 받음", id, |t| t["brief"] == "delivered");
+    let receipt = w.lab.root.join("machine-release-output");
+    let script = w.task(
+        "machine-release.sh",
+        &format!(
+            r#"BIN={bin}
+OUT={out}
+run() {{ "$BIN" "$@" >> "$OUT" 2>&1; printf 'rc=%s\n' "$?" >> "$OUT"; }}
+run machine reserve labA --note 처음
+run machine release labA
+run machine reserve labA --note 다시
+run machine release labA
+run machine release labA
+"#,
+            bin = lab::shell_word(lab::BIN),
+            out = lab::shell_word(path_str(&receipt)),
+        ),
+    );
+    w.h.ok(&["pane", "run", pane, &format!("post-probe {script}")]);
+    w.h.wait_output(pane, "post-probe-done", T);
+    let got = std::fs::read_to_string(receipt).unwrap();
+    assert_eq!(
+        got,
+        "ok labA\nrc=0\nok labA\nrc=0\nok labA\nrc=0\nok labA\nrc=0\nerr 이 머신에 걸린 예약이 없다\nrc=1\n"
+    );
+    let posts = w.h.ok(&["post", "list", "demo"]);
+    assert_eq!(
+        posts["posts"].as_array().unwrap().iter().filter(|p| p["topic"] == "machine-release").count(),
+        1,
+        "{posts}"
+    );
+}
+
 /// 실제 coordinator→host→TLS agent에서 사본 binary를 바꾼다. 공용 시험 binary·운영 서비스는 건드리지 않는다.
 #[test]
 fn coordinator_deployment_is_gated_and_survives_backend_restarts() {

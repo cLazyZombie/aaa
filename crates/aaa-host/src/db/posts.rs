@@ -1,9 +1,12 @@
 //! post와 질문(ask) 기록.
 
 use super::*;
+use crate::machine_reserve::PendingMachineRelease;
 
 const POST_LIST_LIMIT: i64 = 100;
 const POST_LIST_BYTES: usize = 512 * 1024;
+/// 중복 알림을 생략한 해제 영수증은 다음 알림의 중복 창이나 할당량을 늘리지 않는다.
+pub(crate) const RELEASE_WITHOUT_NOTICE_QUOTA: &str = "machine-release-without-notice";
 
 // 옛 실행 파일도 봉투와 inbox ID를 같은 접수 시각으로 만들었다. 밀리초를 버려 파일명 형식으로 맞춘다.
 const POST_LIST_SQL: &str = "SELECT p.data, EXISTS(SELECT 1 FROM inbox i WHERE i.id=COALESCE(p.inbox_id,
@@ -76,9 +79,9 @@ impl Db {
         quota: Option<&str>,
     ) -> Result<Vec<(String, u64, String, aaa_proto::PostResult)>> {
         let c = self.conn.lock().unwrap();
-        let mut st = c.prepare("SELECT post_id,created_ms,content_sha,result FROM posts WHERE project=?1 AND sender=?2 AND created_ms>=?3 AND (?4 IS NULL OR quota=?4) ORDER BY seq")?;
+        let mut st = c.prepare("SELECT post_id,created_ms,content_sha,result FROM posts WHERE project=?1 AND sender=?2 AND created_ms>=?3 AND (?4 IS NULL OR quota=?4) AND quota<>?5 ORDER BY seq")?;
         let rows = st
-            .query_map(params![project, sender, after, quota], |r| {
+            .query_map(params![project, sender, after, quota, RELEASE_WITHOUT_NOTICE_QUOTA], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, String>(3)?))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -89,7 +92,8 @@ impl Db {
         let n: u64 = c.query_row("SELECT COALESCE(MAX(seq),0)+1 FROM posts", [], |r| r.get(0))?;
         Ok(format!("p-{n:08}"))
     }
-    /// 봉투·결과·inbox·감사를 한 transaction으로 확정한다(투영 파일·알림은 그 뒤).
+    /// 예약 해제·봉투·결과·inbox·감사를 한 transaction으로 확정한다(투영 파일·알림은 그 뒤).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn post_record(
         &self,
         post_id: &str,
@@ -98,9 +102,18 @@ impl Db {
         inbox: Option<&aaa_proto::InboxItem>,
         actor: &str,
         detail: &str,
+        release: Option<&PendingMachineRelease>,
     ) -> Result<()> {
         let mut c = self.conn.lock().unwrap();
         let tx = c.transaction()?;
+        if let Some(release) = release {
+            let changed = tx.execute("DELETE FROM meta WHERE key=?1 AND value=?2", [&release.key, &release.value])?;
+            anyhow::ensure!(changed == 1, "확인한 머신 예약이 바뀌었거나 이미 풀렸다");
+            tx.execute(
+                "INSERT INTO audit(ts,actor,action,detail) VALUES(?1,?2,'machine_release',?3)",
+                params![row.created_ms, actor, release.audit_detail],
+            )?;
+        }
         tx.execute("INSERT INTO posts(post_id,project,sender,session,machine,content_sha,created_ms,result,data,quota,inbox_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)", params![post_id,row.project,row.sender,row.session,row.machine,row.content_sha,row.created_ms,serde_json::to_string(&row.result)?,env.map(serde_json::to_string).transpose()?,row.quota,inbox.map(|i| &i.id)])?;
         if let Some(i) = inbox {
             tx.execute(
@@ -117,6 +130,8 @@ impl Db {
                     "automation_complete"
                 } else if env.is_some() {
                     "post_accept"
+                } else if release.is_some() {
+                    "post_notice_skipped"
                 } else {
                     "post_refuse"
                 },

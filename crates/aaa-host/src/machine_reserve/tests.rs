@@ -1,5 +1,5 @@
 use super::*;
-use aaa_proto::{DeviceRole, FrontRequest, PostType, Role, ThreadKind};
+use aaa_proto::{DeviceRole, FrontRequest, PostResult, PostType, Role, ThreadKind};
 use std::{path::PathBuf, sync::Arc};
 
 struct Lab {
@@ -37,6 +37,7 @@ impl Lab {
             .thread_insert_next("demo", |id| {
                 let mut r = ThreadRec::starting("demo", "측정", machine, "claude", Role::Worker, ThreadKind::Dir, 1);
                 r.id = id.into();
+                r.pane = Some(format!("pane-{id}"));
                 r.status = ThreadStatus::Open;
                 serde_json::to_string(&r).unwrap()
             })
@@ -127,8 +128,8 @@ async fn thread_holds_only_its_own_machine_and_release_follows_the_thread() {
         needs_user: false,
         refs: vec![],
     };
-    assert!(lab.h.thread_machine_post(&rec, &post("machine-hold", "mac-b")).unwrap_err().contains("자기 머신만"));
-    lab.h.thread_machine_post(&rec, &post("machine-hold", "mac-a")).unwrap();
+    assert!(lab.h.thread_machine_hold(&rec, &post("machine-hold", "mac-b")).unwrap_err().contains("자기 머신만"));
+    lab.h.thread_machine_hold(&rec, &post("machine-hold", "mac-a")).unwrap();
     let r = lab.h.machine_reservation("m-a").unwrap();
     assert_eq!((r.holder.as_str(), r.by.as_str()), (rec.id.as_str(), rec.id.as_str()));
     assert!(lab.h.reservation_block("m-a", "demo", None).is_some(), "thread 주인은 새 시작을 받지 않는다");
@@ -148,6 +149,74 @@ async fn thread_holds_only_its_own_machine_and_release_follows_the_thread() {
 
     lab.h.update_rec("demo", &rec.id, |r| r.status = ThreadStatus::Resolved).unwrap();
     assert!(lab.h.machine_reservation("m-a").is_none(), "주인 thread가 끝나면 풀린다");
+}
+
+#[test]
+fn thread_release_replays_the_receipt_and_skips_only_the_duplicate_notice() {
+    let lab = Lab::new();
+    let rec = lab.thread("m-a");
+    let pane = rec.pane.as_deref().unwrap();
+    let post = |id: u32, topic: &str| PostInput {
+        post_id: format!("{id:032x}"),
+        to: "coordinator".into(),
+        post_type: PostType::Notice,
+        topic: topic.into(),
+        title: topic.into(),
+        body: r#"{"machine":"mac-a"}"#.into(),
+        needs_user: false,
+        refs: vec![],
+    };
+    let hold = post(1, "machine-hold");
+    let first = post(10, "machine-release");
+    let second = post(11, "machine-release");
+    let release = |input: &PostInput| lab.h.receive_post("m-a", pane, input.clone());
+
+    lab.h.thread_machine_hold(&rec, &hold).unwrap();
+    let first_result = release(&first);
+    assert!(matches!(first_result, PostResult::Accepted { .. }), "{first_result:?}");
+    assert!(lab.h.machine_reservation("m-a").is_none());
+    assert_eq!(release(&first), first_result);
+
+    lab.h.thread_machine_hold(&rec, &hold).unwrap();
+    assert_eq!(release(&first), first_result, "이전 ID는 그 뒤에 건 예약을 건드리지 않는다");
+    assert!(lab.h.machine_reservation("m-a").is_some());
+
+    // 알림 원장 저장이 실패하면 해제와 해제 감사도 함께 돌아간다.
+    let db = &lab.h.db;
+    db.conn_for_test()
+        .execute_batch(
+            "CREATE TRIGGER fail_post BEFORE INSERT ON posts BEGIN SELECT RAISE(ABORT,'post store failed'); END;",
+        )
+        .unwrap();
+    assert!(matches!(release(&second), PostResult::Refused { reason, .. } if reason.contains("post store failed")));
+    assert!(lab.h.machine_reservation("m-a").is_some());
+    assert!(db.post_row(&second.post_id).unwrap().is_none());
+    db.conn_for_test().execute_batch("DROP TRIGGER fail_post").unwrap();
+
+    let second_result = release(&second);
+    assert!(matches!(second_result, PostResult::Accepted { .. }), "{second_result:?}");
+    assert_ne!(second_result, first_result);
+    assert!(lab.h.machine_reservation("m-a").is_none());
+    assert_eq!(db.post_row(&second.post_id).unwrap().unwrap().result, second_result);
+    assert_eq!(release(&second), second_result);
+    assert_eq!(db.post_recent("demo", &rec.id, 0, None).unwrap().len(), 1, "생략한 알림은 중복 창을 연장하지 않는다");
+    assert_eq!(db.post_list("demo").unwrap().len(), 1);
+    assert_eq!(db.inbox_list(Some("demo"), false).unwrap().len(), 1);
+
+    let third = post(12, "machine-release");
+    assert!(matches!(release(&third), PostResult::Refused { reason, .. } if reason.contains("걸린 예약이 없다")));
+    let other = lab.thread("m-a");
+    lab.h.thread_machine_hold(&other, &hold).unwrap();
+    assert!(
+        matches!(release(&post(13, "machine-release")), PostResult::Refused { reason, .. } if reason.contains("자기 예약만"))
+    );
+    assert_eq!(db.post_list("demo").unwrap().len(), 1);
+    assert_eq!(lab.h.machine_reservation("m-a").unwrap().holder, other.id);
+    let releases: u32 = db
+        .conn_for_test()
+        .query_row("SELECT COUNT(*) FROM audit WHERE action='machine_release'", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(releases, 2, "성공한 해제만 감사 기록으로 남는다");
 }
 
 /// 선점 트랜잭션 계약: 앞 판정 뒤에 걸린 예약도 DB 선점에서 막고, 시한이 지난 기록은 막지 않는다

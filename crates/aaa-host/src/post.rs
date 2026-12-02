@@ -1,5 +1,8 @@
 //! post의 출처·행렬·한도·중복은 host가 정한다. 본문은 자료로만 저장한다.
-use crate::{Host, db::PostRow};
+use crate::{
+    Host,
+    db::{PostRow, RELEASE_WITHOUT_NOTICE_QUOTA},
+};
 use aaa_common::util;
 use aaa_proto::{
     DeviceRole, ErrorBody, ErrorCode, FrontResponse, InboxItem, PostEnvelope, PostInput, PostResult, PostSender,
@@ -228,10 +231,10 @@ impl Host {
             verified: "peer+token".into(),
         };
         let actor = format!("post:{}@{}", rec.id, sender.machine);
-        // 자기 머신 독점 예약(`aaa machine reserve`·`release`): 걸거나 푼 뒤 coordinator에게 같은 post로 알린다
-        if matches!(input.topic.as_str(), "machine-hold" | "machine-release")
+        // 예약을 걸고 coordinator에게 같은 post로 알린다. 해제는 원장과 함께 확정한다.
+        if input.topic == "machine-hold"
             && input.to == "coordinator"
-            && let Err(reason) = self.thread_machine_post(&rec, &input)
+            && let Err(reason) = self.thread_machine_hold(&rec, &input)
         {
             self.db.audit(
                 &actor,
@@ -371,6 +374,17 @@ impl Host {
         if input.topic == "automation-input-complete" {
             return self.store_automation_completion(project, sender, input, actor, rec, now, result);
         }
+        let mut release = None;
+        if result.is_none()
+            && input.topic == "machine-release"
+            && input.to == "coordinator"
+            && let Some(rec) = rec
+        {
+            match self.thread_machine_release(rec, &input) {
+                Ok(pending) => release = Some(pending),
+                Err(reason) => result = Some(refused(reason)),
+            }
+        }
         // topic 자기 신고로 면제받지 않는다. library 경로와 host가 검증한 coordinator만 별도 한도다.
         let quota = if sender.verified == "library-publish" {
             "report"
@@ -389,8 +403,15 @@ impl Host {
                 return refused(aaa_common::diagnostic::context(source_error, "post 원장을 읽지 못했다".to_string()));
             }
         };
+        // 같은 ID의 재전송은 원장이 처리했다. 새 ID의 해제에서는 글의 중복이 알림에만 적용된다.
+        let duplicate = recent.iter().find_map(|(_, _, h, r)| match r {
+            PostResult::Accepted { id } | PostResult::AutomationCompleted { id, .. } if h == &hash => Some(id),
+            _ => None,
+        });
+        let skip_release_notice = release.is_some() && duplicate.is_some();
         let mute_key = format!("post_muted:{project}:{who}");
         if result.is_none()
+            && !skip_release_notice
             && quota == "standard"
             && self
                 .db
@@ -404,21 +425,16 @@ impl Host {
         {
             result = Some(refused("muted: 조작 권한 aaa post unmute가 필요하다"));
         }
-        if result.is_none() {
-            // 같은 ID는 위에서 재확인한다. 내용 중복은 rate를 쓰지 않는다.
-            if let Some((_, _, _, PostResult::Accepted { id } | PostResult::AutomationCompleted { id, .. })) =
-                recent.iter().find(|(_, _, h, r)| {
-                    h == &hash && matches!(r, PostResult::Accepted { .. } | PostResult::AutomationCompleted { .. })
-                })
-            {
-                result = Some(PostResult::Refused {
-                    reason: "24시간 안 같은 글이다".into(),
-                    existing: Some(id.clone()),
-                });
-            }
+        if result.is_none()
+            && !skip_release_notice
+            && let Some(id) = duplicate
+        {
+            result = Some(PostResult::Refused {
+                reason: "24시간 안 같은 글이다".into(), existing: Some(id.clone())
+            });
         }
         let cfg = &self.cfg.post;
-        if result.is_none() && quota != "report" {
+        if result.is_none() && !skip_release_notice && quota != "report" {
             let quota_recent = match self.db.post_recent(project, &who, now.saturating_sub(86400000), Some(quota)) {
                 Ok(v) => v,
                 Err(source_error) => {
@@ -544,6 +560,8 @@ impl Host {
         }
         let result = result.unwrap_or_else(|| PostResult::Accepted { id: id.clone() });
         let accepted = matches!(result, PostResult::Accepted { .. } | PostResult::AutomationCompleted { .. });
+        let delivered = accepted && !skip_release_notice;
+        let release = release.as_ref().filter(|_| accepted);
         input.title = clean(&input.title);
         let env = PostEnvelope {
             id: id.clone(),
@@ -555,7 +573,7 @@ impl Host {
             created_ms: now,
             state: "delivered".into(),
         };
-        let mut item = accepted.then(|| InboxItem {
+        let mut item = delivered.then(|| InboxItem {
             short_id: None,
             id: format!("{}-post-{id}", util::utc_compact(now)),
             project: project.into(),
@@ -613,15 +631,21 @@ impl Host {
             content_sha: hash,
             created_ms: now,
             result: result.clone(),
-            quota: quota.into(),
+            quota: if accepted && skip_release_notice { RELEASE_WITHOUT_NOTICE_QUOTA } else { quota }.into(),
         };
         let audit = match &result {
             PostResult::Refused { reason, .. } => format!("{detail} reason={reason}"),
             _ => detail,
         };
-        if let Err(e) =
-            self.db.post_record(&env.input.post_id, &row, accepted.then_some(&env), item.as_ref(), actor, &audit)
-        {
+        if let Err(e) = self.db.post_record(
+            &env.input.post_id,
+            &row,
+            delivered.then_some(&env),
+            item.as_ref(),
+            actor,
+            &audit,
+            release,
+        ) {
             let message = format!("post 원장 저장 실패: {e:#}");
             if accepted
                 && env.input.topic == "auto-decision"
@@ -630,6 +654,9 @@ impl Host {
                 tracing::error!("자동 결정 실패 기록: {}", e.message);
             }
             return refused(message);
+        }
+        if release.is_some() {
+            self.machine_release_committed();
         }
         if accepted
             && env.input.topic == "auto-decision"
@@ -717,7 +744,7 @@ impl Host {
             quota: "automation".into(),
         };
         let audit = format!("post_id={} result={result:?}", input.post_id);
-        if let Err(e) = self.db.post_record(&input.post_id, &row, None, None, actor, &audit) {
+        if let Err(e) = self.db.post_record(&input.post_id, &row, None, None, actor, &audit, None) {
             return refused(format!("완료 등록 영수증 저장 실패: {e:#}"));
         }
         result
@@ -891,7 +918,7 @@ impl Host {
             env.input.title.clone()
         };
         item.summary = format!("local:cli request: 「{} {}」", ids.join(" "), title);
-        self.db.post_record(&env.input.post_id, &row, Some(&env), Some(&item), "test", "legacy fixture").unwrap();
+        self.db.post_record(&env.input.post_id, &row, Some(&env), Some(&item), "test", "legacy fixture", None).unwrap();
         result
     }
 }
