@@ -1,3 +1,4 @@
+- t-2489 [머신 예약 해제 응답과 중복 알림 검증](testing-machine-release-t-2489.md)
 - t-2473 [활동 막대 작업·머신 수 검증](testing-activity-counts-t-2473.md)
 - t-2472 [스레드 대화 입력 잠금 검증](testing-thread-chat-unlock-t-2472.md)
 - t-2471 [자동화 일정·배정·승인 화면 검증](testing-automation-settings-t-2471.md)

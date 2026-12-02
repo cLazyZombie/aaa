@@ -22,6 +22,22 @@ use rusqlite::OptionalExtension;
 use crate::orch::{ThreadRec, bad, internal};
 use crate::{Host, err};
 
+#[derive(serde::Deserialize)]
+struct MachinePost {
+    machine: String,
+    #[serde(default)]
+    note: Option<String>,
+    #[serde(default)]
+    until_ms: Option<u64>,
+}
+
+/// 해제 시 검사한 예약만 지우기 위해 DB에 읽은 원문을 넘긴다.
+pub(crate) struct PendingMachineRelease {
+    pub(crate) key: String,
+    pub(crate) value: String,
+    pub(crate) audit_detail: String,
+}
+
 fn key(mid: &str) -> String {
     format!("machine-reservation:{mid}")
 }
@@ -64,6 +80,10 @@ pub(crate) fn check_tx(
 impl Host {
     /// 지금 유효한 예약. 주인이 끝났거나 시한이 지난 기록은 여기서 지운다
     pub(crate) fn machine_reservation(&self, mid: &str) -> Option<MachineReservation> {
+        self.machine_reservation_record(mid).map(|(reservation, _)| reservation)
+    }
+
+    fn machine_reservation_record(&self, mid: &str) -> Option<(MachineReservation, String)> {
         let text = self
             .db
             .meta(&key(mid))
@@ -76,7 +96,7 @@ impl Host {
                 return None;
             }
         };
-        let Some(why) = self.reservation_over(&r) else { return Some(r) };
+        let Some(why) = self.reservation_over(&r) else { return Some((r, text)) };
         // 그사이 다른 쪽이 새 예약을 걸었으면 지우지 않는다
         if self.db.meta(&key(mid)).ok().flatten().as_deref() == Some(text.as_str()) {
             aaa_common::diagnostic::ignored(self.db.del_meta(&key(mid)), "다음 읽기에서 다시 푼다");
@@ -251,9 +271,13 @@ impl Host {
     fn reservation_delete(&self, mid: &str, r: &MachineReservation, actor: &str) -> Result<(), ErrorBody> {
         self.db.del_meta(&key(mid)).map_err(internal)?;
         self.db.audit(actor, "machine_release", &format!("{} {}/{}", self.machine_name(mid), r.project, r.holder));
+        self.machine_release_committed();
+        Ok(())
+    }
+
+    pub(crate) fn machine_release_committed(&self) {
         self.bump();
         self.tick_wake.notify_one();
-        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -340,19 +364,9 @@ impl Host {
         Ok(FrontResponse::Machines { machines: self.machine_views() })
     }
 
-    /// thread가 post로 자기 머신을 잡거나 푼다(`machine-hold`·`machine-release` 주제). 본문은
-    /// `{"machine":이름,"note":…,"until_ms":…}`이다. 거부는 까닭 글이다
-    pub(crate) fn thread_machine_post(&self, rec: &ThreadRec, input: &PostInput) -> Result<(), String> {
-        #[derive(serde::Deserialize)]
-        struct Body {
-            machine: String,
-            #[serde(default)]
-            note: Option<String>,
-            #[serde(default)]
-            until_ms: Option<u64>,
-        }
-        let b: Body = serde_json::from_str(&input.body).map_err(|e| format!("머신 예약 본문 형식: {e}"))?;
-        let mid = self.resolve_machine(Some(&b.machine)).map_err(|e| e.message)?;
+    fn thread_machine_post_target(&self, rec: &ThreadRec, input: &PostInput) -> Result<(String, MachinePost), String> {
+        let body: MachinePost = serde_json::from_str(&input.body).map_err(|e| format!("머신 예약 본문 형식: {e}"))?;
+        let mid = self.resolve_machine(Some(&body.machine)).map_err(|e| e.message)?;
         if mid != rec.machine_id {
             return Err(format!(
                 "thread는 자기 머신만 예약한다: {}는 {}에서 돈다",
@@ -360,14 +374,29 @@ impl Host {
                 self.machine_name(&rec.machine_id)
             ));
         }
-        let actor = format!("post:{}@{}", rec.id, self.machine_name(&mid));
-        if input.topic == "machine-release" {
-            let r = self.machine_reservation(&mid).ok_or("이 머신에 걸린 예약이 없다")?;
-            if r.project != rec.project || r.holder != rec.id {
-                return Err(format!("{}의 예약이다. thread는 자기 예약만 푼다", r.holder));
-            }
-            return self.reservation_delete(&mid, &r, &actor).map_err(|e| e.message);
+        Ok((mid, body))
+    }
+
+    pub(crate) fn thread_machine_release(
+        &self,
+        rec: &ThreadRec,
+        input: &PostInput,
+    ) -> Result<PendingMachineRelease, String> {
+        let (mid, _) = self.thread_machine_post_target(rec, input)?;
+        let (r, value) = self.machine_reservation_record(&mid).ok_or("이 머신에 걸린 예약이 없다")?;
+        if r.project != rec.project || r.holder != rec.id {
+            return Err(format!("{}의 예약이다. thread는 자기 예약만 푼다", r.holder));
         }
+        Ok(PendingMachineRelease {
+            key: key(&mid),
+            value,
+            audit_detail: format!("{} {}/{}", self.machine_name(&mid), r.project, r.holder),
+        })
+    }
+
+    pub(crate) fn thread_machine_hold(&self, rec: &ThreadRec, input: &PostInput) -> Result<(), String> {
+        let (mid, b) = self.thread_machine_post_target(rec, input)?;
+        let actor = format!("post:{}@{}", rec.id, self.machine_name(&mid));
         let now = aaa_common::util::now_ms();
         if b.until_ms.is_some_and(|u| u <= now) {
             return Err("끝 시각이 이미 지났다".into());
