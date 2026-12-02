@@ -8,17 +8,23 @@
 #   bash scripts/ci-local.sh --logs DIR            로그 폴더(기본 target/ci-local/<시각>)
 #   bash scripts/ci-local.sh --tee                 단계 출력을 로그와 함께 화면에도 낸다(CI가 쓴다)
 #   bash scripts/ci-local.sh --only linux-clippy   Zig로 Linux strict cross 검사(선택 단계)
+#   bash scripts/ci-local.sh --only lint           착지와 같은 세 OS strict Clippy(macOS, target/lint 캐시)
 #   bash scripts/ci-local.sh --only web,e2e --spec 23,109   개발 중 관련 E2E만
 #
 # 기본: web fmt build test e2e public. test·e2e가 CPU 예산을 나눠 함께 돈다.
 # clippy는 개발 owner·CI가 명시해서 실행한다. 함께 고르면 준비 뒤 먼저 끝내 Cargo 잠금을 나눈다.
+# 착지 전체 gate(AAA_CI_LANDING_SPECS가 있고 --only·--skip 없음)는 lint를 더해 build와 함께 돌고 둘 다 끝난 뒤 시험한다.
+# 기본 전체 gate(2 CPU 이상)는 web이 웹 자산까지만 만들고 웹 유닛 시험(web-test)을 build와 함께 돈다.
 # 1 CPU는 test·e2e도 직렬 실행하며 끝나면 public이다.
 # 같은 머신의 다른 검증과 test·e2e 단계는 겹치지 않는다: 머신 잠금(/tmp/aaa-ci-<uid>.lock, AAA_CI_MACHINE_LOCK)을
 # 얻을 때까지 기다린다(Unix, docs/verification.md 「같은 머신에서 겹친 검증」).
 #   web        웹 front 빌드(npm ci·build)와 순수 규칙 유닛 시험(npm test, node --test). host 실행 파일에 들어간다
+#   web-test   기본 전체 gate에서 web 뒤로 뗀 npm test(따로 고르지 않는다)
 #   fmt        cargo fmt --all --check
 #   build      독립 CLI·unit 사전 컴파일(Unix Rust CI는 --only build --verify-cli, Windows release cfg도 check)
 #   clippy     cargo clippy --profile verify --workspace --all-targets --locked --keep-going -- -D warnings
+#   lint       macOS clippy·Linux·Windows strict cross를 함께 돈다. OS마다 target/lint/<OS>를 써서 build와
+#              서로의 Cargo 잠금을 기다리지 않는다. macOS만
 #   test       Python 검사와 전체 Rust 시험을 함께 실행한다. 독립 owner 분할과 doctest도 유지한다
 #   e2e        웹 E2E(web/e2e/web.e2e.mjs, Playwright Chromium·WebKit, 한글 IME 기록 재생 포함). Unix만.
 #              playwright는 전역 npm 모듈로 찾는다(NODE_PATH=$(npm root -g)).
@@ -35,7 +41,7 @@
 set -uo pipefail
 
 ALL="web fmt build test e2e public"
-KNOWN="$ALL clippy linux-clippy"
+KNOWN="$ALL clippy linux-clippy lint"
 cd "$(dirname "$0")/.." || exit 2
 ROOT=$(pwd)
 # 고정 binary 입력 경로와 Cargo 출력을 맞춰 외부 target의 낡은 파일을 쓰지 않는다.
@@ -90,6 +96,9 @@ done
 # cross 도구·target이 없는 기본 CI에는 추가하지 않는다. 명시한 실행만 기존 집계에 넣는다.
 case " $ONLY " in *" linux-clippy "*) ALL="$ALL linux-clippy" ;; esac
 case " $ONLY " in *" clippy "*) ALL="$ALL clippy" ;; esac
+case " $ONLY " in *" lint "*) ALL="$ALL lint" ;; esac
+# 착지 전체 gate는 push 전 세 OS strict Clippy까지 한 번에 확인한다(docs/verification.md 「착지」).
+if [ -n "$LANDING_SPECS" ] && [ -z "$ONLY$SKIP" ]; then ALL="$ALL lint"; fi
 [ -n "$LOGS" ] || LOGS="target/ci-local/$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$LOGS" || exit 2
 LOGS=$(cd "$LOGS" && pwd)
@@ -131,9 +140,16 @@ if wanted test || wanted e2e || { wanted web && wanted fmt; }; then
   fi
   if [ "$ci_web" -eq 1 ]; then export AAA_E2E_WORKERS=${AAA_E2E_WORKERS:-$ci_web_workers}; fi
 fi
+# Rust 빌드는 웹 자산(web/dist)만 기다린다. 웹 유닛 시험은 build와 함께 돌고 같은 결과 요약에 남는다.
+WEB_TEST_APART=""
+if [ "$CI_CPUS" -gt 1 ] && [ -z "$ONLY$SKIP" ]; then WEB_TEST_APART=1; ALL="$ALL web-test"; fi
 
 # ── 단계 명령(여기가 유일한 정의다) ──
-step_web() { python3 scripts/check_fixture_secrets.py && (cd web && npm ci --no-audit --no-fund && npm run build && npm test); }
+step_web() {
+  python3 scripts/check_fixture_secrets.py && (cd web && npm ci --no-audit --no-fund && npm run build &&
+    if [ -z "$WEB_TEST_APART" ]; then npm test; fi)
+}
+step_web_test() { (cd web && npm test); }
 step_fmt() { cargo fmt --all --check; }
 # Windows release 전용 cfg는 check로 확인하고 내부 실행 파일은 verify로 빌드한다.
 # 실제 배포 최적화·PDB 검증은 release workflow가 담당한다.
@@ -155,6 +171,36 @@ step_build() {
 # unused import가 9eeced3 뒤 main CI에서 clip.rs dead code를 가렸다)
 step_clippy() { cargo clippy --profile verify --workspace --all-targets --locked --keep-going -- -D warnings; }
 step_linux_clippy() { bash scripts/ci-linux-clippy.sh; }
+lint_os() {
+  # 고정한 CARGO_TARGET_DIR를 OS별 폴더로 바꾼다. 같은 worktree의 target 아래만 쓴다.
+  # 함께 도는 build가 시험 단계의 시작을 정하므로 lint는 한 단계 낮은 우선순위로 남는 CPU를 쓴다.
+  export CARGO_TARGET_DIR="$ROOT/target/lint/$1"
+  case "$1" in
+    macos) nice -n 5 cargo clippy --profile verify --workspace --all-targets --locked --keep-going -- -D warnings ;;
+    linux) nice -n 5 bash scripts/ci-linux-clippy.sh ;;
+    windows) nice -n 5 cargo xwin clippy --profile verify --workspace --all-targets --locked --keep-going \
+      --target x86_64-pc-windows-msvc -- -D warnings ;;
+  esac
+}
+# 한 OS가 실패해도 나머지를 끝까지 보고 OS별 종료 코드를 남긴다.
+step_lint() {
+  local os pid entries="" entry code status=0 codes=""
+  for os in macos linux windows; do
+    (lint_os "$os") >"$LOGS/lint-$os.log" 2>&1 &
+    entries="$entries $os:$!"
+  done
+  for entry in $entries; do
+    os=${entry%%:*}
+    code=0
+    wait "${entry#*:}" || code=$?
+    echo "── lint $os(종료 코드 $code)"
+    cat "$LOGS/lint-$os.log" || status=1
+    codes="$codes $os=$code"
+    [ "$code" -eq 0 ] || status=1
+  done
+  echo "세 OS Clippy 종료 코드:$codes"
+  return $status
+}
 python_tests() {
   local runner=(scripts.test_rust_tests scripts.test_build_watch scripts.test_ci_local scripts.test_ci_resources
     scripts.test_workspace_metrics scripts.test_workspace_record scripts.test_linux_cross scripts.test_case_phases scripts.test_verify)
@@ -261,6 +307,12 @@ skip_reason() {
       elif broken web; then echo "앞 단계 실패(web)"
       fi ;;
     clippy|test) broken build && echo "앞 단계 실패(build)" ;;
+    web-test) broken web && echo "앞 단계 실패(web)" ;;
+    lint)
+      if [ "$OS" != macos ]; then echo "macOS만(세 OS Clippy)"
+      elif [ -z "$ONLY$SKIP" ] && broken fmt; then echo "앞 단계 실패(fmt)"
+      elif broken web; then echo "앞 단계 실패(web)"
+      fi ;;
     e2e)
       if [ "$OS" = windows ]; then echo "Unix만(웹 E2E)"
       elif broken web || broken build; then echo "앞 단계 실패(web·build)"
@@ -336,6 +388,31 @@ skipped() {
 # clippy가 끝난 뒤 실행만 겹친다. Rust 준비·doctest가 Cargo 잠금을 다투지 않는다.
 TOGETHER="test e2e"
 
+# 고른 단계를 함께 띄우고 모두 끝날 때까지 기다린다. 명령의 stdout/stderr는 로컬 로그에만 쓴다.
+# 화면의 속도·종료가 검증 프로세스에 영향을 주지 않게 --tee면 reader가 단계 이름을 붙여 보인다.
+run_together() {
+  local s stream_done="$LOGS/.stream-done" stream_pid="" step_pids="" step_pid
+  echo "── 함께: $*"
+  # 이전 실행의 로그·완료 표지를 reader가 읽지 않게 먼저 초기화한다.
+  rm -f "$stream_done"
+  for s in "$@"; do : >"$LOGS/$s.log"; done
+  if [ -n "$TEE" ]; then
+    python3 scripts/ci_stream.py "$LOGS" "$stream_done" "$@" 9>&- &
+    stream_pid=$!
+  fi
+  for s in "$@"; do
+    TEE="" run_step "$s" 9>&- &
+    step_pids="$step_pids $!"
+  done
+  for step_pid in $step_pids; do wait "$step_pid"; done
+  : >"$stream_done"
+  if [ -n "$stream_pid" ]; then
+    wait "$stream_pid" || failed="$failed 출력"
+  fi
+  rm -f "$stream_done"
+  for s in "$@"; do collect "$s"; done
+}
+
 started=$(date +%s)
 python3 scripts/workspace_metrics.py start "$LOGS" || true
 echo "ci-local: $OS, 로그 $LOGS"
@@ -350,7 +427,15 @@ if [ "$CI_CPUS" -gt 1 ] && wanted web && wanted fmt; then
 else
   for s in web fmt; do skipped "$s" || { run_step "$s"; collect "$s"; }; done
 fi
-for s in build clippy; do skipped "$s" || { run_step "$s"; collect "$s"; }; done
+# build와 lint는 서로 다른 target 폴더를 쓴다. 웹 자산이 준비된 뒤 웹 유닛 시험과 함께 돌고 모두 끝나야 실행 단계로 간다.
+prep=""
+for s in build lint web-test; do skipped "$s" || prep="$prep $s"; done
+if [ "$CI_CPUS" -gt 1 ] && [ "$(echo $prep | wc -w)" -ge 2 ]; then
+  run_together $prep
+else
+  for s in $prep; do run_step "$s"; collect "$s"; done
+fi
+skipped clippy || { run_step clippy; collect clippy; }
 go=""
 for s in $TOGETHER; do skipped "$s" || go="$go $s"; done
 unset AAA_RUST_TEST_RELEASE_FILE AAA_CI_SSH_BROWSER_LOCK
@@ -379,29 +464,7 @@ if [ "$CI_CPUS" -eq 1 ] || [ "$(echo $go | wc -w)" -lt 2 ]; then
     case " $go " in *" $s "*) run_step "$s" 9>&-; collect "$s" ;; esac
   done
 else
-  echo "── 함께:$go"
-  # 이전 실행의 로그·완료 표지를 reader가 읽지 않게 먼저 초기화한다.
-  stream_done="$LOGS/.stream-done"
-  rm -f "$stream_done"
-  for s in $go; do : >"$LOGS/$s.log"; done
-  stream_pid=""
-  if [ -n "$TEE" ]; then
-    python3 scripts/ci_stream.py "$LOGS" "$stream_done" $go 9>&- &
-    stream_pid=$!
-  fi
-  # 명령의 stdout/stderr는 로컬 로그에만 쓴다. 화면의 속도·종료가 검증 프로세스에 영향을 주지 않는다.
-  step_pids=""
-  for s in $go; do
-    TEE="" run_step "$s" 9>&- &
-    step_pids="$step_pids $!"
-  done
-  for step_pid in $step_pids; do wait "$step_pid"; done
-  : >"$stream_done"
-  if [ -n "$stream_pid" ]; then
-    wait "$stream_pid" || failed="$failed 출력"
-  fi
-  rm -f "$stream_done"
-  for s in $go; do collect "$s"; done
+  run_together $go
 fi
 [ -z "$machine_lock" ] || exec 9>&-
 for s in linux-clippy public; do

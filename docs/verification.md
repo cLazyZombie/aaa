@@ -5,10 +5,10 @@
 충돌 해소로 영향이 넓어졌으면 관련 owner를 더 확인하고 그 이유를 기록한다. 이미 발생한 실패는 원인과 수리 증거를 남긴다.
 
 `scripts/ci-local.sh`의 인자 없는 실행은 web·fmt·build·test·e2e·public 전수 점검이다.
-네이티브 strict Clippy는 개발의 관련 Rust owner와 GitHub OS별 명시 단계에서 실행한다. 착지 full의 양 OS strict cross도 유지한다.
+네이티브 strict Clippy는 개발의 관련 Rust owner와 GitHub OS별 명시 단계에서 실행한다. 착지 full은 macOS와 양 OS strict cross를 gate 안에서 함께 본다.
 실행 자원과 시험 축소의 근거는 [t-1310 측정 기록](testing-ci-budget-t-1310.md)에 있다. 남긴 시험의 시한·단언은 유지한다.
-착지 목표는 같은 worktree에서 캐시를 데운 뒤 소스가 바뀌었을 때 로컬 gate 180초다.
-초기 준비와 별도 교차 검사·배포 시간은 각각 기록한다. Cargo unit별 시간은 `target/cargo-timings/`에 남긴다.
+착지 목표는 같은 worktree에서 캐시를 데운 뒤 소스가 바뀌었을 때 병합부터 gate 끝까지 180초다(push·원격 확인 제외, [t-2449 측정](testing-warm-landing-t-2449.md)).
+초기 준비와 배포 시간은 따로 기록한다. Cargo unit별 시간은 `target/cargo-timings/`에 남긴다.
 `scripts/verify.py`는 변경 범위와 시험 목록을 기록하고 같은 단계 명령을 호출한다. Python 3.11 이상을 사용한다.
 
 ## 개발
@@ -48,16 +48,19 @@ nice -n 15 python3 scripts/verify.py landing --base <착지-시작-main-SHA>
 | --- | --- | --- |
 | `web/src/`, `web/public/`, `web/test/`, `web/e2e/specs/`와 Markdown 문서만 | `ci-local --only web,e2e,public` | 타입·번들·웹 유닛 전체, 현재 자산을 내장한 host·agent, 착지 Chromium·WebKit E2E |
 | `docs/`의 Markdown만 | `ci-local --only public` | 공개 저장소 검사 |
-| 그 밖, 혼합 변경, 변경 없음 | ci-local 여섯 단계 | Rust workspace 사전 컴파일과 유닛·doctest, Python 전체, 의존 경계·설치/SSH·백업·착지 E2E |
+| 그 밖, 혼합 변경, 변경 없음 | ci-local 여섯 단계와 lint | Rust workspace 사전 컴파일과 유닛·doctest, Python 전체, 의존 경계·설치/SSH·백업·착지 E2E, macOS·Linux·Windows strict Clippy |
 
-`verify.py landing`은 위 로컬 gate를 실행한다. full 범위이면 이어서 기존 Linux/Windows strict cross를 실행하고,
-Windows 코드 변경은 실제 Windows owner를 확인한다. 배포 후보의 production/native/전달 전 검증은 아래 별도 절차로 수행한다.
-웹 전용 범위에서 무관한 양 OS cross를 다시 실행하지 않는다.
+`verify.py landing`은 위 로컬 gate를 실행한다. full 범위의 gate는 `lint` 단계에서 macOS strict Clippy와 Linux/Windows
+strict cross를 build와 함께 실행한다. 따로 다시 돌리지 않는다. Windows 코드 변경은 실제 Windows owner를 확인한다.
+배포 후보의 production/native/전달 전 검증은 아래 별도 절차로 수행한다. 웹 전용 범위에서 무관한 양 OS cross를 다시 실행하지 않는다.
+gate의 public 단계가 최종 SHA의 push 전 공개 검사다. 같은 SHA에서 `check-public.sh`를 다시 돌리지 않는다.
+
+`lint`는 OS마다 이 worktree의 `target/lint/<OS>`를 써서 build와 서로의 Cargo 잠금을 기다리지 않는다.
+세 결과를 모두 기다리고 OS별 종료 코드를 남긴다. 후보는 병합 준비 전에 같은 명령으로 세 OS를 확인한다.
+그러면 착지의 lint도 데운 캐시를 쓴다.
 
 ```sh
-nice -n 15 bash scripts/ci-linux-clippy.sh
-nice -n 15 cargo xwin clippy --profile verify --workspace --all-targets --locked --keep-going \
-  --target x86_64-pc-windows-msvc -- -D warnings
+nice -n 15 bash scripts/ci-local.sh --only lint
 ```
 
 Git의 기준 SHA부터 현재 작업 파일까지 직접 비교한다. rename은 삭제·추가 양쪽 경로를 보며 미추적 파일도 포함한다.
@@ -88,6 +91,9 @@ GitHub Windows는 확인된 ConPTY 정체 서명·세 설치 owner에만 최초 
 ## 전체 gate의 실행 자원
 
 2 CPU 이상에서는 읽기 전용 fmt를 web과 함께 끝내고 build를 수행한 뒤 Rust 시험과 웹 E2E를 함께 실행한다. Clippy도 명시했다면 build 뒤에 먼저 완료한다.
+기본 전체 gate의 web은 웹 자산까지만 만들고, 웹 유닛 시험(`web-test`)은 build와 함께 돈다. 착지 full의 lint도 이때 함께 돈다.
+셋이 모두 끝나야 실행 단계로 간다. 실행 단계의 CPU 예산은 그대로 둔다. build의 임계 경로가 늦지 않게 lint는 한 단계 낮은
+우선순위(nice +5)로 남는 CPU를 쓴다.
 기본 전체 gate에서 fmt가 실패하면 build·test·e2e를 건너뛴 사유를 원장에 기록하고 공개 검사까지 수행한 뒤 실패한다.
 Cargo 컴파일의 병렬도는 바꾸지 않는다. 실행 단계에서는 브라우저에 CPU 수의 2/5(최소 1·최대 6)를 주고 나머지를 Rust에 준다.
 10 CPU에서는 Rust 6·브라우저 4이다. 1 CPU에서는 두 단계를 직렬 실행한다. E2E 종료 뒤 Rust가 전체 CPU 예산을 돌려받는다.
