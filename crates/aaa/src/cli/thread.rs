@@ -323,6 +323,17 @@ pub(super) enum ThreadCmd {
         #[arg(long, requires = "profile")]
         stop_running: bool,
     },
+    /// 열린 thread의 다음 검수 모델을 바꾼다. 빈 profile은 구현 모델과 같다
+    ReviewProfile {
+        thread: String,
+        profile: String,
+        /// coordinator가 채팅에서 받은 사용자의 변경 지시를 한 줄로 인용
+        #[arg(long)]
+        user_request: Option<String>,
+        /// 지정된 검수 계정을 풀고 자동으로 배정
+        #[arg(long)]
+        auto_account: bool,
+    },
     /// thread agent에 메시지를 보낸다. 작업 중이어도 바로 입력한다(harness가 다음 턴으로 줄 세운다)
     Message {
         thread: String,

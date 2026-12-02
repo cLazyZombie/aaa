@@ -305,6 +305,7 @@ pub fn typescript_bindings() -> String {
         ThreadListQuery::decl(&cfg),
         ThreadLimitOverride::decl(&cfg),
         ThreadProfileChange::decl(&cfg),
+        ThreadReviewChange::decl(&cfg),
         ThreadPark::decl(&cfg),
         UnparkOption::decl(&cfg),
         UnparkPreview::decl(&cfg),

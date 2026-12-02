@@ -496,6 +496,12 @@ host는 작업 의도가 남은 idle thread가 새 보고·진행 보고·질문
   새 harness의 계정을 사용하고, 커밋은 이전 branch에서 잇는다. 미커밋 변경과 파일은 이전 작업 폴더에 남는다.
   이어진 할 일의 모델과 변경 기록은 thread 상세와 할 일 기록에서 확인한다.
 
+## 검수 모델
+- 열린 thread의 다음 검수 모델은 `aaa thread review-profile <id> <profile> --user-request '<사용자 지시 근거>'`로 바꾼다.
+  coordinator는 사용자에게 채팅으로 직접 받은 지시를 인용한다. 기존 pane에서 다음 `aaa review start --base <sha>`부터 적용한다.
+  빈 profile(`''`)은 구현 profile을 따른다. 검수 계정을 자동 배정으로 풀라는 지시도 받았으면 `--auto-account`를 붙인다.
+  변경자·시각·근거는 `aaa --json thread show <id>`에서 확인한다.
+
 ## 끝내기
 - 끝난 thread의 보고·요약에 Next가 남으면 resolve 전에 후속 할 일을 만들고 원장에 연결하거나, 일부러 버림을 사유로 기록한다.
   CLI resolve는 정리 전용 외 미처리 후속이 하나라도 있으면 오류로 멈춘다. 남은 후속 hash·문구·처리 명령을 보이며
@@ -598,6 +604,8 @@ const TASKS: &str = r#"# TASKS.md(coordinator와 사용자가 고친다)
 - 사용자가 채팅에서 모델·머신 변경을 지시하면 coordinator도 `aaa task edit <task ID> --profile … --machine … --user-request '사용자 지시 근거'`로 바꾼다.
   바꿀 칸만 주고 근거 한 줄을 남긴다. 다른 칸은 따로 고친다. 미기동 예약은 취소하지 않고 순서 그대로 새 선택으로 시작한다.
   이미 시작한 thread의 모델은 `aaa guide threads`의 사용자 지시를 인용한 재시작 명령으로 바꾼다.
+  이미 시작한 thread의 검수 모델은 사용자 지시를 인용한 `aaa thread review-profile <id> <profile> --user-request '<사용자 지시 근거>'`로 바꾼다.
+  할 일 편집의 검수 칸은 다음 배정에 쓴다. 이어진 thread의 현재 검수 모델은 할 일 상세에 표시된다.
   예약 내용이 바뀌면 확인 후 `aaa task reserve`로 예약을 갱신한다.
 - 시작 실패는 원인과 실제 기동 상태를 읽어 보고한다. 명시 재예약 전 반복 기동·모델 하향은 하지 않는다.
   실행 차례와 착지 차례는 별개다. 앞 할 일이 끝난 뒤 시작할 일은 `aaa task reserve <뒤 ID> --after <앞 ID>`로 예약한다:

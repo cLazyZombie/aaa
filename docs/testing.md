@@ -5213,3 +5213,4 @@ E2E 134의 Codex 초기 사용량 응답·native press 경합 대조와 수리�
 - [Windows 페어링과 모델 시험의 Front API 스택 고갈 수리](testing-pairing-stack-t-2283.md)
 
 - [새 저장소 자동 복제 검증](testing-repo-clone-t-2338.md)
+- [열린 thread의 검수 모델 변경 검증](testing-thread-review-profile-t-2469.md)

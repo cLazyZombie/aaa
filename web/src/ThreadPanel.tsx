@@ -187,6 +187,7 @@ export function ThreadPanel({
           </strong>
           <span className="muted">
             {t.profile}@{t.machine}
+            {t.role === "worker" && <span data-testid="thread-review-profile"> · 검수 모델 {t.review?.profile ?? t.profile}</span>}
           </span>
         </div>
         {mergeSwitch && <AutoMergeHeadSwitch project={t.project} target={t.id} on={!!t.auto_merge} compact={compactHead} onError={setMsg} />}

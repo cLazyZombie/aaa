@@ -756,6 +756,11 @@ impl Host {
                 .map(Box::new)
                 .map(FrontResponse::Thread)
             }
+            FrontRequest::ThreadReviewProfile { project, thread, profile, user_request, auto_account } => self
+                .thread_review_profile(&project, &thread, profile, user_request, auto_account, actor)
+                .await
+                .map(Box::new)
+                .map(FrontResponse::Thread),
             FrontRequest::ThreadBrief { project, thread } => {
                 self.thread_brief(&project, &thread, actor).await.map(Box::new).map(FrontResponse::Thread)
             }

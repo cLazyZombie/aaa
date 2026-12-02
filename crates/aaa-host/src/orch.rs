@@ -229,6 +229,8 @@ pub(crate) struct ThreadRec {
     pub task_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub profile_changes: Vec<aaa_proto::ThreadProfileChange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub review_changes: Vec<aaa_proto::ThreadReviewChange>,
     /// `--from-task`로 넘길 task 첨부(plan §8.327): 작업 폴더 `attachments/`에 쓸 이름과 host 원본. 세션을 띄울 때마다 쓴다
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<crate::task_attach::TaskFile>,
@@ -239,9 +241,13 @@ pub(crate) struct ThreadRec {
 }
 
 impl ThreadRec {
+    pub(crate) fn review_profile(&self) -> &str {
+        self.review.as_ref().and_then(|r| r.profile.as_deref()).unwrap_or(&self.profile)
+    }
+
     pub(crate) fn independent_review_profile(&self) -> Option<&str> {
         let review = self.review.as_ref()?;
-        let profile = review.profile.as_deref().unwrap_or(&self.profile);
+        let profile = self.review_profile();
         (profile != self.profile || review.account.is_some()).then_some(profile)
     }
 
@@ -358,6 +364,7 @@ impl ThreadRec {
             task_clean: TaskClean::default(),
             task_id: None,
             profile_changes: Vec::new(),
+            review_changes: Vec::new(),
             attachments: Vec::new(),
             prepare_started_ms: Some(now),
             created_at_ms: now,
@@ -725,6 +732,7 @@ impl Host {
             design: r.design.clone(),
             over_limit: r.over_limit.clone(),
             profile_changes: r.profile_changes.clone(),
+            review_changes: r.review_changes.clone(),
             park: r.park.clone().map(Box::new),
             auto_merge: self.thread_auto_merge(r),
             project: r.project.clone(),

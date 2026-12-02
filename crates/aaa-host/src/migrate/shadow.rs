@@ -202,6 +202,7 @@ pub fn aaa_group(f: &Facts, now_s: i64) -> ThreadGroup {
         task_clean: Default::default(),
         task_id: None,
         profile_changes: Vec::new(),
+        review_changes: Vec::new(),
         attachments: Vec::new(),
         prepare_started_ms: None,
         leftover: None,

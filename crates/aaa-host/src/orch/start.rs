@@ -50,10 +50,10 @@ impl Host {
                 review.profile.as_deref().unwrap_or("구현 모델과 같음"),
                 review.account.as_deref().unwrap_or("자동"),
             ));
-            if let Some(profile) = r.independent_review_profile() {
-                guide.push_str(&format!(
-                    "\nfinish의 첫 독립 리뷰에서 커밋된 후보로 `aaa review start --profile {profile} --base <sha>`를 한 번 호출한다. `aaa guide review`에 따라 결과를 받아 판정한다. host가 이 thread의 검수 계정 설정을 적용한다.\n"
-                ));
+            if r.independent_review_profile().is_some() {
+                guide.push_str(
+                    "\nfinish의 첫 독립 리뷰에서 커밋된 후보로 `aaa review start --base <sha>`를 한 번 호출한다. `aaa guide review`에 따라 결과를 받아 판정한다. host가 접수할 때 thread의 검수 모델과 계정을 읽는다.\n",
+                );
             }
         }
         if let Some(repo) = r.repo.as_deref().map(crate::brief_text::repo_leaf)

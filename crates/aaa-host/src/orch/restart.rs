@@ -161,7 +161,7 @@ impl Host {
         self.restart_session(project, id, resume, actor, None, Some(profile)).await
     }
 
-    fn profile_change_reason(
+    pub(crate) fn profile_change_reason(
         &self,
         project: &str,
         actor: &str,

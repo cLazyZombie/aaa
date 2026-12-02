@@ -166,6 +166,7 @@ export interface DetailProps {
   board: TaskBoard;
   byLine: ReadonlyMap<number, TaskView>;
   groups: ThreadGroups;
+  activeReviewProfile?: string;
   /** 조작 기기이고 host가 편집을 안다(FRONT_API 1.62) */
   canEdit: boolean;
   /** 맡길 수 있는 owner(host `assignable`, 읽기 전이면 없음) */
@@ -243,6 +244,7 @@ export function TaskDetail(props: DetailProps) {
             {t.short_id && <span className="task-short-id" data-testid="task-detail-id">{t.short_id}</span>}
             <span className="task-chip">{TASK_STATE_LABEL[state]}</span>
             {t.thread && <ThreadChip id={t.thread} groups={props.groups} onThread={props.onThread} />}
+            {props.activeReviewProfile && <span className="task-chip" data-testid="task-thread-review-profile">현재 검수 모델 {props.activeReviewProfile}</span>}
             {t.done && <span className="task-chip is-dim">[x] 완료 표시</span>}
           </span>
         ) : (
@@ -816,7 +818,7 @@ function TaskForm(props: DetailProps & { queue: Queue }) {
               {props.reviewApi && (
                 <>
                   <label className="task-prop">
-                    <span>검수 모델</span>
+                    <span>{props.activeReviewProfile ? "다음 배정 검수 모델" : "검수 모델"}</span>
                     <select className="input" value={draft.reviewProfile} disabled={busy} onFocus={props.onRefreshOwners} onChange={(e) => setProp({ reviewProfile: e.target.value })} data-testid="task-field-review-profile">
                       <option value="">구현 모델과 같음</option>
                       {reviewModels.map((p) => (

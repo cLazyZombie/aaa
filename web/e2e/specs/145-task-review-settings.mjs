@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { token } from "../../../scripts/fixture-secret.mjs";
-import { aaa, step, browser, webkit, pairPage, root } from "../lib/harness.mjs";
+import { aaa, step, browser, webkit, pairPage, root, until } from "../lib/harness.mjs";
 
 const config = `${root}/c/host.toml`;
 fs.writeFileSync(config, fs.readFileSync(config, "utf8")
@@ -64,4 +64,41 @@ export default async function () {
   } finally {
     await wk.close();
   }
+  await step("열린 할 일에 현재 검수 모델을 갱신한다", async () => {
+    const task = () => aaa("task", "list").tasks.find(t => t.title === "검수할 일");
+    const { id, short_id } = task();
+    const reservation = () => aaa("task", "queue").entries.find(q => q.task_id === id);
+    aaa("machine", "workspaces", "labA", "--allow", "작업 폴더");
+    aaa("task", "edit", short_id, "--machine", "labA", "--repo", "작업 폴더");
+    aaa("task", "reserve", short_id);
+    const worker = await until("실행 중 예약의 brief 전달", () => {
+      const running = reservation();
+      if (running?.state !== "running" || !running.thread) return false;
+      const t = aaa("thread", "show", running.thread);
+      return t.brief === "delivered" && t;
+    });
+    const approved = reservation().selection;
+    const { page } = await pairPage(browser, aaa("web", "pair").code, { width: 1280, height: 844 }, { hash: "#tasks" });
+    try {
+      await page.locator('.task-row[data-title="검수할 일"] .task-pick').click();
+      const current = page.getByTestId("task-thread-review-profile");
+      await current.filter({ hasText: /^현재 검수 모델 fake$/ }).waitFor();
+      aaa("thread", "review-profile", worker.id, "review-claude");
+      await current.filter({ hasText: /^현재 검수 모델 review-claude$/ }).waitFor();
+      assert.equal(await page.getByTestId("task-field-review-profile").inputValue(), "");
+      assert.equal(task().review, undefined);
+      const running = reservation();
+      assert.equal(running.state, "running");
+      assert.equal(running.thread, worker.id);
+      assert.deepEqual(running.selection, approved);
+
+      await page.getByTestId("task-detail").getByTestId(`task-thread-${worker.id}`).click();
+      const inThread = page.getByTestId("thread-review-profile").filter({ hasText: "검수 모델 review-claude" });
+      await inThread.waitFor();
+      aaa("thread", "review-profile", worker.id, "");
+      await page.getByTestId("thread-review-profile").filter({ hasText: "검수 모델 fake" }).waitFor();
+    } finally {
+      await page.context().close();
+    }
+  });
 }

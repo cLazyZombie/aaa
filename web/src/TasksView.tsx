@@ -226,6 +226,7 @@ export function TasksView({
   board,
   error,
   groups,
+  threads,
   machines,
   stages,
   overLimits,
@@ -247,6 +248,7 @@ export function TasksView({
   error: string | null;
   /** thread id → 묶음(App의 thread 목록, 바뀌면 바로 따라간다) */
   groups: ThreadGroups;
+  threads: readonly ThreadView[];
   /** host 상태 사건의 머신 목록(통계·pane 변경은 owner 재조회를 일으키지 않는다) */
   machines: readonly MachineView[];
   stages: ReadonlyMap<string, ThreadStage | undefined>;
@@ -739,6 +741,10 @@ export function TasksView({
     };
   };
 
+  const activeThread = current?.thread
+    ? threads.find(t => t.id === current.thread && t.project === board?.project && t.status === "open")
+    : undefined;
+
   return (
     <div
       className={`tasks-view${shown ? "" : " is-hidden"}`}
@@ -926,6 +932,7 @@ export function TasksView({
               board={board}
               byLine={byLine}
               groups={groups}
+              activeReviewProfile={activeThread && (activeThread.review?.profile ?? activeThread.profile)}
               canEdit={canEdit}
               owners={owners}
               onRefreshOwners={loadOwners}
