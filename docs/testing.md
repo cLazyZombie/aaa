@@ -1,3 +1,4 @@
+- t-2473 [활동 막대 작업·머신 수 검증](testing-activity-counts-t-2473.md)
 - t-2472 [스레드 대화 입력 잠금 검증](testing-thread-chat-unlock-t-2472.md)
 - t-2296 [변경 없는 coordinator 정기 점검의 응답 생략 검증](testing-idle-audit-t-2296.md)
 - t-2286 [실행 중인 thread 모델 변경 검증](testing-thread-profile-change-t-2286.md)

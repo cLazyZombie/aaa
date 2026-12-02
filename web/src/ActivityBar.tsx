@@ -6,14 +6,13 @@
 // Accounts·Manage 자리). 맨 위 「coordinator」(사용자 요청 10-21 「왼쪽 제일 위로 (버튼 중에 제일 위)」, t-0621)는 로고 밑, 패널 단추 위의 보통
 // 단추다(tablist 밖): 도는 coordinator pane을 연다. pane이 하나라 배지는 수 대신 점이다(새 답은 강조색, 질문·확인창은 빨강, 사용자 결정 10-21).
 import { useRef, type KeyboardEvent, type ReactNode } from "react";
-import { Search, Bot, LoaderCircle, Eye, Lock } from "lucide-react";
+import { Search, Bot, LoaderCircle, Eye, Folder, Lock } from "lucide-react";
 import { ACTIVITY_ICONS } from "./activityIcons";
 import { PANEL_LABEL, PANELS, type SidebarPanel } from "./sidebarPanel";
 import "./ActivityBar.css";
 
-// 작업은 FolderKanban: 작업 공간 폴더 안에서 도는 thread(시안 6개 중 사용자 결정 10-19, plan §8.280·§8.287).
 // 자동화·할 일은 직접 그린 아이콘(시안 4개씩 중 사용자 결정 10-22, t-0727)
-const PANEL_ICON = ACTIVITY_ICONS;
+const PANEL_ICON = { ...ACTIVITY_ICONS, work: Folder };
 const ReportsIcon = ACTIVITY_ICONS.reports;
 const TasksIcon = ACTIVITY_ICONS.tasks;
 
@@ -27,6 +26,8 @@ export function ActivityBar({
   shown,
   onPanel,
   badges,
+  workingThreads,
+  activeMachines,
   reservedMachines = 0,
   search = false,
   onSearch,
@@ -46,9 +47,11 @@ export function ActivityBar({
   /** 사이드바가 보이나(넓은 창에서 접었으면 false): 아니면 고른 단추가 없다 */
   shown: boolean;
   onPanel: (panel: SidebarPanel) => void;
-  /** 단추 위 작은 수(VS Code 배지): 볼 일이 있는 thread·agent 수. `ask`면 빨강(답할 것) */
-  badges: Partial<Record<SidebarPanel, { count: number; label: string; ask?: boolean }>>;
-  /** 독점 예약이 걸린 머신 수: 머신 단추 왼쪽 아래 자물쇠(t-1367 시안 2A). 수 배지(오른쪽 아래)와 따로 선다 */
+  /** 단추 위 작은 수. `ask`면 빨강(답할 것) */
+  badges: Partial<Record<"asks" | "automations", { count: number; label: string; ask?: boolean }>>;
+  workingThreads: number;
+  activeMachines: number;
+  /** 독점 예약이 걸린 머신 수: 머신 단추 왼쪽 아래 자물쇠(t-1367 시안 2A). 모니터 안 숫자와 따로 선다 */
   reservedMachines?: number;
   /** 본문이 보고서 화면인가 */
   search?: boolean;
@@ -117,10 +120,12 @@ export function ActivityBar({
         {PANELS.map((p) => {
           const Icon = PANEL_ICON[p];
           const selected = shown && panel === p;
-          const badge = badges[p];
+          const badge = p === "asks" || p === "automations" ? badges[p] : undefined;
+          const count = p === "work" ? workingThreads : p === "machines" ? activeMachines : null;
+          const countLabel = count === null ? null : `${p === "work" ? "작업 중" : "동작 가능"} ${count}`;
           const label = PANEL_LABEL[p];
           const locked = p === "machines" && reservedMachines > 0;
-          const spoken = [label, badge && badge.count > 0 ? `${badge.label} ${badge.count}` : null, locked ? `독점 예약 ${reservedMachines}` : null].filter(Boolean).join(", ");
+          const spoken = [label, countLabel, badge && badge.count > 0 ? `${badge.label} ${badge.count}` : null, locked ? `독점 예약 ${reservedMachines}` : null].filter(Boolean).join(", ");
           return (
             <button
               key={p}
@@ -132,13 +137,20 @@ export function ActivityBar({
               aria-expanded={selected}
               aria-controls={`sidebar-panel-${p}`}
               aria-label={spoken}
-              title={label}
+              title={countLabel ? spoken : label}
               // Tab이 머무는 단추는 하나: 고른 패널, 접혔으면 기억한 패널
               tabIndex={panel === p ? 0 : -1}
               data-testid={`activity-${p}`}
               onClick={() => onPanel(p)}
             >
-              <Icon aria-hidden="true" />
+              <Icon aria-hidden="true">
+                {count !== null && (
+                  <text className="activity-count" x="12" y={p === "work" ? 17 : 14}
+                    textAnchor="middle" fontSize={count > 99 ? 8 : 11} data-testid={`activity-count-${p}`}>
+                    {count > 99 ? "99+" : count}
+                  </text>
+                )}
+              </Icon>
               {badge && badge.count > 0 && (
                 <span className={`activity-badge${badge.ask ? " is-ask" : ""}`} aria-hidden="true" data-testid={`activity-badge-${p}`}>
                   {badge.count > 99 ? "99+" : badge.count}

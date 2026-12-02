@@ -20,7 +20,7 @@ export const WorkspaceIcon = createLucideIcon("aaa-workspace", [
   ["path", { d:"M3 9h18M9 9v12m4-4v-3m4 3v-5", key:"metrics" }],
 ]);
 
-/** 활동 막대와 앱 안 알림은 같은 종류에 같은 아이콘을 쓴다. */
+/** 활동 막대와 앱 안 알림의 기본 아이콘. 작업 단추에는 숫자가 든 폴더를 쓴다. */
 export const ACTIVITY_ICONS = {
   workspace: WorkspaceIcon, asks: MessageCircleQuestionMark, work: FolderKanban,
   machines: Monitor, automations: AutomationIcon, design: BookOpen,

@@ -75,6 +75,14 @@
   transition: none;
 }
 .activity-bar button.activity-item > svg { width: 24px; height: 24px; stroke-width: 1.5; }
+.activity-count {
+  fill: currentColor;
+  stroke: none;
+  font-family: Arial, sans-serif;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
 .activity-bar button.activity-item.is-active { color: var(--text-strong); }
 .activity-bar button.activity-item.is-active::before {
   content: "";
@@ -122,7 +130,7 @@
   box-sizing: content-box;
 }
 
-/* 독점 예약 자물쇠(t-1367 시안 2A): 아이콘 왼쪽 아래(로고의 보기 권한 눈과 같은 쪽), 오른쪽 아래 수 배지와 겹치지 않는다 */
+/* 독점 예약 자물쇠(t-1367 시안 2A): 아이콘 왼쪽 아래(로고의 보기 권한 눈과 같은 쪽), 모니터 안 숫자와 겹치지 않는다 */
 .activity-lock {
   position: absolute;
   top: 25px;
