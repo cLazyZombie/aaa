@@ -253,7 +253,8 @@ impl Host {
             ));
         }
         let profile = self.resolved_profile(Some(&a.project), &mid, &a.profile)?;
-        let review = a.start_task.as_ref().and_then(|t| t.review.clone());
+        let review =
+            a.start_task.as_ref().and_then(|t| t.review.clone()).or_else(|| origin.and_then(|o| o.review.clone()));
         self.check_implicit_review_profile(review.as_ref(), &profile)?;
         let agy_subscription = if profile.harness == "agy" {
             if a.account.is_some() || a.role != Role::Worker {

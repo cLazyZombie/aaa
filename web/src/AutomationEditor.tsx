@@ -7,8 +7,10 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNo
 import { ApiError, call } from "./api";
 import { AutomationPage } from "./AutomationDetail";
 import { Markdown } from "./Markdown";
-import { ChipSelect, machineOptions, ProfilePicker, SelectOne, useAutomationChoices } from "./AutomationPickers";
-import type { Choices } from "./automationChoices";
+import { ChipSelect, SelectOne, useAutomationChoices } from "./AutomationPickers";
+import { AutomationAssignment } from "./AutomationAssignment";
+import { Clock, Filter, Play, Server } from "lucide-react";
+import { flowOf, hostScheduleTime, type Choices } from "./automationChoices";
 import type { AutomationCheck, AutomationDoc } from "./gen/proto";
 import {
   actionKind, actionKinds, action as actionOf, bodyOf, CI_EVENTS, condition as conditionOf, conditionKind, conditionKinds, GIT_EVENTS, lineDiff,
@@ -16,6 +18,12 @@ import {
 } from "./automationForm";
 
 type Mode = "form" | "toml" | "review";
+function pendingApproval(check: AutomationCheck | null) {
+  const r = check?.review;
+  if (r?.start_approved === false) return r.approval_changes?.[0] || "시작 범위 승인 필요";
+  if (r?.command && !r.command_approved) return r.command_approval_reason || "명령·실행 머신 승인 필요";
+  return null;
+}
 type Conflict = { reason: string; latest: AutomationDoc | null; mine: string; mineBody: string | null };
 
 function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
@@ -53,21 +61,24 @@ function Repo({ value, onChange, empty, choices, testid }: { value: unknown; onC
     : <Text label="저장소" value={value} onChange={onChange} placeholder={empty === "고른다" ? undefined : `비우면 ${empty}`} testid={testid} />;
 }
 
-/** 일정: 매일 HH:MM 또는 간격 */
-function Timing({ form, update }: { form: Form; update: (f: Form) => void }) {
+function Timing({ form, update, preview }: { form: Form; update: (f: Form) => void; preview?: [number, number] }) {
   const c = conditionOf(form);
   const daily = typeof c.daily === "string";
+  const span = /^(\d*)([smhd])$/.exec(String(c.every ?? ""));
   const set = (key: string, value: unknown) => update(setField(form, "on", key, value));
   return <>
-    <fieldset className="automation-checks"><legend>언제</legend>
-      <label><input type="radio" name="timing" checked={daily} onChange={() => update(setField(setField(form, "on", "every", null), "on", "daily", "09:00"))} />매일 정한 시각</label>
-      <label><input type="radio" name="timing" checked={!daily} onChange={() => update(setField(setField(form, "on", "daily", null), "on", "every", "1h"))} />간격마다</label>
-    </fieldset>
-    {daily && typeof c.daily === "string" && !/^\d{2}:\d{2}$/.test(c.daily) ? <Text label="시각(host 지역 시간)" value={c.daily} onChange={(v) => set("daily", v)} placeholder="09:00" testid="automation-form-daily" />
-      : daily ? <Field label="시각(host 지역 시간)"><input type="time" className="input" value={typeof c.daily === "string" ? c.daily : ""} onChange={(e) => set("daily", e.target.value)} data-testid="automation-form-daily" /></Field>
-      : <Text label="간격" value={c.every} onChange={(v) => set("every", v)} placeholder="30m · 2h · 1d" testid="automation-form-every" />}
-    <Text label="열린 일반 thread 최소 개수" value={c.min_open_threads} onChange={(v) => set("min_open_threads", v === "" ? null : Number(v))} placeholder="비우면 제한 없음" testid="automation-form-min-open-threads" />
-    <Field label="놓친 차례"><select className="input" value={c.catch_up === "skip" ? "skip" : "once"} onChange={(e) => set("catch_up", e.target.value)}><option value="once">한 번으로 모아 돈다</option><option value="skip">기록하고 넘긴다</option></select></Field>
+    <div className="automation-grid">
+      <Field label="반복"><select aria-label="반복" className="input" value={daily ? "daily" : "every"} onChange={e => {
+        const next = e.target.value;
+        update(setField(setField(form, "on", daily ? "daily" : "every", null), "on", next, next === "daily" ? "09:00" : "10m"));
+      }}><option value="daily">매일</option><option value="every">간격마다</option></select></Field>
+      {daily ? <Field label="시각"><input type={/^\d{2}:\d{2}$/.test(String(c.daily)) || !c.daily ? "time" : "text"} className="input" value={String(c.daily)} onChange={e => set("daily", e.target.value)} data-testid="automation-form-daily" /></Field>
+        : span ? <div className="automation-interval"><Field label="간격"><input className="input" type="number" min="1" step="1" value={span[1]} data-testid="automation-form-every" onChange={e => set("every", e.target.value + span[2])} /></Field>
+          <Field label="단위"><select className="input" value={span[2]} onChange={e => set("every", span[1] + e.target.value)}>
+            {span[2] === "s" && <option value="s">초</option>}<option value="m">분</option><option value="h">시간</option><option value="d">일</option>
+          </select></Field></div> : <Text label="간격" value={c.every} onChange={v => set("every", v)} testid="automation-form-every" />}
+    </div>
+    <p className="automation-next" role="status"><Clock aria-hidden="true" />다음 예정 <strong>{form.enabled === false ? "꺼짐" : hostScheduleTime(preview) ?? "—"}</strong></p>
   </>;
 }
 
@@ -76,11 +87,12 @@ function ConditionFields({ form, update, choices }: { form: Form; update: (f: Fo
   const c = conditionOf(form);
   const set = (key: string, value: unknown) => update(setField(form, "on", key, value));
   switch (kind) {
-    case "schedule": return <Timing form={form} update={update} />;
-    case "command": return <>
-      <Timing form={form} update={update} />
-      <Text label="명령" value={c.command} onChange={(v) => set("command", v)} mono testid="automation-form-command" />
-      <Machine label="명령 머신" value={c.machine} onChange={(v) => set("machine", v)} empty="host 머신" choices={choices} />
+    case "schedule": case "command": return <>
+      <Toggle label="명령 출력이 바뀔 때" value={kind === "command"} onChange={v => update(setCondition(form, v ? "command" : "schedule"))} />
+      {kind === "command" && <><Text label="조회 명령" value={c.command} onChange={v => set("command", v)} mono testid="automation-form-command" />
+        <Machine label="조회 머신" value={c.machine} onChange={v => set("machine", v)} empty="host 머신" choices={choices} /></>}
+      <Text label="열린 일반 thread 최소 개수" value={c.min_open_threads} onChange={v => set("min_open_threads", v === "" ? null : Number(v))} placeholder="제한 없음" testid="automation-form-min-open-threads" />
+      <Field label="놓친 차례"><select className="input" value={c.catch_up === "skip" ? "skip" : "once"} onChange={e => set("catch_up", e.target.value)}><option value="once">한 번으로 모아 돈다</option><option value="skip">기록하고 넘긴다</option></select></Field>
     </>;
     case "thread": return <>
       <List label="사건" value={c.events} onChange={(v) => set("events", v)} hint="예: thread_failed, thread_reported, git_pushed" testid="automation-form-events" />
@@ -109,12 +121,6 @@ function ActionFields({ form, update, choices }: { form: Form; update: (f: Form)
     case "message": return <Text label="받는 thread" value={a.thread} onChange={(v) => set("thread", v)} placeholder="owner 또는 t-0123" testid="automation-form-thread" />;
     case "start": return <>
       <Text label="thread 제목" value={a.title} onChange={(v) => set("title", v)} hint="{date}·{machine}·{repo}·{repo_path}를 채운다" testid="automation-form-start-title" />
-      {!choices ? <Loading label="profile 후보" /> : choices.profiles.length ? <ProfilePicker label="profile 후보" value={strings(a.profiles)} choices={choices.profiles} onChange={(v) => set("profiles", v)} testid="automation-form-profiles" />
-        : <List label="profile 후보" value={a.profiles} onChange={(v) => set("profiles", v)} testid="automation-form-profiles" />}
-      {!choices ? <Loading label="머신 후보" /> : choices.machines.length ? <ChipSelect label="머신 후보" options={machineOptions(choices.machines)} value={strings(a.machines)} onChange={(v) => set("machines", v)} empty="자동" testid="automation-form-machines" />
-        : <List label="머신 후보(비우면 자동)" value={a.machines ?? []} onChange={(v) => set("machines", v)} testid="automation-form-machines" />}
-      <Toggle label="기획 폴더가 있는 저장소마다 thread 하나" value={a.repos === "design"} onChange={(v) => update(v ? setField(setField(setField(form, "do", "repo", null), "do", "reuse", "new"), "do", "repos", "design") : setField(form, "do", "repos", null))} />
-      {a.repos !== "design" && <Repo value={a.repo} onChange={(v) => set("repo", v)} empty="작업 폴더(저장소 없음)" choices={choices} />}
       {a.repos !== "design" && <Field label="열린 thread"><select className="input" value={a.reuse === "open" ? "open" : "new"} onChange={(e) => update(e.target.value === "open" ? setField(form, "do", "reuse", "open") : setField(setField(setField(form, "do", "reuse", "new"), "do", "memory", null), "do", "close_idle", null))}><option value="new">사건마다 새 thread</option><option value="open">같은 규칙의 열린 thread에 이어 보낸다</option></select></Field>}
       {a.reuse === "open" && <>
         <Toggle label="규칙 기억(memory) 쓰기" value={a.memory} onChange={(v) => set("memory", v)} />
@@ -125,6 +131,16 @@ function ActionFields({ form, update, choices }: { form: Form; update: (f: Form)
     case "deploy": return null;
     default: return <p role="alert">이 동작은 폼으로 고치지 못한다. TOML에서 고친다.</p>;
   }
+}
+
+function Assignment({ form, update, choices, supported }: { form: Form; update: (f: Form) => void; choices: Choices | null; supported: boolean }) {
+  const a = actionOf(form);
+  const set = (key: string, value: unknown) => update(setField(form, "do", key, value));
+  return <section className="automation-section"><h3><Server />배정</h3>
+      <Toggle label="기획 폴더가 있는 저장소마다 thread 하나" value={a.repos === "design"} onChange={(v) => update(v ? setField(setField(setField(form, "do", "repo", null), "do", "reuse", "new"), "do", "repos", "design") : setField(form, "do", "repos", null))} />
+      {a.repos !== "design" && <Repo value={a.repo} onChange={(v) => set("repo", v)} empty="작업 폴더(저장소 없음)" choices={choices} />}
+    <AutomationAssignment form={form} update={update} choices={choices} supported={supported} />
+  </section>;
 }
 
 function Limits({ form, update }: { form: Form; update: (f: Form) => void }) {
@@ -181,16 +197,17 @@ function ConflictPanel({ conflict, onReopen, onOverwrite }: { conflict: Conflict
   </section>;
 }
 
-export function AutomationEditor({ canV2 = false, project, name: openName, onClose, onSaved }: {
+export function AutomationEditor({ canV2 = false, assignmentApi = false, project, name: openName, onClose, onSaved }: {
   canV2?: boolean;
+  assignmentApi?: boolean;
   project: string;
   /** 없으면 새 자동화 */
   name?: string;
   onClose: () => void;
-  onSaved: (name: string) => Promise<void>;
+  onSaved: (doc: AutomationDoc) => Promise<void>;
 }) {
   const creating = !openName;
-  const choices = useAutomationChoices(project);
+  const choices = useAutomationChoices(project, assignmentApi);
   const [name, setName] = useState(openName ?? "");
   const nameInput = useRef<HTMLInputElement>(null);
   const [mode, setMode] = useState<Mode>("form");
@@ -278,6 +295,7 @@ export function AutomationEditor({ canV2 = false, project, name: openName, onClo
   const edited = (from: "form" | "toml") => {
     ++ticket.current;
     // 다른 쪽 고침이 아직 검사 전이면 그쪽 글을 덮지 않게 탭 전환에서 먼저 검사했다(아래 switchMode)
+    setCheck(null);
     pending.current = from;
     last.current = from;
     if (timer.current !== null) window.clearTimeout(timer.current);
@@ -316,7 +334,7 @@ export function AutomationEditor({ canV2 = false, project, name: openName, onClo
       });
       if (r.kind !== "automation_doc") throw new Error("저장 응답이 아니다");
       // 저장한 뒤 갈 곳(그 규칙 설정)은 부르는 쪽이 정한다
-      await onSaved(r.doc.name);
+      await onSaved(r.doc);
     } catch (e) {
       if (e instanceof ApiError && (e.body.code === "conflict" || e.body.code === "not_found") && !creating) {
         const latest = await call({ op: "automation_read", project, name: openName! }).then((r) => (r.kind === "automation_doc" ? r.doc : null)).catch(ignoredFailure("AutomationEditor.tsx:288", () => null));
@@ -329,12 +347,17 @@ export function AutomationEditor({ canV2 = false, project, name: openName, onClo
   const legacy = !!error && error.startsWith("이전 형식");
   const body_ = bodyOf(form);
   const bodyText = body_.file ? body ?? "" : body_.inline ?? "";
+  const flow = flowOf(form);
+  const ck = conditionKind(form);
+  const timing = ck === "schedule" || ck === "command";
+  const approval = pendingApproval(check);
   const ready = !loading && !legacy && !readOnlyReason && (!creating || validName(name));
   const title = creating ? "새 자동화" : `${(form.title as string) || openName} 고치기`;
   return <AutomationPage title={title} subtitle={`${project} · automations/${creating ? name || "…" : openName}.toml`} onClose={onClose} busy={busy} testid="automation-editor"
     footer={<>
+      {approval && <span className="automation-save-reason">{approval}</span>}
       <button type="button" className="btn" onClick={onClose} disabled={busy}>닫기</button>
-      <button type="button" className="btn btn-primary" data-testid="automation-save" disabled={!ready || busy || !!conflict} onClick={() => void save()}>{busy ? "저장 중…" : "저장"}</button>
+      <button type="button" className="btn btn-primary" data-testid="automation-save" disabled={!ready || busy || !!conflict} onClick={() => void save()}>{busy ? "저장 중…" : approval ? "저장 후 승인 검토" : "저장"}</button>
     </>}>
     {error && <p role="alert">{error}</p>}
     {readOnlyReason && <p role="status">{readOnlyReason}</p>}
@@ -349,23 +372,31 @@ export function AutomationEditor({ canV2 = false, project, name: openName, onClo
     {loading ? <p role="status">읽는 중…</p> : !legacy && !readOnlyReason && <>
       {creating && <Field label="이름(파일 이름)" hint="영문 소문자·숫자·-·_"><input ref={nameInput} className="input" value={name} onChange={(e) => setName(e.target.value.trim())} data-testid="automation-form-name" spellCheck={false} aria-invalid={name !== "" && !validName(name)} /></Field>}
       <div className="automation-tabs" role="tablist">
-        {(["form", "toml", "review"] as Mode[]).map((m) => <button key={m} type="button" role="tab" aria-selected={mode === m} data-testid={`automation-tab-${m}`} disabled={flushing || (m === "form" && !check?.form && !creating && mode === "toml" && errors.length > 0)} onClick={() => void switchMode(m)}>{m === "form" ? "폼" : m === "toml" ? "TOML" : "검토"}</button>)}
+        {(["form", "toml", "review"] as Mode[]).map((m) => <button key={m} type="button" role="tab" aria-selected={mode === m} data-testid={`automation-tab-${m}`} disabled={flushing || (m === "form" && !check?.form && !creating && mode === "toml" && errors.length > 0)} onClick={() => void switchMode(m)}>{m === "form" ? "설정" : m === "toml" ? "TOML" : "검토"}</button>)}
       </div>
       <fieldset className="automation-draft" disabled={busy || flushing}>
       {errors.length > 0 && <ul className="automation-errors" role="alert" data-testid="automation-errors">{errors.map((e) => <li key={e}>{e}</li>)}</ul>}
-      {mode === "form" && <>
+      {mode === "form" && <div className="automation-layout"><div className="automation-sections">
         <section className="automation-section" aria-label="일반">
           <Text label="제목" value={form.title} onChange={(v) => updateForm({ ...form, title: v })} testid="automation-form-title" />
           <Toggle label="켜기" value={form.enabled !== false} onChange={(v) => updateForm({ ...form, enabled: v })} />
         </section>
-        <section className="automation-section" aria-label="조건">
-          <h3>조건</h3>
-          <Field label="종류"><select className="input" data-testid="automation-form-condition" value={conditionKind(form) ?? ""} onChange={(e) => updateForm(setCondition(form, e.target.value as ConditionKind))}>{conditionKinds.map((c) => <option key={c.kind} value={c.kind}>{c.label}</option>)}</select></Field>
-          <ConditionFields form={form} update={updateForm} choices={choices} />
+        <section className="automation-section"><h3><Clock />트리거</h3>
+          <div className="automation-tabs" aria-label="트리거"><button type="button" aria-pressed={timing} onClick={() => !timing && updateForm(setCondition(form, "schedule"))}>일정</button><button type="button" aria-pressed={!timing} onClick={() => timing && updateForm(setCondition(form, "ci"))}>이벤트</button></div>
+          {timing ? <Timing form={form} update={updateForm} preview={check?.next_schedule} /> : <Field label="사건 출처"><select className="input" data-testid="automation-form-condition" value={ck ?? ""} onChange={e => updateForm(setCondition(form, e.target.value as ConditionKind))}>{conditionKinds.filter(c => c.kind !== "schedule" && c.kind !== "command").map(c => <option key={c.kind} value={c.kind}>{c.label}</option>)}</select></Field>}
+          {!timing && <p className="automation-next" role="status"><Clock aria-hidden="true" />다음 예정 <strong>{form.enabled === false ? "꺼짐" : "사건 대기"}</strong></p>}
         </section>
+        {timing ? <details className="automation-fold" key={ck === "command" ? "observe" : "schedule"} open={ck === "command" || !!conditionOf(form).min_open_threads || undefined}>
+          <summary>조건 <span>{ck === "command" ? "명령 출력 변화" : conditionOf(form).min_open_threads ? "열린 thread 수" : "제한 없음"}</span></summary>
+          <ConditionFields form={form} update={updateForm} choices={choices} />
+        </details> : <section className="automation-section"><h3><Filter />조건</h3><ConditionFields form={form} update={updateForm} choices={choices} /></section>}
         <section className="automation-section" aria-label="동작">
-          <h3>동작</h3>
-          <Field label="종류"><select className="input" data-testid="automation-form-action" value={actionKind(form) ?? ""} onChange={(e) => updateForm(setAction(form, e.target.value as ActionKind))}>{actionKinds.filter((a) => a.kind !== "command" || canV2).map((a) => <option key={a.kind} value={a.kind}>{a.label}</option>)}</select></Field>
+          <h3><Play />동작</h3>
+          <Field label="실행할 동작"><select className="input" data-testid="automation-form-action" value={actionKind(form) ?? ""} onChange={e => {
+            const kind = e.target.value as ActionKind;
+            const next = setAction(form, kind);
+            updateForm(kind === "start" && assignmentApi ? setField(next, "do", "project_profile", true) : next);
+          }}>{actionKinds.filter(a => a.kind !== "command" || canV2).map(a => <option key={a.kind} value={a.kind}>{a.label}</option>)}</select></Field>
           <ActionFields form={form} update={updateForm} choices={choices} />
           {actionKind(form) !== "deploy" && actionKind(form) !== "command" && <div className="automation-body">
             <div className="automation-tools"><span>본문{body_.file ? ` · ${body_.file}` : ""} (Markdown)</span><button type="button" className="btn btn-ghost" aria-pressed={preview} onClick={() => setPreview((p) => !p)}>{preview ? "고치기" : "미리보기"}</button></div>
@@ -373,11 +404,12 @@ export function AutomationEditor({ canV2 = false, project, name: openName, onClo
               : <textarea className="input automation-textarea" value={bodyText} onChange={(e) => updateBody(e.target.value)} aria-label="본문" data-testid="automation-form-body" spellCheck={false} />}
           </div>}
         </section>
-        <section className="automation-section" aria-label="한도">
-          <h3>한도</h3>
-          <Limits form={form} update={updateForm} />
-        </section>
-      </>}
+        {actionKind(form) === "start" && <Assignment form={form} update={updateForm} choices={choices} supported={assignmentApi} />}
+        <details className="automation-fold"><summary>실행 한도</summary><Limits form={form} update={updateForm} /></details>
+        </div><aside className="automation-section automation-summary-side"><h3>설정 요약</h3>
+          {flow && <dl className="automation-facts">{[["트리거", flow.when.title], ["조건", timing ? [ck === "command" && "명령 출력 변화", conditionOf(form).min_open_threads != null && `열린 thread ${conditionOf(form).min_open_threads}개 이상`].filter(Boolean).join(" · ") || "제한 없음" : flow.when.rows.map(row => row.chips?.join(", ") || row.empty).filter(Boolean).join(" · ")], ["동작", flow.what.title],...flow.where.rows.map(r => [r.label,r.chips?.join(", ") || r.empty])].map(([k,v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>}
+          {approval && <div className="automation-callout is-notice"><h4>저장 후 승인 검토</h4><p>{approval}</p></div>}
+        </aside></div>}
       {mode === "toml" && <section className="automation-section" aria-label="TOML">
         <textarea className="input automation-textarea automation-mono" value={text} onChange={(e) => updateText(e.target.value)} aria-label="TOML 원문" data-testid="automation-toml" spellCheck={false} rows={18} />
       </section>}

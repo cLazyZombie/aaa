@@ -231,3 +231,27 @@ button.automation-chip.is-toggle:focus-visible { outline: var(--ring); outline-o
   .automation-chip-btn { width: 28px; height: 28px; }
   .automation-picker-row > .btn { min-height: 44px; }
 }
+
+.automation-col:has(.automation-layout) { width: min(100%, 1100px); max-width: 1100px; }
+.automation-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 28%); gap: var(--space-4); align-items: start; }
+.automation-sections { display: grid; gap: var(--space-3); min-width: 0; }
+.automation-layout .automation-section { padding: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-panel); }
+.automation-layout .automation-section h3 { font-size: var(--fs-md); }
+.automation-layout h3 svg, .automation-next svg { width: 17px; height: 17px; color: var(--accent); }
+.automation-tabs button[aria-pressed="true"] { border-bottom-color: var(--accent); color: var(--text-strong); background: var(--bg-hover); }
+.automation-next, .automation-interval { display: flex; gap: var(--space-2); align-items: center; }
+.automation-next { color: var(--text-dim); flex-wrap: wrap; }.automation-next strong { color: var(--text); }
+.automation-interval > label { flex: 1; min-width: 0; }
+.automation-summary-side { position: sticky; top: 0; min-width: 0; }
+.automation-summary-side .automation-facts { grid-template-columns: max-content minmax(0, 1fr); }
+.automation-save-reason { margin-right: auto; align-self: center; color: var(--notice); min-width: 0; overflow-wrap: anywhere; }
+.automation-list-reason { font-size: var(--fs-xs); color: var(--notice); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@container (max-width: 770px) { .automation-layout { grid-template-columns: 1fr; }.automation-summary-side { position: static; } }
+.automation-draft { container-type: inline-size; }
+@media(max-width: 768px) { .automation-layout { grid-template-columns: 1fr; }.automation-summary-side { position: static; } }
+.automation-overview { margin-top: var(--space-3); }
+.automation-overview .automation-stats { grid-template-columns: 1fr; margin: 0; }
+.automation-overview .automation-stat { border: 0; border-radius: 0; padding: 8px 0; }
+.automation-rule-body { white-space: pre-wrap; }
+.automation-ledger-row { display: inline-grid; width: calc(100% - 1.2em); grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 2fr); gap: 8px; padding: 8px 0; align-items: baseline; }
+.automation-ledger-head { margin-left: 1.2em; border-bottom: 1px solid var(--border); color: var(--text-dim); }

@@ -444,6 +444,7 @@ pub(crate) struct ResolveOpts {
 
 /// thread 시작 인자
 pub(crate) struct StartOrigin {
+    pub review: Option<aaa_proto::TaskReview>,
     pub usage_minimum: [Option<f64>; 2],
     pub key: String,
     pub rule: String,

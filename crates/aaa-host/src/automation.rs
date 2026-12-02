@@ -227,6 +227,12 @@ pub(crate) struct Start {
     /// `design`: project.toml에 design 폴더가 있는 저장소마다 thread 하나(repo·reuse = open과 함께 쓰지 않는다)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repos: Option<aaa_proto::AutomationRepos>,
+    /// 명시 후보 대신 시작 시점의 프로젝트 기본 profile을 쓴다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub project_profile: bool,
+    /// 생략하면 구현 모델로 검수한다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_profile: Option<String>,
     pub profiles: Vec<String>,
     /// 비우거나 생략하면 자동 머신: workspace 자동 배정을 허용한 머신 가운데 독점 예약·착지 중을 빼고 열린 thread÷비중으로 고른다.
     #[serde(default)]
@@ -476,7 +482,10 @@ pub(crate) fn parse_with(
         if prompt.is_empty() {
             return Err(bad("do.start.text", "text·text_file·brief_file 중 하나로 할 일을 준다"));
         }
-        if a.profiles.is_empty() || a.profiles.iter().any(|n| n.trim().is_empty()) {
+        if a.project_profile && !a.profiles.is_empty() {
+            return Err(bad("do.start.profiles", "프로젝트 기본 모델과 명시 후보는 함께 쓸 수 없다"));
+        }
+        if (!a.project_profile && a.profiles.is_empty()) || a.profiles.iter().any(|n| n.trim().is_empty()) {
             return Err(bad("do.start.profiles", "비지 않은 이름 목록을 쓴다"));
         }
         // 빈 machines는 자동 머신이다. 적은 이름은 비지 않아야 한다
@@ -654,6 +663,19 @@ pub(crate) fn schema() -> serde_json::Value {
         {"required":["text_file"],"not":{"anyOf":[{"required":["text"]},{"required":["brief_file"]}]}},
         {"required":["brief_file"],"not":{"anyOf":[{"required":["text"]},{"required":["text_file"]}]}}
     ]);
+    // schemars는 tag가 있는 enum의 필드를 oneOf 안에 펼친다. thread 제약도 그 분기에 연결한다.
+    let thread = schema["$defs"]["AutomationAction"]["oneOf"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|item| item["properties"]["kind"]["const"] == "thread")
+        .unwrap();
+    thread["$ref"] = "#/$defs/AutomationThread".into();
+    schema["$defs"]["AutomationThread"]["if"] = serde_json::json!({
+        "required": ["project_profile"], "properties": {"project_profile": {"const": true}}
+    });
+    schema["$defs"]["AutomationThread"]["then"] = serde_json::json!({"properties":{"profiles":{"maxItems":0}}});
+    schema["$defs"]["AutomationThread"]["else"] = serde_json::json!({"properties":{"profiles":{"minItems":1}}});
     // 저장소 펼치기는 고정 저장소·열린 thread 이어 보내기와 함께 쓰지 않는다
     schema["$defs"]["AutomationThread"]["not"] = serde_json::json!({"anyOf":[
         {"required":["repos","repo"]},

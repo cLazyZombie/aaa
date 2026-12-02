@@ -622,6 +622,40 @@ async fn start_scope_requires_person_only_for_first_or_broader_scope() {
 }
 
 #[tokio::test]
+async fn project_default_and_reviewer_are_pinned_to_the_human_grant() {
+    let mut l = auto_lab();
+    Arc::get_mut(&mut l.h).unwrap().cfg.profiles.insert(
+        "reviewer".into(),
+        aaa_config::Profile { harness: "claude".into(), model: "review-model".into(), ..Default::default() },
+    );
+    let _agent = l.fake(vec!["work_files.v1".into()]).await;
+    let dir = l.h.project_dir("demo").unwrap();
+    let text = "schema=2\n[trigger]\nkind='schedule'\nevery='10m'\n[action]\nkind='thread'\ntitle='점검'\ntext='확인'\nprofiles=[]\nproject_profile=true\nreview_profile='reviewer'\nmachines=['mac-a']\n";
+    let read = |source: &str| automation::parse(&dir, "check", source);
+    assert!(read(&text.replace("project_profile=true", "")).is_err());
+    assert!(read(&text.replace("profiles=[]", "profiles=['claude']")).is_err());
+    let r = read(text).unwrap();
+    std::fs::write(dir.join("automations/check.toml"), text).unwrap();
+    let (sha, approved, scope, _) = l.h.automation_start_review("demo", &r).unwrap().unwrap();
+    assert!(!approved);
+    assert!(scope.contains("profile: claude"));
+    assert!(scope.contains("검수 모델: reviewer"));
+    approve(&l, &r);
+    l.h.automation_submit("demo", &r, "check:1", "점검".into(), None).unwrap();
+    l.h.automation_drain_at("demo", &r, util::now_ms()).await.unwrap();
+    let id = l.h.db.meta(&crate::auto_start::start_key("demo", "check", "check:1")).unwrap().unwrap();
+    let rec = l.h.load("demo", &id).unwrap();
+    assert_eq!(rec.profile, "claude");
+    assert_eq!(rec.review.unwrap().profile.as_deref(), Some("reviewer"));
+    l.h.project_set("demo", "thread_profile", "reviewer", "local:cli").unwrap();
+    let (new_hash, approved, _, diff) = l.h.automation_start_review("demo", &r).unwrap().unwrap();
+    assert_ne!(sha, new_hash);
+    assert!(!approved);
+    assert!(diff.contains(&"요청 · profile: reviewer".into()));
+    assert!(l.h.automation_approve("demo", "check", &sha, "local:cli").is_err());
+}
+
+#[tokio::test]
 async fn start_waits_for_approval_and_holds_then_creates_each_occurrence_once() {
     let l = auto_lab();
     let a = l.fake(vec![]).await;
@@ -836,6 +870,11 @@ async fn start_schedule_without_coordinator_keeps_the_due_slot_across_cursor_rep
     l.h.routine_pass("demo", &dir, false);
     l.h.automation_drain_at("demo", &r, util::now_ms()).await.unwrap();
     assert_eq!(l.h.db.threads(Some("demo")).unwrap().len(), 1, "일정형 자동 시작은 coordinator pane이 없어도 실행한다");
+    let preview =
+        || l.h.routines("demo").unwrap().into_iter().find(|view| view.name == "check").unwrap().next_schedule.unwrap();
+    let actual = preview();
+    assert!(actual.0 > last + 600_000);
+    assert_eq!(actual.1, crate::routine::local_offset_secs((actual.0 / 1000) as i64));
     let event = format!("schedule:{}", last + 600_000);
     let receipt = l.h.db.meta(&crate::auto_start::start_key("demo", "check", &event)).unwrap();
     assert!(receipt.is_some(), "poll 시간이 아니라 예정 차례를 key로 쓴다");
@@ -1329,6 +1368,24 @@ async fn previous_agent_keeps_input_and_memory_transfer_with_legacy_file_frames(
     );
 }
 
+#[test]
+fn command_review_explains_the_change_without_replacing_the_grant() {
+    let l = Lab::with_commands(true);
+    let root = l.h.project_dir("demo").unwrap();
+    let text = "schema=2\n[trigger]\nkind='schedule'\nevery='10m'\n[action]\nkind='command'\ncommand='check'\nmachine='mac-a'\n";
+    let read = |s: &str| automation::parse(&root, "check", s).unwrap();
+    let r = read(text);
+    std::fs::write(root.join("automations/check.toml"), text).unwrap();
+    assert_eq!(l.h.command_approval_reason("demo", &r).unwrap().as_deref(), Some("처음 요청한 명령 실행"));
+    l.h.routine_approve("demo", "check", &r.command_sha256(), "local:cli").unwrap();
+    assert!(l.h.command_approval_reason("demo", &r).unwrap().is_none());
+    let changed = read(&text.replace("mac-a", "mac-b"));
+    assert!(!l.h.routine_approved("demo", &changed));
+    assert_eq!(l.h.command_approval_reason("demo", &changed).unwrap().as_deref(), Some("실행 머신 mac-a → mac-b"));
+    let changed = read(&text.replace("command='check'", "command='inspect'"));
+    assert_eq!(l.h.command_approval_reason("demo", &changed).unwrap().as_deref(), Some("실행 명령 변경"));
+}
+
 #[tokio::test]
 async fn command_result_and_uncertain_intent_survive_restart_without_reexecution() {
     for lose_result in [false, true] {
@@ -1533,6 +1590,7 @@ async fn spread_starts_one_thread_per_design_repo_and_waits_per_repo() {
     assert!(!plain_scope.contains("spread"), "{plain_scope}");
     std::fs::write(dir.join("automations/check.toml"), text).unwrap();
     let scope = l.h.automation_start_scope_text("demo", &r).unwrap().unwrap();
+    assert!(scope.contains("/work/app") && scope.contains("/w/game"), "{scope}");
     assert!(scope.contains("저장소 app마다") && scope.contains("저장소 game마다") && !scope.contains("lib"), "{scope}");
     approve(&l, &r);
     let threads = || -> Vec<ThreadRec> {

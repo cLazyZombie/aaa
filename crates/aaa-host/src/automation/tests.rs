@@ -194,6 +194,16 @@ fn public_schema_artifacts_match_rust_types_and_exclusive_tables() {
     let rule = schema();
     assert_eq!(rule["$defs"]["AutomationTrigger"]["oneOf"].as_array().unwrap().len(), 2);
     assert_eq!(rule["$defs"]["AutomationAction"]["oneOf"].as_array().unwrap().len(), 5);
+    let thread = rule["$defs"]["AutomationAction"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|branch| branch["properties"]["kind"]["const"] == "thread")
+        .unwrap();
+    let reference = thread["$ref"].as_str().unwrap().strip_prefix('#').unwrap();
+    let constraints = rule.pointer(reference).unwrap();
+    assert_eq!(constraints["then"]["properties"]["profiles"]["maxItems"], 0);
+    assert_eq!(constraints["else"]["properties"]["profiles"]["minItems"], 1);
     assert_eq!(rule["$defs"]["AutomationNotice"]["not"]["required"], serde_json::json!(["text", "text_file"]));
 }
 

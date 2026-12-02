@@ -90,7 +90,7 @@ export function setAction(form: Form, kind: ActionKind): Form {
 
 /** 칸 하나를 고친다(빈 글·빈 목록은 칸을 지워 host 기본값을 쓴다) */
 export function setField(form: Form, part: "on" | "do" | "limits", key: string, value: unknown): Form {
-  const empty = value === "" || value === null || value === undefined || (Array.isArray(value) && value.length === 0 && key !== "profiles" && key !== "branches");
+  const empty = (value === "" && !(part === "on" && key === "daily")) || value === null || value === undefined || (Array.isArray(value) && value.length === 0 && key !== "profiles" && key !== "branches");
   if (part === "limits") {
     const limits = { ...(form.limits ?? {}) };
     if (empty) delete limits[key];

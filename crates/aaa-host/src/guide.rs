@@ -698,6 +698,8 @@ const AUTOMATION: &str = r#"# 자동화
 - 동작은 notice(coordinator 안내), command(승인된 명령), thread(시작·열린 thread 재사용), message(owner/특정 thread),
   proposal(배포 제안)이다. notice 전달·thread 시작은 본래 작업 완료가 아니다. `aaa automation runs <이름>`과
   `aaa automation run show <실행 ID>`에서 마지막 오류·대기 사유·연결 thread·후속 처리 신고를 확인한다.
+- 웹은 규칙 목록에서 새 자동화나 고치기를 열고 트리거·조건·동작·배정을 고른다. 일정은 매일 시각 또는 숫자와 단위로 고르고 바로 아래에서 host 기준 다음 예정을 확인한다. 실행 원장과 관측 기록은 규칙의 「실행 기록」에서 본다.
+- thread의 모델·머신은 할 일과 같은 assignable 목록이다. 모델 자동은 `project_profile = true`와 `profiles = []`로 시작 시점의 프로젝트 기본을 쓴다. 머신 자동은 빈 후보 목록이다. 추가 후보는 원래 순서를 보존한다. `review_profile`을 생략하면 구현 모델로 검수한다(Front API 1.197).
 - thread 시작 범위 승인은 사람만 한다. 제어 권한이 있는 웹 기기에서 「자동화 → 해당 규칙 → 승인 검토」로 들어가 범위를 확인한 뒤 승인한다.
   터미널에서는 `aaa automation list --json`의 `start_scope`와 `start_approval_sha256`를 확인한 뒤 aaa 세션 밖에서
   `aaa automation approve <이름> <범위-hash>`를 실행한다.

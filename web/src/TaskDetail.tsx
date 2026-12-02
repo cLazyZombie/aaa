@@ -1,3 +1,4 @@
+import { AssignmentFields } from "./AssignmentFields";
 // 할 일 상세와 편집 폼(할 일 보기 T1 §8.306의 상세를 편집 T2 §8.311에서 폼으로 넓혔다). 칸은 t-0469 §3.4: 제목·owner
 // (미할당·나·agent·사람)·메모(Markdown 미리보기)·상위 task·연결 thread. 폼 모양과 저장 흐름은 t3code ScheduledTasksSettings.tsx
 // `ScheduledTaskEditorForm`(948–1124: 저장 중 두 번 보내지 않음, 실패는 폼 안에, 닫지 않음)을 따른다. 보기 권한 기기는 T1의 읽기
@@ -116,21 +117,6 @@ export function WhoChips({ t, agents = [], labeled = false }: { t: TaskView; age
   const owner = ownerLabel(t, agents);
   if (!owner) return null;
   return <span className={`task-chip task-owner${owner === "미할당" ? " is-dim" : ""}`}>{labeled ? `담당 · ${owner}` : owner}</span>;
-}
-
-/** 모델 칸 고르기 값(plan §8.335): 연결된 머신의 profile. 머신을 골랐으면 그 머신의 것만이고, 지금 값이 없으면 앞에 둔다 */
-function modelOptions(owners: readonly OwnerChoice[], machine: string, current: string): string[] {
-  const on = owners.filter((o) => o.connected && (machine === "" || o.machine === machine));
-  const names = [...new Set(on.flatMap((o) => o.profiles))];
-  if (current && !names.includes(current)) names.unshift(current);
-  return names;
-}
-
-/** 머신 칸 고르기 값: 모든 머신(끊긴 머신은 고를 수 없고, 지금 값이 목록에 없으면 앞에 둔다) */
-function machineOptions(owners: readonly OwnerChoice[], current: string): { value: string; label: string; disabled: boolean }[] {
-  const out = owners.map((o) => ({ value: o.machine, label: o.connected ? o.machine : `${o.machine}(끊김)`, disabled: !o.connected && o.machine !== current }));
-  if (current && !owners.some((o) => o.machine === current)) out.unshift({ value: current, label: `${current}(모르는 머신)`, disabled: false });
-  return out;
 }
 
 export function agentNames(owners: readonly OwnerChoice[] | null): string[] {
@@ -445,11 +431,8 @@ function TaskForm(props: DetailProps & { queue: Queue }) {
   };
   const children = base ? descendants(board, base) : new Set<number>();
   const parentChoices = board.tasks.filter((x) => !base || (x.line !== base.line && !children.has(x.line)));
-  const models = modelOptions(owners ?? [], draft.machine, draft.profile);
-  const machines = machineOptions(owners ?? [], draft.machine);
   const reviewProfiles = useMemo(() => new Map(Object.entries(board.review_profiles ?? {})), [board.review_profiles]);
   const reviewHarness = reviewProfiles.get(draft.reviewProfile || draft.profile || board.default_profile || "");
-  const reviewModels = modelOptions(owners ?? [], "", draft.reviewProfile);
   const reviewAccounts = registeredAccounts?.filter((a) => a.harness === reviewHarness) ?? [];
   const mineOf = (d: TaskDraft): MyEdit => {
     const { owner } = draftOwner(d);
@@ -791,43 +774,12 @@ function TaskForm(props: DetailProps & { queue: Queue }) {
           </label>
           {draft.who === "agent" && (
             <>
-              <label className="task-prop">
-                <span>모델</span>
-                <select className="input" value={draft.profile} disabled={busy} title="자동: 시작할 때 프로젝트 기본 profile" onFocus={props.onRefreshOwners} onChange={(e) => setProp({ profile: e.target.value })} data-testid="task-field-profile">
-                  <option value="">자동</option>
-                  {models.map((p) => (
-                    <option key={p} value={p}>
-                      {p}
-                    </option>
-                  ))}
-                  {owners === null && <option disabled>모델 목록 읽는 중</option>}
-                </select>
-              </label>
-              <label className="task-prop">
-                <span>머신</span>
-                <select className="input" value={draft.machine} disabled={busy} title="자동: 시작할 때 그 저장소가 있는 머신 중 덜 붐비는 곳" onFocus={props.onRefreshOwners} onChange={(e) => setProp({ machine: e.target.value })} data-testid="task-field-machine">
-                  <option value="">자동</option>
-                  {machines.map((m) => (
-                    <option key={m.value} value={m.value} disabled={m.disabled}>
-                      {m.label}
-                    </option>
-                  ))}
-                  {owners === null && <option disabled>머신 목록 읽는 중</option>}
-                </select>
-              </label>
+              <AssignmentFields owners={owners} profile={draft.profile} machine={draft.machine}
+                reviewProfile={draft.reviewProfile} reviewProfiles={props.reviewApi ? reviewProfiles : undefined}
+                reviewLabel={props.activeReviewProfile ? "다음 배정 검수 모델" : "검수 모델"}
+                disabled={busy} onRefresh={props.onRefreshOwners} onChange={setProp} prefix="task-field" />
               {props.reviewApi && (
                 <>
-                  <label className="task-prop">
-                    <span>{props.activeReviewProfile ? "다음 배정 검수 모델" : "검수 모델"}</span>
-                    <select className="input" value={draft.reviewProfile} disabled={busy} onFocus={props.onRefreshOwners} onChange={(e) => setProp({ reviewProfile: e.target.value })} data-testid="task-field-review-profile">
-                      <option value="">구현 모델과 같음</option>
-                      {reviewModels.map((p) => (
-                        <option key={p} value={p} disabled={p !== draft.reviewProfile && !reviewProfiles.has(p)}>
-                          {p}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
                   <label className="task-prop">
                     <span>검수 계정</span>
                     <select className="input" value={draft.reviewAccount} disabled={busy} onChange={(e) => setProp({ reviewAccount: e.target.value })} data-testid="task-field-review-account">
