@@ -23,6 +23,8 @@ import { Icon } from "./icons";
 import { ChatPanel } from "./Chat";
 import { inputTraceId } from "./inputReceipt";
 import { ChatComposer, delivered, MAX_COMPOSER_CHARS, restorePending, savePending, type PendingSend } from "./ChatComposer";
+import { flushSync } from "react-dom";
+import { useThreadChatUnlock } from "./useThreadChatUnlock";
 import { useChatFocus } from "./useChatFocus";
 import { paneAgentStatus } from "./sidebarModel";
 import { refusalText, steerAvailability, steerSettled, STEER_IDLE, STEER_SLOW_MS, type SteerState } from "./steerQueued";
@@ -83,7 +85,7 @@ import { subscribeHandoff, takeDraft } from "./quoteHandoff.ts";
 import type { PaneControls } from "./actions";
 import { lensesFor, pickedLens, rememberLens } from "./paneLens";
 import { WebLinksAddon } from "@xterm/addon-web-links";
-import { ArrowDown, MessageSquarePlus, Quote, RotateCcw, Search, TriangleAlert } from "lucide-react";
+import { ArrowDown, LockKeyhole, MessageSquarePlus, Quote, RotateCcw, Search, TriangleAlert } from "lucide-react";
 import { DrawerToggle, HeadMenuExtraContext, HeadMore, HeadNote, useWidthAtMost, type HeadMenuExtra } from "./drawer";
 
 /** 함께 넣은 터미널 글꼴(style.css @font-face) */
@@ -143,6 +145,7 @@ const TIGHT_HEAD = 520;
 
 export function TermView({
   pane,
+  threadRole,
   active = true,
   onChatBytes,
   role,
@@ -163,6 +166,8 @@ export function TermView({
   onQuoteReturn,
 }: {
   pane: PaneView;
+  /** undefined면 데려온 스레드인지 확인 중이고, null이면 일반 pane이다. */
+  threadRole: PaneView["role"] | undefined;
   active?: boolean;
   onChatBytes?: (key: string, bytes: number) => void;
   role: DeviceRole;
@@ -242,6 +247,8 @@ export function TermView({
   const coarse = useMedia("(pointer: coarse)");
   const defaultView = useDefaultView();
   const lensKey = `${pane.machine_id}:${pane.id}`;
+  const { unlocked, unlock } = useThreadChatUnlock(lensKey);
+  const chatInputLocked = threadRole === undefined || ((threadRole === "worker" || threadRole === "evaluator") && !unlocked);
   const [picked, setPicked] = useState(() => pickedLens(lensKey));
   // 설정 기본이 바뀌면 고른 보기는 잊혔다(SettingsDialog `forgetPaneViews`)
   useEffect(() => setPicked(pickedLens(lensKey)), [defaultView, lensKey]);
@@ -607,7 +614,7 @@ export function TermView({
     }
     if (steer.phase === "failed" && pendingCount === 0) setSteer(STEER_IDLE);
   }, [active, steer, pendingCount, compacting]);
-  const steerOpen = steerKnown && canControl && !readonly ? steerAvailability(paneAgentStatus(pane), composerBusy, compacting) : "hidden";
+  const steerOpen = steerKnown && canControl && !readonly && !chatInputLocked ? steerAvailability(paneAgentStatus(pane), composerBusy, compacting) : "hidden";
 
   // App의 보관 수명(일반 3 + coordinator 1, 숨김 5분) 동안 DOM·xterm·WS를 함께 둔다.
   useEffect(() => attachTerminal(), [pane.id]);
@@ -1906,7 +1913,7 @@ export function TermView({
   const leaseMineRef = useRef(leaseMine);
   leaseMineRef.current = leaseMine;
   const sectionRef = useRef<HTMLElement>(null);
-  useChatFocus(sectionRef, lensKey, active && chatView && chatable, !coarse && !autoSelected, focusRequest);
+  useChatFocus(sectionRef, lensKey, active && chatView && chatable && threadRole !== undefined, !coarse && !autoSelected, focusRequest);
   const stackRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!active) return;
@@ -2152,6 +2159,7 @@ export function TermView({
   const owner = `${pane.machine_id}:${pane.id}`;
   const quoteName = quoteSource ?? (pane.name || pane.id);
   const quoteTarget: "line" | "composer" | null = !canControl || stopped || !(chatable || agent) ? null
+    : chatView && chatable && chatInputLocked ? null
     : chatView && chatable ? "composer" : inputLine ? "line" : chatable ? "composer" : null;
   const addQuote = (block: string | null): boolean => {
     if (block === null || quoteTarget === null) return false;
@@ -2245,7 +2253,7 @@ export function TermView({
       focusInput: () => {
         if (modalOpen() || !canControl) return;
         if (chatView && chatable) {
-          sectionRef.current?.querySelector<HTMLTextAreaElement>(".composer-text")?.focus({ preventScroll: true });
+          sectionRef.current?.querySelector<HTMLElement>(".composer-text, .chat-unlock button")?.focus({ preventScroll: true });
           return;
         }
         const line = sectionRef.current?.querySelector<HTMLTextAreaElement>(".terminal-input-text");
@@ -2504,7 +2512,18 @@ export function TermView({
         />
       )}
       {/* 대화 보기의 입력창(차이 목록 C2): 터미널 입력줄과 같은 길로 보낸다. 키 막대는 터미널 보기 것이다 */}
-      {chatView && chatable && canControl && !stopped && (
+      {chatView && chatable && canControl && !stopped && threadRole !== undefined && (chatInputLocked ? (
+        <div className="composer">
+          <div className="chat-unlock">
+            <span><LockKeyhole aria-hidden="true" />대화 입력 잠김</span>
+            <button type="button" onClick={() => {
+              // 누름 안에서 입력칸으로 focus를 옮겨 터치 자판도 바로 열린다.
+              flushSync(unlock);
+              sectionRef.current?.querySelector<HTMLTextAreaElement>(".composer-text")?.focus({ preventScroll: true });
+            }}>입력 잠금 풀기</button>
+          </div>
+        </div>
+      ) : (
         <ChatComposer
           key={pane.id}
           active={active}
@@ -2536,7 +2555,7 @@ export function TermView({
           onSent={() => setChatSent((n) => n + 1)}
           onBusy={setComposerBusy}
         />
-      )}
+      ))}
       {active && canControl && !stopped && !(chatView && chatable) && (
         <KeyBar
           items={barItems}
