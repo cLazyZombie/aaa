@@ -470,6 +470,7 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
   const [threads, setThreads] = useState<Map<string, ThreadView>>(new Map());
   const [threadsSync, setThreadsSync] = useState(0);
   const [threadsReady, setThreadsReady] = useState(false);
+  const threadConnection = useRef(0);
   const [threadsError, setThreadsError] = useState<string | null>(null);
   const threadReload = useRef(new ThreadReload());
   const [automationBadge, setAutomationBadge] = useState(0);
@@ -713,6 +714,8 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
           putQuestion(q);
         },
         (on) => {
+          const connection = ++threadConnection.current;
+          if (on) setThreadsReady(false);
           setUp(on);
           if (!on) linkDownAt.current ??= unableSince() ?? Date.now();
           // 끊긴 때(놓친 사건을 다시 읽을 때 그 뒤 이 기기에 간 push를 본다)
@@ -756,7 +759,7 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
               .then(([open, selectedThread]) => {
                 const initial = selectedThread ? [...open, selectedThread] : open;
                 publish(initial);
-                setThreadsReady(true);
+                if (connection === threadConnection.current) setThreadsReady(true);
                 // 모든 목록은 뒤에서 페이지 단위로 합친다. 끝나기 전에는 느슨한 pane 별칭을 공개하지 않는다.
                 return readThreadPages(call, { page: page => publish([...initial, ...page]) });
               })
@@ -1881,6 +1884,8 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
           />
         )}
         {termPanes.map(({ pane: p, key }) => {
+          // 데려온 pane의 역할은 열린 스레드 목록에만 있다. 목록이 오기 전에 입력창을 열지 않는다.
+          const threadRole = p.role ?? threadOfPane.get(p.id)?.role ?? (p.coordinator_project ? "coordinator" : null);
           const paneQuestions = open.filter(q => q.pane === p.id);
           const questions = threadOfPane.get(p.id)?.questions;
           const paneAsk = questions != null && questions.answer == null;
@@ -1891,6 +1896,7 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
             onChatBytes={onChatBytes}
             controls={paneControls}
             pane={p}
+            threadRole={threadRole ?? (threadsReady ? null : undefined)}
             role={role}
             autoSelected={activePane === chatKey(p) && autoSelected}
             onOpenFile={role !== "reader" ? (path) => openFile({ path, pane: p.id }) : undefined}
