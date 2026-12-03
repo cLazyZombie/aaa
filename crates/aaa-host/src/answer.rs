@@ -289,17 +289,7 @@ impl Host {
         if delivery.state == DeliveryState::Queued {
             return Ok(self.thread_view(&rec));
         }
-        if rec.report_stage == Some(aaa_proto::ThreadStage::Landing)
-            && !target.same_report(&rec)
-            && matches!(
-                delivery.input,
-                Some(
-                    aaa_proto::MessageInput::NotWritten
-                        | aaa_proto::MessageInput::PasteUnconfirmed
-                        | aaa_proto::MessageInput::DraftWritten
-                )
-            )
-        {
+        if target.landing_changed_before_enter(&rec, delivery.input) {
             return Err(err(ErrorCode::Conflict, "새 착지 보고가 와 이전 카드 답을 제출하지 않았다"));
         }
         // 답할 때의 원문을 남긴다(plan §8.345): 새 보고가 질문을 비워도 「답한 것」과 대화 칩이 읽는다.

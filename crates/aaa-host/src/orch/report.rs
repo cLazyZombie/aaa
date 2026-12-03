@@ -7,8 +7,17 @@ fn closed_questions(previous: &ThreadRec, current: &[aaa_proto::ThreadQuestion])
     if previous.question_answer.is_some() {
         return None;
     }
-    let questions: Vec<_> =
-        previous.questions.iter().filter(|q| !current.iter().any(|item| item.id == q.id)).cloned().collect();
+    let questions: Vec<_> = previous
+        .questions
+        .iter()
+        .enumerate()
+        .filter(|(_, q)| !current.iter().any(|item| item.id == q.id))
+        .map(|(position, q)| {
+            let mut q = q.clone();
+            q.source_number.get_or_insert(position as u32 + 1);
+            q
+        })
+        .collect();
     (!questions.is_empty()).then(|| ThreadRec { questions, ..previous.clone() })
 }
 
