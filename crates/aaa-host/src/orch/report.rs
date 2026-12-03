@@ -3,6 +3,24 @@
 use super::*;
 use anyhow::Context as _;
 
+fn closed_questions(previous: &ThreadRec, current: &[aaa_proto::ThreadQuestion]) -> Option<ThreadRec> {
+    if previous.question_answer.is_some() {
+        return None;
+    }
+    let questions: Vec<_> = previous
+        .questions
+        .iter()
+        .enumerate()
+        .filter(|(_, q)| !current.iter().any(|item| item.id == q.id))
+        .map(|(position, q)| {
+            let mut q = q.clone();
+            q.source_number.get_or_insert(position as u32 + 1);
+            q
+        })
+        .collect();
+    (!questions.is_empty()).then(|| ThreadRec { questions, ..previous.clone() })
+}
+
 impl Host {
     pub(crate) fn report_collect_lock(&self, project: &str, id: &str) -> Arc<tokio::sync::Mutex<()>> {
         self.collect_locks.lock().unwrap().entry(format!("{project}/{id}")).or_default().clone()
@@ -219,13 +237,13 @@ impl Host {
         id: &str,
         last: bool,
     ) -> Result<(), ErrorBody> {
-        let rec = self.load(project, id)?;
-        let pending_materials =
-            if rec.question_answer.is_none() && rec.question_warning.is_none() && !self.default_review_for(&rec) {
-                self.pending_question_materials(&rec)?
-            } else {
-                Vec::new()
-            };
+        let mut rec = self.load(project, id)?;
+        let previous_report_id = self.thread_report_id(project, id, rec.report_hash.as_deref());
+        let pending_materials = if rec.question_warning.is_none() && !self.default_review_for(&rec) {
+            self.pending_question_materials(&rec)?
+        } else {
+            Vec::new()
+        };
         let dir = self.project_dir(project)?;
         let work_dir = rec.work_dir.clone().ok_or_else(|| bad("작업 폴더가 없다"))?;
         let conn = self.live_conn(&rec.machine_id)?;
@@ -457,6 +475,23 @@ impl Host {
         match result {
             Ok(None) => Ok(()),
             Ok(Some((hash, skipped, copy, report, changed, sandbox_notes, secret_notes, failures))) => {
+                let text = String::from_utf8_lossy(&report);
+                let carry_only = crate::report_mark::carries_questions(&text);
+                // 사본을 받는 동안 답 전송을 시작하거나 마칠 수 있다.
+                rec.question_answer = self.load(project, id)?.question_answer;
+                let recorded = if let Some(answer) = rec.question_answer.as_ref().filter(|_| carry_only) {
+                    self.db.ask_list(project).map_err(internal)?.iter().any(|record| {
+                        record.kind == aaa_proto::AskKind::Question
+                            && record.subject == id
+                            && record
+                                .answer
+                                .iter()
+                                .chain(&record.revisions)
+                                .any(|a| a.at_ms == answer.at_ms && a.by == answer.by)
+                    })
+                } else {
+                    false
+                };
                 if !secret_notes.is_empty() && (rec.report_hash.as_ref() != Some(&hash) || changed) {
                     self.inbox_add_body(
                         project,
@@ -481,13 +516,13 @@ impl Host {
                 self.library_link(project, id, None, "host")?;
                 // 같은 원본 판의 재수집도 저장 사본을 복구한다. 옛 host의 가린 본문에는 별도 hash가 없을 수 있다.
                 write_atomic(&dir.join("threads").join(format!("{id}.md")), &report).map_err(internal)?;
-                self.summary_report_received(project, id, &String::from_utf8_lossy(&report), &hash, summary_seen)?;
-                self.complete_thread_report(project, id, &String::from_utf8_lossy(&report), &hash)?;
+                self.summary_report_received(project, id, &text, &hash, summary_seen)?;
+                self.complete_thread_report(project, id, &text, &hash)?;
                 // 마지막 사본인데 보고가 그대로면 library만 새로 받은 것이다: 보고 사건·평가 수집은 다시 하지 않고,
                 // library가 앞 사본과 달라졌을 때만 알린다
                 if rec.report_hash.as_ref() == Some(&hash) {
                     // 본문 hash가 같아도 같은 경로의 그림이 달라질 수 있다.
-                    if changed && rec.question_answer.is_none() {
+                    if changed && (rec.question_answer.is_none() || carry_only && !recorded) {
                         let mut questions = rec.questions.clone();
                         for q in &mut questions {
                             q.id = None;
@@ -497,9 +532,27 @@ impl Host {
                             if failures.is_empty() { &pending_materials } else { &[] },
                             &hash,
                             &mut questions,
+                            carry_only,
                         )?;
                         let questions = self.identify_questions(project, "thread", id, &hash, &questions)?;
-                        self.update_rec(project, id, |r| r.questions = questions)?;
+                        let changed_cards = carry_only && questions != rec.questions;
+                        let closed = changed_cards.then(|| closed_questions(&rec, &questions)).flatten();
+                        self.update_rec(project, id, |r| {
+                            if changed_cards {
+                                r.question_answer = None;
+                                r.report_changed_ms = Some(
+                                    aaa_common::util::now_ms()
+                                        .max(r.report_changed_ms.unwrap_or_default().saturating_add(1)),
+                                );
+                            }
+                            r.questions = questions;
+                        })?;
+                        if let Some(closed) = closed {
+                            self.record_question_closed(&closed, previous_report_id);
+                        }
+                        if changed_cards {
+                            self.reconcile_question_requests(project)?;
+                        }
                     }
                     let missing = self.report_missing_files(project, id, &String::from_utf8_lossy(&report), &failures);
                     let rec = self.update_rec(project, id, |r| {
@@ -528,7 +581,6 @@ impl Host {
                     self.flow(&rec, "library_copied", Some(format!("library/{id}")), detail);
                     return failures.first().map_or(Ok(()), |e| Err(internal(e.clone())));
                 }
-                let text = String::from_utf8_lossy(&report);
                 let next = next_lines(&text);
                 let question_warning = crate::report_mark::question_warning(&text);
                 let question_evidence = crate::report_mark::question_evidence(&text);
@@ -539,26 +591,33 @@ impl Host {
                 } else {
                     None
                 };
-                let repeated_ids = repeated.as_ref().map(|r| r.ids.clone()).unwrap_or_default();
+                let repeated_ids = repeated.as_ref().filter(|_| !carry_only).map(|r| r.ids.clone()).unwrap_or_default();
                 let (mut questions, answer) = match repeated {
+                    Some(r) if carry_only && r.answer.is_some() => (Vec::new(), None),
                     Some(r) => (r.items, r.answer),
                     None => (questions, None),
                 };
                 self.carry_pending_questions(
                     &rec,
-                    if failures.is_empty() && question_warning.is_none() && !crate::report_mark::default_review(&text) {
+                    if failures.is_empty()
+                        && question_warning.is_none()
+                        && !crate::report_mark::default_review(&text)
+                        && (rec.question_answer.is_none() || carry_only && !recorded)
+                    {
                         &pending_materials
                     } else {
                         &[]
                     },
                     &hash,
                     &mut questions,
+                    carry_only,
                 )?;
                 let questions = self.identify_questions(project, "thread", id, &hash, &questions)?;
-                let closed_question = questions.is_empty()
-                    && question_warning.is_none()
-                    && !rec.questions.is_empty()
-                    && rec.question_answer.is_none();
+                let closed = if carry_only || (questions.is_empty() && question_warning.is_none()) {
+                    closed_questions(&rec, &questions)
+                } else {
+                    None
+                };
                 let previous = rec;
                 let rec = self.update_rec(project, id, |r| {
                     r.report_stage = crate::report_mark::stage(&text);
@@ -586,8 +645,8 @@ impl Host {
                     self.warn_answered_questions(&rec, &repeated_ids).await;
                 }
                 self.warn_question_format(&rec).await;
-                if closed_question {
-                    self.record_question_closed(&previous);
+                if let Some(closed) = closed {
+                    self.record_question_closed(&closed, previous_report_id);
                 }
                 self.reconcile_question_requests(project)?;
                 let mut detail = format!("사본 {copy}");

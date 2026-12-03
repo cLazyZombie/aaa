@@ -55,9 +55,14 @@ pub(crate) fn stage(report: &str) -> Option<aaa_proto::ThreadStage> {
     }
 }
 
-/// 사람을 기다리는 표지인가(알림 의도 「확인 필요」). 질문 카드(`## Questions`)도 이 보고에서만 읽는다(plan §8.329)
+/// 사람을 기다리는 표지인가(알림 의도 「확인 필요」).
 pub(crate) fn needs_user(report: &str) -> bool {
     matches!(marker(report), Some("[결정 필요]" | "[검수 대기]" | "[확인 필요]" | "[사람 필요]"))
+}
+
+/// 착지 보고의 Questions는 앞 보고의 미답 카드를 이어 갈 후보로만 읽는다.
+pub(crate) fn carries_questions(report: &str) -> bool {
+    stage(report) == Some(aaa_proto::ThreadStage::Landing)
 }
 
 /// 회수기가 모두 답한 카드에만 답을 이어 붙인다. 미답 카드가 남거나 카드 없는 요청이면 답 칸은 비어 있다.
@@ -70,7 +75,7 @@ pub(crate) fn default_review(report: &str) -> bool {
     marker(report) == Some("[검수 대기]") && !has_questions(report)
 }
 pub(crate) fn questions(report: &str) -> Vec<aaa_proto::ThreadQuestion> {
-    if !needs_user(report) {
+    if !needs_user(report) && !carries_questions(report) {
         return Vec::new();
     }
     let parsed = aaa_proto::report_questions(report);
@@ -83,7 +88,9 @@ pub(crate) fn questions(report: &str) -> Vec<aaa_proto::ThreadQuestion> {
 }
 
 pub(crate) fn question_warning(report: &str) -> Option<String> {
-    needs_user(report).then(|| aaa_proto::parse_report_questions(report).warning).flatten()
+    (needs_user(report) || carries_questions(report))
+        .then(|| aaa_proto::parse_report_questions(report).warning)
+        .flatten()
 }
 
 /// 근거가 질문 칸 밖에만 있는가. 사람을 기다리는 보고가 직접 쓴 Questions만 본다(host 기본 검수 카드는 제외).

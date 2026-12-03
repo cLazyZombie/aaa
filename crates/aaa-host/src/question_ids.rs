@@ -43,25 +43,34 @@ impl Host {
         previous: &crate::orch::ThreadRec,
         materials: &[Option<Vec<String>>],
         revision: &str,
-        items: &mut [ThreadQuestion],
+        items: &mut Vec<ThreadQuestion>,
+        carry_only: bool,
     ) -> Result<(), ErrorBody> {
         let current = crate::orch::ThreadRec { questions: items.to_vec(), ..previous.clone() };
         let current_materials = self.pending_question_materials(&current)?;
         let mut retained = Vec::new();
-        for (position, item) in items.iter_mut().enumerate() {
-            if item.id.is_some() {
-                continue; // 전달 완료 답의 재사용은 repeated_answer가 맡는다.
-            }
-            if let Some((_, old)) = previous.questions.iter().enumerate().find(|(n, old)| {
-                old.id.as_ref().is_some_and(|id| !retained.iter().any(|(kept, _)| kept == id))
-                    && crate::question_repeat::same_question(item, old)
-                    && materials.get(*n).is_some_and(|m| m.is_some() && current_materials[position] == *m)
-            }) {
+        let mut carried = Vec::new();
+        for (position, mut item) in std::mem::take(items).into_iter().enumerate() {
+            // 전달 완료 답의 재사용은 repeated_answer가 맡는다.
+            if item.id.is_none()
+                && let Some((_, old)) = previous.questions.iter().enumerate().find(|(n, old)| {
+                    old.id.as_ref().is_some_and(|id| !retained.iter().any(|(kept, _)| kept == id))
+                        && crate::question_repeat::same_question(&item, old)
+                        && materials.get(*n).is_some_and(|m| m.is_some() && current_materials[position] == *m)
+                })
+            {
                 let id = old.id.clone().unwrap();
                 item.id = Some(id.clone());
-                retained.push((id, position));
+                retained.push((id, carried.len()));
+                if carry_only {
+                    item.source_number.get_or_insert(position as u32 + 1);
+                }
+                carried.push(item);
+            } else if !carry_only {
+                carried.push(item);
             }
         }
+        *items = carried;
         self.db
             .refresh_thread_question_ids(
                 &previous.project,
@@ -290,9 +299,12 @@ impl Host {
         let project = &target.project;
         let (items, hash) = if target.kind == "thread" {
             let t = self.thread_show(project, &target.subject)?;
+            if t.report_hash.as_deref() != Some(target.revision.as_str()) {
+                return Err(err(ErrorCode::BadRequest, "이미 닫혔거나 바뀐 질문이다"));
+            }
             let q = t
                 .questions
-                .filter(|q| q.answer.is_none() && q.report_hash == target.revision)
+                .filter(|q| q.answer.is_none())
                 .ok_or_else(|| err(ErrorCode::BadRequest, "이미 닫혔거나 바뀐 질문이다"))?;
             (q.items, q.report_hash)
         } else {

@@ -451,6 +451,7 @@ async fn card_answers_wait_for_the_same_report_and_pane_and_start_input_once() {
         Resume,
         Unconfirmed,
         NewReport,
+        LandingWhilePasting,
         ChangedOnAgent,
         Closed,
         Replaced,
@@ -463,6 +464,7 @@ async fn card_answers_wait_for_the_same_report_and_pane_and_start_input_once() {
         Case::Resume,
         Case::Unconfirmed,
         Case::NewReport,
+        Case::LandingWhilePasting,
         Case::ChangedOnAgent,
         Case::Closed,
         Case::Replaced,
@@ -534,6 +536,15 @@ async fn card_answers_wait_for_the_same_report_and_pane_and_start_input_once() {
                     },
                     AgentRequest::Input { session, data } => {
                         assert_eq!(session, "s");
+                        if case == Case::LandingWhilePasting && data.0 != b"\r" {
+                            fake_host
+                                .update_rec("demo", "t-0001", |r| {
+                                    r.report_hash = Some("report-b".into());
+                                    r.report_stage = Some(aaa_proto::ThreadStage::Landing);
+                                    r.question_answer = None;
+                                })
+                                .unwrap();
+                        }
                         if data.0 == b"\r" && case != Case::Unconfirmed {
                             fake_host.on_harness(
                                 "m",
@@ -640,6 +651,11 @@ async fn card_answers_wait_for_the_same_report_and_pane_and_start_input_once() {
                 assert_eq!(messages()[0].state, DeliveryState::Accepted);
                 assert!(notices().iter().any(|i| i.id == notice.id && i.event == "message accepted late"));
             }
+        } else if case == Case::LandingWhilePasting {
+            assert_eq!(values.as_slice(), &[waiting.text.as_bytes().to_vec()]);
+            assert_eq!(messages()[0].input, Some(MessageInput::DraftWritten));
+            assert_eq!(updated.event, "message not delivered");
+            assert!(h.db.ask_list("demo").unwrap().is_empty());
         } else {
             assert!(values.is_empty(), "{case:?}: 옛 카드 답 입력");
             assert_eq!(updated.event, "question answer held", "{case:?}");

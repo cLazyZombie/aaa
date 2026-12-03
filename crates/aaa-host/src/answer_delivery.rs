@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use aaa_proto::{
-    AgentActivity, AnswerDelivery, BriefState, DeliveryState, ErrorBody, ErrorCode, MessageView, ThreadStatus,
+    AgentActivity, AnswerDelivery, BriefState, DeliveryState, ErrorBody, ErrorCode, MessageInput, MessageView,
+    ThreadStage, ThreadStatus,
 };
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +33,15 @@ pub(crate) struct AnswerTarget {
 impl AnswerTarget {
     pub(crate) fn same_report(&self, rec: &ThreadRec) -> bool {
         rec.report_hash.as_deref() == Some(self.report.as_str()) && rec.report_changed_ms == self.report_changed_ms
+    }
+
+    pub(crate) fn landing_changed_before_enter(&self, rec: &ThreadRec, input: Option<MessageInput>) -> bool {
+        rec.report_stage == Some(ThreadStage::Landing)
+            && !self.same_report(rec)
+            && matches!(
+                input,
+                Some(MessageInput::NotWritten | MessageInput::PasteUnconfirmed | MessageInput::DraftWritten)
+            )
     }
 
     fn same_answer(&self, rec: &ThreadRec) -> bool {
@@ -284,6 +294,9 @@ impl Host {
         // 대기 표지는 입력을 시작하기 직전에만 제거한다. 화면이 다시 막힌 경우 다음 tick에서 본다.
         self.deliver(&mut message, &target.machine, &target.pane, Some(CardSend::Resume(pending))).await?;
         if message.state != DeliveryState::Queued {
+            if target.landing_changed_before_enter(&self.load(&m.project, &m.thread)?, message.input) {
+                return Ok(());
+            }
             if let Some(answer) = &rec.question_answer {
                 let mut answer = answer.clone();
                 answer.delivery = None;

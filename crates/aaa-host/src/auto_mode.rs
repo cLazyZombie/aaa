@@ -184,10 +184,13 @@ impl Host {
             return Err(err(ErrorCode::BadRequest, "이미 답한 질문이다"));
         }
         let (items, _files_base) = if t.kind == "thread" {
-            let qs = self
-                .thread_show(project, &t.subject)?
+            let thread = self.thread_show(project, &t.subject)?;
+            if thread.report_hash.as_deref() != Some(t.revision.as_str()) {
+                return Err(err(ErrorCode::BadRequest, "질문이 바뀌었거나 닫혔다"));
+            }
+            let qs = thread
                 .questions
-                .filter(|q| q.answer.is_none() && q.report_hash == t.revision)
+                .filter(|q| q.answer.is_none())
                 .ok_or_else(|| err(ErrorCode::BadRequest, "질문이 바뀌었거나 닫혔다"))?;
             (qs.items, qs.files_base)
         } else {

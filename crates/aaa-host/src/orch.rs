@@ -280,6 +280,22 @@ impl ThreadRec {
         .flatten()
     }
 
+    /// 착지 본문이 같아도 앞 판에서 이어 온 카드 묶음은 달라질 수 있다.
+    pub(crate) fn question_revision(&self) -> Option<String> {
+        let hash = self.report_hash.as_ref()?;
+        if self.report_stage != Some(aaa_proto::ThreadStage::Landing) {
+            return Some(hash.clone());
+        }
+        let mut digest = sha2::Sha256::new();
+        digest.update(hash);
+        digest.update(self.report_changed_ms.unwrap_or_default().to_le_bytes());
+        for item in &self.questions {
+            digest.update(b"\0");
+            digest.update(item.id.as_deref().unwrap_or_default());
+        }
+        Some(hex::encode(digest.finalize()))
+    }
+
     /// 로컬 profile의 공식 인증 env도 agent에서 받은 뒤 저장하기 전에 가린다.
     fn remember_auth_env(&self) {
         if let Some(launch) = &self.launch {
@@ -775,8 +791,14 @@ impl Host {
             repo: r.repo.clone(),
             limited_until_ms: agy_limit.flatten().or_else(|| self.usage_limit(&r.project, &r.id)),
             limited: agy_limit.map(|_| true),
-            questions: r.report_hash.clone().filter(|_| !r.questions.is_empty() || r.question_warning.is_some()).map(
-                |report_hash| {
+            questions: r
+                .report_hash
+                .clone()
+                .filter(|_| {
+                    !r.questions.is_empty()
+                        || (r.report_stage != Some(aaa_proto::ThreadStage::Landing) && r.question_warning.is_some())
+                })
+                .map(|report_hash| {
                     let items = self
                         .identify_questions(&r.project, "thread", &r.id, &report_hash, &r.questions)
                         .unwrap_or_else(|e| {
@@ -789,12 +811,11 @@ impl Host {
                         review: self.default_review_for(r),
                         draft: self.question_draft(&r.project, &items),
                         files_base: Some(crate::asks::question_files_base(&r.project, &r.id, &report_hash)),
-                        report_hash: report_hash.clone(),
+                        report_hash: r.question_revision().unwrap_or(report_hash),
                         items,
                         answer: r.question_answer.clone(),
                     })
-                },
-            ),
+                }),
         }
     }
 

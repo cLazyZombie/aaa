@@ -24,14 +24,15 @@ function draftScenario(engine, width, label) {
   const trace = [], requests = [];
   const record = (kind, value) => trace.push({ at: Date.now(), kind, value });
   const card = () => page.getByTestId(`thread-ask-${t.id}`);
-  const write = async (note, content = questions) => {
+  const write = async (note, content = questions, stage = null) => {
     const count = [...content.matchAll(/^### /gm)].length;
-    const body = `[결정 필요] 질문 ${count}개: 입력 보존\n\n${note}\n\n${content}`;
+    const title = stage === "landing" ? "[착지] 통합 검증 중" : `[결정 필요] 질문 ${count}개: 입력 보존`;
+    const body = `${title}\n\n${note}\n\n${content}`;
     fs.writeFileSync(`${t.work_dir}/report.md`, body);
     const hash = createHash("sha256").update(body).digest("hex");
     current = await until("새 보고 수집", () => {
       const v = aaa("thread", "show", t.id);
-      return v.report_hash === hash && v.questions && v.questions;
+      return v.report_hash === hash && (v.stage ?? null) === stage && v.questions;
     });
     record("report", { hash, questions: current });
     if (page) await domIs(page, "새 질문 ID 반영", id =>
@@ -97,7 +98,7 @@ function draftScenario(engine, width, label) {
       await input.focus();
       await input.evaluate(node => { node.setSelectionRange(2, 4); window.__draftInput = node; });
       const ids = current.items.map(q => q.id);
-      await write("진행 내용만 갱신");
+      await write("진행 내용만 갱신", questions, "landing");
       assert.deepEqual(current.items.map(q => q.id), ids, "주변 글만 갱신하면 같은 q-ID로 게시한다");
       await check();
       assert.deepEqual(await input.evaluate(node => ({ same: node === window.__draftInput, focused: node === document.activeElement, selection: [node.selectionStart, node.selectionEnd] })),
@@ -147,7 +148,7 @@ function draftScenario(engine, width, label) {
       await domIs(page, "서버의 일부 답 반영", () => document.querySelector('[data-testid="thread-ask-pick-1A"]')?.getAttribute("aria-checked") === "true");
       await check("1A");
       const ids = current.items.map(q => q.id);
-      await write("부분 답 뒤 진행·Next만 갱신\n## 진행\n- [x] 조사\n## Next\n검사한다");
+      await write("부분 답 뒤 진행·Next만 갱신\n## 진행\n- [x] 조사\n## Next\n검사한다", questions, "landing");
       assert.deepEqual(current.items.map(q => q.id), ids, "부분 답 뒤에도 질문 번호를 보존한다");
       assert.deepEqual(current.draft.picks, [0, null], "서버의 부분 선택도 새 보고에 이어진다");
       assert.equal(aaa("question", "list").questions.filter(q => ids.includes(q.id) && q.state === "open").length, 1, "미답 질문만 계속 열린다");
@@ -207,7 +208,7 @@ function draftScenario(engine, width, label) {
       await input.waitFor();
       assert.equal(await input.inputValue(), text, "공통 직접 답의 원문도 새로고침 뒤 남는다");
       assert.equal(await card().getByTestId("thread-ask-pick-1B").getAttribute("aria-checked"), "true");
-      await write("질문 하나의 주변 글 갱신", single);
+      await write("질문 하나의 주변 글 갱신", single, "landing");
       assert.equal(await input.inputValue(), text);
       await card().getByTestId("thread-ask-send").click();
       await waitOutput(t.pane, `직접 쓴 답: ${text.trim()}`);
@@ -217,7 +218,7 @@ function draftScenario(engine, width, label) {
       await write("부분 답을 모아 전달", final);
       const ids = current.items.map(q => q.id);
       aaa("question", "answer", ids[0], "A", "--text", "간격 유지\n부분 의견 보존");
-      await write("부분 답 뒤 주변 글 갱신", final);
+      await write("부분 답 뒤 주변 글 갱신", final, "landing");
       assert.deepEqual(current.items.map(q => q.id), ids);
       assert.deepEqual(current.draft.comments, ["간격 유지\n부분 의견 보존", null]);
       aaa("question", "answer", ids[1], "B");
