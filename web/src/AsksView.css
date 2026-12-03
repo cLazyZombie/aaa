@@ -63,6 +63,21 @@
 .ask-kind.is-task { background: var(--status-working-tint); color: var(--status-working); }
 .ask-kind.is-done { background: var(--status-done-tint); color: var(--status-done); }
 .ask-question { font-size: var(--fs-md); }
+.ask-implementation .ask-question code { flex: none; }
+.ask-implementation .ask-choice { -webkit-tap-highlight-color: transparent; }
+.ask-implementation-profile { margin-top: var(--space-1); }
+.ask-implementation-profile .task-prop > span { flex-basis: 64px; }
+.ask-implementation-profile .task-prop > select.input {
+  flex: 0 1 13rem;
+  height: max(36px, var(--control-h));
+  margin-left: 0;
+  border-color: var(--border);
+  background-color: var(--bg-input);
+}
+.ask-implementation-profile .task-prop > select.input:focus { border-color: var(--accent); }
+@media (pointer: coarse) {
+  .ask-implementation-profile .task-prop > select.input { min-height: 44px; font-size: var(--fs-input); }
+}
 .ask-done-when { margin: 0; font-size: var(--fs-xs); color: var(--text-dim); }
 .ask-done-text { margin: 0; font-size: var(--fs-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
 .ask-question-comment textarea.input { width: 100%; min-height: calc(var(--touch-target) * 1.5); padding-block: var(--space-2); resize: vertical; font: inherit; font-size: var(--fs-input); line-height: var(--lh-base); }

@@ -237,6 +237,7 @@ async fn moving_a_question_body_preserves_its_ids_and_partial_answers() {
     let target = h.db.question_target(Some("demo"), &ids[0]).unwrap().unwrap();
     let answer = aaa_proto::QuestionAnswerView {
         delivery: None,
+        implementation_model: None,
         comments: Vec::new(),
         picks: vec![Some(0)],
         text: None,

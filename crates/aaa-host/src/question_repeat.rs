@@ -146,6 +146,7 @@ mod tests {
         rec.questions = h.identify_questions("p", "thread", &rec.id, "old", &items).unwrap();
         let answer = QuestionAnswerView {
             delivery: None,
+            implementation_model: None,
             comments: Vec::new(),
             picks: vec![Some(0)],
             text: None,
@@ -188,6 +189,7 @@ mod tests {
         rec.questions = h.identify_questions("p", "thread", &rec.id, "old", &items).unwrap();
         let answer = QuestionAnswerView {
             delivery: None,
+            implementation_model: None,
             comments: vec![Some("첫째 원문".into()), Some("둘째 의견".into())],
             picks: vec![None, Some(1)],
             text: None,
@@ -210,6 +212,7 @@ mod tests {
             &rec,
             &QuestionAnswerView {
                 delivery: None,
+                implementation_model: None,
                 comments: Vec::new(),
                 picks: vec![None],
                 text: Some("옛 공통 답 원문".into()),

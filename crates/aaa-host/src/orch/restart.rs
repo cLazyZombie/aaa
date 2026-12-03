@@ -12,6 +12,7 @@ pub(crate) struct RestartRequest {
 struct ProfileRestart {
     change: aaa_proto::ThreadProfileChange,
     task: Option<aaa_proto::TaskView>,
+    card_report: Option<String>,
 }
 
 /// `thread restart`가 할 일(herdr-projects threads.rs `RestartPlan`). aaa는 세션이 끝나면 pane도 끝나므로 참고의 (c)
@@ -94,8 +95,19 @@ impl Host {
         options: RestartRequest,
         actor: &str,
     ) -> Result<ThreadView, ErrorBody> {
-        let RestartRequest { resume, profile, user_request, stop_running } = options;
         let _guard = self.claim_thread(project, id)?;
+        Box::pin(self.thread_restart_requested_claimed(project, id, options, actor, None)).await
+    }
+
+    pub(crate) async fn thread_restart_requested_claimed(
+        self: &Arc<Self>,
+        project: &str,
+        id: &str,
+        options: RestartRequest,
+        actor: &str,
+        card_report: Option<String>,
+    ) -> Result<ThreadView, ErrorBody> {
+        let RestartRequest { resume, profile, user_request, stop_running } = options;
         let rec = self.load(project, id)?;
         let Some(profile) = profile.filter(|p| p != &rec.profile) else {
             if stop_running || user_request.is_some() {
@@ -157,8 +169,8 @@ impl Host {
         if replacing {
             return self.replace_thread_profile(&rec, task, change).await;
         }
-        let profile = ProfileRestart { change, task };
-        self.restart_session(project, id, resume, actor, None, Some(profile)).await
+        let profile = ProfileRestart { change, task, card_report };
+        Box::pin(self.restart_session(project, id, resume, actor, None, Some(profile))).await
     }
 
     pub(crate) fn profile_change_reason(
@@ -391,6 +403,9 @@ impl Host {
                 let task = with_handoff(
                     std::fs::read_to_string(dir.join("threads").join(format!("{id}.task.md"))).map_err(internal)?,
                 );
+                if profile_change.as_ref().is_some_and(|r| r.card_report.is_some()) {
+                    return Err(bad("구현 결정에서 이을 기존 대화가 없다"));
+                }
                 claim(&mut rec)?;
                 if let Some(r) = &profile_change {
                     self.apply_profile_task(project, r)?;
@@ -476,6 +491,13 @@ impl Host {
                 if profile.is_some() && relaunched.harness != launch.harness {
                     return Err(bad("agent가 돌려준 harness가 다르다. 모델 설정과 agent 버전을 확인한다"));
                 }
+                let _delivery = if let Some(report) = profile_change.as_ref().and_then(|r| r.card_report.as_deref()) {
+                    let guard = self.deliver_lock.lock().await;
+                    self.check_implementation_restart(&rec, report).await?;
+                    Some(guard)
+                } else {
+                    None
+                };
                 claim(&mut rec)?;
                 if let Some(r) = &profile_change {
                     self.stop_profile_pane(&rec, &conn).await?;
@@ -521,6 +543,37 @@ impl Host {
     fn apply_profile_task(&self, project: &str, profile: &ProfileRestart) -> Result<(), ErrorBody> {
         if let Some(task) = &profile.task {
             self.task_change_thread_profile(project, task, &profile.change)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn check_implementation_restart(
+        &self,
+        previous: &ThreadRec,
+        report: &str,
+    ) -> Result<(), ErrorBody> {
+        let (project, id) = (&previous.project, &previous.id);
+        let current = self.load(project, id)?;
+        let pane = current.pane.as_deref().ok_or_else(|| bad("이을 세션이 없다"))?;
+        let report_matches = |r: &ThreadRec| {
+            r.pane == previous.pane
+                && r.report_hash.as_deref() == Some(report)
+                && r.pending_report_hash.is_none()
+                && r.question_answer.is_none()
+        };
+        if !report_matches(&current) {
+            return Err(err(ErrorCode::Conflict, "질문이나 세션이 바뀌었다. 카드를 다시 연다"));
+        }
+        let empty = self
+            .screen(&current.machine_id, pane)
+            .await
+            .is_some_and(|screen| self.implementation_prompt_ready(pane, &screen));
+        let latest = self.load(project, id)?;
+        if !empty
+            || !report_matches(&latest)
+            || self.pane_agent(pane).map(|agent| agent.activity) != Some(aaa_proto::AgentActivity::Idle)
+        {
+            return Err(err(ErrorCode::Conflict, "재시작 전에 응답이 끝나고 입력창이 비어 있어야 한다"));
         }
         Ok(())
     }

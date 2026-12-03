@@ -187,6 +187,7 @@ async fn legacy_cli_answers_require_source_letters_only_for_noncanonical_cards()
         tx.json(&FrontMsg::Req {
             id: "answer".into(),
             body: FrontRequest::ThreadAnswer {
+                implementation_model: None,
                 project: "p".into(),
                 thread: id.into(),
                 report_hash: "v".into(),

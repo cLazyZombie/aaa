@@ -258,6 +258,17 @@ impl Db {
         Ok(())
     }
 
+    pub(crate) fn insert_meta(&self, key: &str, value: &str) -> Result<bool> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?1,?2)", [key, value])? == 1)
+    }
+
+    pub(crate) fn delete_meta(&self, key: &str) -> Result<()> {
+        let c = self.conn.lock().unwrap();
+        c.execute("DELETE FROM meta WHERE key=?1", [key])?;
+        Ok(())
+    }
+
     /// 읽기→갱신을 한 transaction에서 한다. 동시에 도는 source의 기록을 잃지 않는다.
     pub(crate) fn update_meta(&self, key: &str, update: impl FnOnce(Option<String>) -> Result<String>) -> Result<()> {
         self.update_meta_checked(key, &[], |old| Ok((update(old)?, vec![]))).map(|_| ())

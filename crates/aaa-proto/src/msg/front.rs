@@ -938,6 +938,14 @@ pub enum FrontRequest {
         #[ts(optional)]
         user_request: Option<String>,
     },
+    /// FRONT_API 1.198: 새 할 일 한 건에 웹에서 답한 B의 모델을 쓴다.
+    TaskAddFromAnswer {
+        #[serde(default)]
+        #[ts(optional, as = "Option<String>")]
+        project: String,
+        question: String,
+        task: Box<TaskOp>,
+    },
     /// FRONT_API 1.160: 확인 카드에서 직접 완료 보관·재배정 예약·연결 해제. 본 task 블록과 보고 판이 같아야 처리한다.
     TaskAttentionAnswer {
         #[serde(default)]
@@ -1539,6 +1547,9 @@ pub enum FrontRequest {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[ts(optional, as = "Option<Vec<Option<String>>>")]
         comments: Vec<Option<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        implementation_model: Option<crate::ImplementationModel>,
     },
     /// 이 host의 웹 화면들이 함께 쓰는 설정과 고정(herdr-web-ui `GET /api/preferences`)
     Preferences,
@@ -1942,6 +1953,7 @@ impl FrontRequest {
             | FrontRequest::TaskQueue { project, .. }
             | FrontRequest::TaskArchive { project, .. }
             | FrontRequest::TaskEdit { project, .. }
+            | FrontRequest::TaskAddFromAnswer { project, .. }
             | FrontRequest::TaskLog { project, .. }
             | FrontRequest::TaskLogPrune { project, .. }
             | FrontRequest::DesignTree { project, .. }

@@ -784,6 +784,7 @@ impl Host {
                             r.questions.clone()
                         });
                     Box::new(aaa_proto::ThreadQuestions {
+                        implementation: crate::implementation_answer::question(r, &items),
                         format_warning: crate::report_mark::card_warning(r),
                         review: self.default_review_for(r),
                         draft: self.question_draft(&r.project, &items),

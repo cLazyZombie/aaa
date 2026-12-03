@@ -1719,7 +1719,7 @@ view?: TaskArchiveQuery, } | { "op": "task_edit", project?: string, ops: Array<T
 /**
  * 사용자 지시로 모델·머신만 변경하는 근거 한 줄(FRONT_API 1.97). 예약 순서와 시작 승인을 유지한다.
  */
-user_request?: string, } | { "op": "task_attention_answer", project?: string, at: TaskAnchor, report_hash: string | null, action: TaskAttentionAction, } | { "op": "task_log", project?: string, before: number | null, limit: number | null, filter: TaskLogFilter | null,
+user_request?: string, } | { "op": "task_add_from_answer", project?: string, question: string, task: TaskOp, } | { "op": "task_attention_answer", project?: string, at: TaskAnchor, report_hash: string | null, action: TaskAttentionAction, } | { "op": "task_log", project?: string, before: number | null, limit: number | null, filter: TaskLogFilter | null,
 /**
  * 표시 ID·ULID 또는 제목으로 기록을 거른다.
  */
@@ -1855,7 +1855,7 @@ picks: Array<number | null>, text: string | null,
 /**
  * 질문 배열 순서의 직접 답·의견. 고르지 않은 질문은 자기 의견이 필요하다.
  */
-comments?: Array<string | null>, } | { "op": "preferences" } | { "op": "preferences_set", settings: Record<string, unknown>, pins: Array<string> | null, } | { "op": "inbox", project?: string, all: boolean, peek: boolean, } | { "op": "inbox_hook_notice", project?: string, pane: string, } | { "op": "inbox_done", project?: string, ids: Array<string>, all: boolean, } | { "op": "ticker_tick" } | { "op": "mission_list", project: string | null, } | { "op": "mission_show", project?: string, name: string, } | { "op": "mission_approve", project?: string, name: string, approval_sha256: string, } | { "op": "mission_reject", project?: string, name: string, } | { "op": "mission_start", project?: string, name: string, } | { "op": "mission_stop", project?: string, name: string, } | { "op": "mission_pause", project?: string, name: string, } | { "op": "mission_resume", project?: string, name: string, } | { "op": "mission_reload", project?: string, name: string, } | { "op": "mission_restart", project?: string, name: string, } | { "op": "mission_open", project?: string, name: string, } | { "op": "routines", project?: string, } | { "op": "automation_approve", project?: string, name: string, approval_sha256: string, } | { "op": "automation_convert", project?: string, dry_run?: boolean, plan_sha256?: string, } | { "op": "automation_unblock", project?: string, name: string, batch: string, discard: boolean, } | { "op": "automation_read", project?: string, name: string, } | { "op": "automation_validate", project?: string, name: string, text: string, form?: Record<string, unknown>, body?: string, } | { "op": "automation_save", project?: string, name: string, text: string, expected_sha256?: string, body?: string,
+comments?: Array<string | null>, implementation_model?: ImplementationModel, } | { "op": "preferences" } | { "op": "preferences_set", settings: Record<string, unknown>, pins: Array<string> | null, } | { "op": "inbox", project?: string, all: boolean, peek: boolean, } | { "op": "inbox_hook_notice", project?: string, pane: string, } | { "op": "inbox_done", project?: string, ids: Array<string>, all: boolean, } | { "op": "ticker_tick" } | { "op": "mission_list", project: string | null, } | { "op": "mission_show", project?: string, name: string, } | { "op": "mission_approve", project?: string, name: string, approval_sha256: string, } | { "op": "mission_reject", project?: string, name: string, } | { "op": "mission_start", project?: string, name: string, } | { "op": "mission_stop", project?: string, name: string, } | { "op": "mission_pause", project?: string, name: string, } | { "op": "mission_resume", project?: string, name: string, } | { "op": "mission_reload", project?: string, name: string, } | { "op": "mission_restart", project?: string, name: string, } | { "op": "mission_open", project?: string, name: string, } | { "op": "routines", project?: string, } | { "op": "automation_approve", project?: string, name: string, approval_sha256: string, } | { "op": "automation_convert", project?: string, dry_run?: boolean, plan_sha256?: string, } | { "op": "automation_unblock", project?: string, name: string, batch: string, discard: boolean, } | { "op": "automation_read", project?: string, name: string, } | { "op": "automation_validate", project?: string, name: string, text: string, form?: Record<string, unknown>, body?: string, } | { "op": "automation_save", project?: string, name: string, text: string, expected_sha256?: string, body?: string,
 /**
  * 본문 파일의 본 판. 없으면 그 파일이 아직 없어야 한다
  */
@@ -2446,7 +2446,15 @@ files_base?: string,
 /**
  * 짧은 질문 ID로 일부만 답한 경우의 답. 전체 답은 answer에 남는다.
  */
-draft?: QuestionAnswerView, };
+draft?: QuestionAnswerView,
+/**
+ * 현재 보고의 구현 결정 카드에서 모델 칸을 보이는 질문.
+ */
+implementation?: ImplementationQuestion, };
+
+export type ImplementationQuestion = { id: string, now: number, task: number, harness: string, };
+
+export type ImplementationModel = { question: string, profile: string, };
 
 export type ThreadQuestion = {
 /**
@@ -2568,7 +2576,7 @@ questions?: ThreadQuestions, };
 
 export type AnswerDelivery = "waiting" | "held";
 
-export type QuestionAnswerView = { delivery?: AnswerDelivery,
+export type QuestionAnswerView = { delivery?: AnswerDelivery, implementation_model?: ImplementationModel,
 /**
  * 질문마다 고른 선택지 번호(0부터). 고르지 않고 직접 쓴 질문은 null
  */

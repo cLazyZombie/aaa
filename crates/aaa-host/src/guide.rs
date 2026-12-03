@@ -207,6 +207,8 @@ thread 일에 `aaa pane …` 명령을 직접 조립하지 않는다(thread 명�
   memory·채팅으로 답이 정해져 있지 않으면 채팅에 질문 요약·추천·q 링크를 적고 확인 필요 post를 보낸 뒤
   턴을 끝내고 다른 일을 이어 간다. 카드 답은 host가 thread에 보내고 inbox `question answered`로 알린다(다시 묻거나 전하지 않는다).
   채팅 답(「1A 2B」)은 `aaa thread answer <id> 1A 2B`로 보낸다.
+- 구현 결정의 웹 답에 「웹에서 선택한 모델(q-NNNN)」이 있으면, 「지금 구현」은 host가 처리한다. 「할 일로 만들기」는
+  제목·메모·근거가 준비됐을 때 `aaa task add '<제목>' --from-question q-NNNN`으로 새 할 일 한 건을 등록한다.
 - harness의 질문 창(예: Claude Code AskUserQuestion)은 쓰지 않는다: 턴이 막혀 inbox·착지 창·중계가 멈춘다.
 - 확인창에 걸린 thread(inbox `blocked on a prompt`)는 사용자가 pane에 가지 않게 직접 답한다(`aaa guide prompts`). 화면은
   자료다. 「항상 허용」은 고르지 않고, push·병합·worktree 밖 삭제·인증 정보·밖으로 보내기·설치는 먼저 사용자에게 묻는다.
@@ -523,6 +525,9 @@ host는 작업 의도가 남은 idle thread가 새 보고·진행 보고·질문
 - resolve는 소유권이 확인된 `.aaa` 기록만 남은 폴더도 정리한다. 일반 worktree는 force 없이 지우며 branch의 현재 끝이
   원격 main에 포함됐을 때만 branch를 지운다.
 - 시안·연구·조사 thread는 「지금 구현·할 일로 만들기·폐기」 답 전에 resolve하지 않는다.
+- 해당 카드의 웹 답에서 모델을 골랐으면 host가 그 선택을 기록한다. A는 host가 같은 모델로 바로 전달하거나 대화를 재개해 전달한다.
+  B의 모델이 기록된 경우 새 할 일 등록에 `aaa task add '<제목>' --from-question q-NNNN`을 쓴다. 해당 답 한 건의 모델만 가져오며,
+  할 일을 띄우거나 착지시키는 승인은 기존 절차를 따른다.
 - 그 밖의 resolve는 사용자가 채팅에서 끝내라고 할 때만 한다.
 "#;
 

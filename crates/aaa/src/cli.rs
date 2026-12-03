@@ -435,6 +435,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     title,
                     list,
                     profile,
+                    from_question,
                     machine,
                     review_profile,
                     review_account,
@@ -451,7 +452,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     if let Some(mode) = auto_merge {
                         after_merge = Some((title.clone(), mode, reason));
                     }
-                    TaskOp::Add {
+                    let task = TaskOp::Add {
                         list,
                         title,
                         owner,
@@ -465,7 +466,18 @@ fn run(cli: Cli) -> Result<ExitCode> {
                         before: before.as_deref().map(task_at),
                         thread,
                         repo,
+                    };
+                    if let Some(question) = from_question {
+                        return task_edit_cmd(
+                            json,
+                            FrontRequest::TaskAddFromAnswer {
+                                project: project_or_here(None)?,
+                                question,
+                                task: Box::new(task),
+                            },
+                        );
                     }
+                    task
                 }
                 TaskCmd::Edit {
                     user_request: reason,
@@ -579,7 +591,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 TaskCmd::ListMove { name, before } => TaskOp::ListMove { name, before },
             };
             ops.push(op);
-            let code = task_edit_cmd(json, ops, user_request)?;
+            let code = task_edit_cmd(
+                json,
+                FrontRequest::TaskEdit { project: project_or_here(None)?, ops, base_sha256: None, user_request },
+            )?;
             if code == ExitCode::SUCCESS
                 && let Some((task, mode, reason)) = after_merge
             {
@@ -1024,7 +1039,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
                         }
                     }
                     let comments = answer_comments(&comments, &q.items)?;
-                    FrontRequest::ThreadAnswer { project, thread, report_hash: q.report_hash, picks, text, comments }
+                    FrontRequest::ThreadAnswer {
+                        project,
+                        thread,
+                        report_hash: q.report_hash,
+                        picks,
+                        text,
+                        comments,
+                        implementation_model: None,
+                    }
                 }
                 ThreadCmd::Message { thread, legacy, interrupt, text_file, text, summary_file } => {
                     let (project, thread) = on_target(thread, legacy)?;
@@ -1632,6 +1655,9 @@ pub(crate) fn front_call(req: FrontRequest) -> Result<Result<FrontResponse, aaa_
         }
         if matches!(&req, FrontRequest::ThreadReviewProfile { .. }) && c.proto.minor < 196 {
             anyhow::bail!("열린 thread의 검수 모델 변경은 Front API 1.196 이상 host가 필요하다");
+        }
+        if matches!(&req, FrontRequest::TaskAddFromAnswer { .. }) && c.proto.minor < 198 {
+            anyhow::bail!("웹 카드에서 고른 모델로 할 일을 추가하려면 Front API 1.198 이상 host가 필요하다");
         }
         if let FrontRequest::TaskQueue { action: aaa_proto::QueueOp::Reserve { after_all: Some(ids), .. }, .. } = &req
             && c.proto.minor < 150 && ids.len() > 1

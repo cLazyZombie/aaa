@@ -205,6 +205,7 @@ fn plain_user_requests_link_only_one_current_thread_question() {
     assert_eq!(h.user_requests("demo").unwrap().len(), count, "거부된 요청은 카드를 만들지 않는다");
     rec.question_answer = Some(aaa_proto::QuestionAnswerView {
         delivery: None,
+        implementation_model: None,
         comments: Vec::new(),
         picks: vec![Some(0)],
         text: None,

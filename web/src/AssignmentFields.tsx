@@ -17,20 +17,28 @@ function machineOptions(owners: readonly OwnerChoice[], current: string): { valu
 
 type Assignment = { profile: string; machine: string; reviewProfile: string };
 
+export function AssignmentProfileField({ owners, profile, machine, disabled, onRefresh, onChange, prefix, allowDefault = true, label = "모델", currentProfile }: {
+  owners: readonly OwnerChoice[] | null; profile: string; machine: string; disabled?: boolean;
+  onRefresh?: () => void; onChange: (profile: string) => void; prefix: string; allowDefault?: boolean; label?: string; currentProfile?: string;
+}) {
+  return <label className="task-prop"><span>{label}</span>
+    <select className="input" value={profile} title={allowDefault ? "자동: 시작할 때 프로젝트 기본 profile" : undefined} disabled={disabled}
+      onFocus={onRefresh} onChange={e => onChange(e.target.value)} data-testid={prefix + "-profile"}>
+      <option value="" disabled={!allowDefault}>{allowDefault ? "자동" : "모델 선택"}</option>
+      {modelOptions(owners ?? [], machine, currentProfile ?? profile).map(p => <option key={p} value={p}>{p === currentProfile ? `${p} · 현재` : p}</option>)}
+      {owners === null && <option disabled>모델 목록 읽는 중</option>}
+    </select>
+  </label>;
+}
+
 export function AssignmentFields({ owners, profile, machine, reviewProfile, reviewProfiles, reviewLabel = "검수 모델",
   disabled, onRefresh, onChange, prefix, allowDefault = true }: Assignment & {
   owners: readonly OwnerChoice[] | null; reviewProfiles?: ReadonlyMap<string, string>; reviewLabel?: string;
   disabled?: boolean; onRefresh?: () => void; onChange: (patch: Partial<Assignment>) => void; prefix: string; allowDefault?: boolean;
 }) {
   return <>
-    <label className="task-prop"><span>모델</span>
-      <select className="input" value={profile} title="자동: 시작할 때 프로젝트 기본 profile" disabled={disabled}
-        onFocus={onRefresh} onChange={e => onChange({ profile: e.target.value })} data-testid={prefix + "-profile"}>
-        <option value="" disabled={!allowDefault}>{allowDefault ? "자동" : "모델 선택"}</option>
-        {modelOptions(owners ?? [], machine, profile).map(p => <option key={p}>{p}</option>)}
-        {owners === null && <option disabled>모델 목록 읽는 중</option>}
-      </select>
-    </label>
+    <AssignmentProfileField owners={owners} profile={profile} machine={machine} disabled={disabled} onRefresh={onRefresh}
+      onChange={profile => onChange({ profile })} prefix={prefix} allowDefault={allowDefault} />
     <label className="task-prop"><span>머신</span>
       <select className="input" value={machine} title="자동: 시작할 때 그 저장소가 있는 머신 중 덜 붐비는 곳" disabled={disabled}
         onFocus={onRefresh} onChange={e => onChange({ machine: e.target.value })} data-testid={prefix + "-machine"}>

@@ -349,6 +349,7 @@ impl Host {
                 let parsed = aaa_proto::parse_report_questions(&p.input.body);
                 let items = self.identify_questions(project, "post", &i.id, &p.body_sha256, &parsed.items)?;
                 (!items.is_empty() || parsed.warning.is_some()).then(|| aaa_proto::ThreadQuestions {
+                    implementation: None,
                     format_warning: parsed.warning,
                     review: false,
                     report_hash: p.body_sha256.clone(),
@@ -557,6 +558,7 @@ impl Host {
             items,
             answer: Some(QuestionAnswerView {
                 delivery: None,
+                implementation_model: None,
                 comments: crate::answer::normalize_comments(comments),
                 picks,
                 text: text.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),

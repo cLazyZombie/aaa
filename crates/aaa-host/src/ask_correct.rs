@@ -232,6 +232,9 @@ impl Host {
             page.pop().ok_or_else(|| err(ErrorCode::NotFound, "답한 것 기록이 없다(지웠거나 보존 기간이 지났다)"))?;
         r.correction = None;
         let old = r.answer.clone().ok_or_else(|| err(ErrorCode::BadRequest, "답이 없는 기록은 고칠 수 없다"))?;
+        // B의 모델을 쓰는 새 할 일 등록과 정정을 같은 thread 경계로 직렬화한다.
+        let _implementation =
+            old.implementation_model.as_ref().map(|_| self.claim_thread(project, &r.subject)).transpose()?;
         let state =
             self.ask_correction(project, &r).ok_or_else(|| err(ErrorCode::BadRequest, "이 기록은 고칠 수 없다"))?;
         if !state.open {
@@ -248,6 +251,7 @@ impl Host {
         let by = self.answered_by(actor);
         let new = QuestionAnswerView {
             delivery: None,
+            implementation_model: None,
             comments: crate::answer::normalize_comments(comments),
             picks,
             text: text.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
@@ -470,6 +474,7 @@ mod tests {
     fn answer(picks: Vec<Option<u32>>, comments: Vec<Option<String>>, summary: &str) -> QuestionAnswerView {
         QuestionAnswerView {
             delivery: None,
+            implementation_model: None,
             picks,
             text: None,
             comments,
