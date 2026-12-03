@@ -352,6 +352,60 @@ fn background_counts_agents_and_commands_until_their_notice() {
 }
 
 #[test]
+fn claude_monitors_run_until_completion_timeout_or_stop() {
+    let start = |tool, task| {
+        answer(tool, "Monitor started", json!({"taskId":task,"timeoutMs":300000,"persistent":false}), false)
+    };
+    let queue =
+        |content: String| json!({"type":"queue-operation","operation":"enqueue","timestamp":T,"content":content});
+    let event = |task, text| {
+        queue(format!(
+            "<task-notification>\n<task-id>{task}</task-id>\n<summary>Monitor event: \"빌드\"</summary>\n<event>{text}</event>\n</task-notification>"
+        ))
+    };
+    let p = file("monitor", &[call("watch1", "Monitor", json!({"command":"cargo test"}))]);
+    let mut r = Reader::new(Source::Claude, p.clone());
+    assert_eq!(poll(&mut r).background, None, "성공 응답까지는 실행 중인 감시가 없다");
+    append(&p, &[start("watch1", "mon1")]);
+    assert_eq!(poll(&mut r).background, Some(1));
+    append(
+        &p,
+        &[
+            call("watch2", "Monitor", json!({})),
+            start("watch2", "mon2"),
+            call("watch3", "Monitor", json!({})),
+            start("watch3", "mon3"),
+            answer(
+                "unrelated",
+                "다른 도구의 응답",
+                json!({"taskId":"other","timeoutMs":300000,"persistent":false}),
+                false,
+            ),
+            call("denied", "Monitor", json!({})),
+            answer("denied", "거부됨", json!({"taskId":"denied"}), true),
+            event("mon1", "Compiling aaa"),
+            event("mon1", "[4 events suppressed — output rate too high.]"),
+            answer("stop-failed", "멈추지 못했다", json!({"task_id":"mon2","task_type":"local_bash"}), true),
+        ],
+    );
+    assert_eq!(poll(&mut r).background, Some(3));
+    assert_eq!(r.poll(&mut POLL_BUDGET.clone(), stamp_ms(T).unwrap() + 1).unwrap().background, None);
+    let finished = queue(
+        "<task-notification>\n<task-id>mon1</task-id>\n<tool-use-id>watch1</tool-use-id>\n<status>completed</status>\n<summary>Monitor \"빌드\" stream ended</summary>\n</task-notification>"
+            .into(),
+    );
+    append(&p, &[finished.clone(), finished, event("mon1", "늦게 온 출력")]);
+    assert_eq!(poll(&mut r).background, Some(2));
+    append(&p, &[event("mon2", "[Monitor timed out — re-arm if needed.]")]);
+    assert_eq!(poll(&mut r).background, Some(1));
+    append(&p, &[answer("stop", "멈췄다", json!({"task_id":"mon3","task_type":"local_bash"}), false)]);
+    assert_eq!(poll(&mut r).background, None);
+    append(&p, &[call("watch4", "Monitor", json!({})), event("mon4", "[Monitor stopped]"), start("watch4", "mon4")]);
+    assert_eq!(poll(&mut r).background, None, "시작 응답보다 먼저 기록된 중지는 감시를 되살리지 않는다");
+    std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn first_read_waits_for_the_end_and_long_lines_are_skipped() {
     let blob = json!({"type":"api-request-blob","data":"x".repeat((READ_BUDGET + 10) as usize)});
     let p = file(

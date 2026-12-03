@@ -4,8 +4,9 @@
 //!   단계가 된다. Claude는 모든 단계가 끝난 목록을 비우므로, 그 뒤 처음 만든 단계는 새 계획을 시작한다. Codex는
 //!   `update_plan` 호출마다 목록 전체를 보내므로 마지막 것이 계획이다.
 //! - 배경 작업(herdr-web-ui `server/claude-subagents.ts` 가운데 수만): Claude 부모 기록의 하위 agent 호출(`Agent`·`Task`,
-//!   동기면 답까지, 배경이면 「Async agent launched」 뒤 알림까지)과 배경 명령(답의 `backgroundTaskId`)을 센다. 끝남은
-//!   `<task-notification>`(사람 쪽 글·queue-operation·attachment 세 자리)의 task-id·tool-use-id나 `TaskStop`·`KillShell`의 답이다.
+//!   동기면 답까지, 배경이면 「Async agent launched」 뒤 알림까지), 배경 명령(답의 `backgroundTaskId`), Claude 감시
+//!   (`Monitor` 답의 `taskId`)를 센다. 종료 알림(`<task-notification>`)이나 `TaskStop`·`KillShell` 답에서 뺀다.
+//!   감시가 보내는 일반 출력도 `<task-notification>`에 실리므로 종료 상태나 중지·시한 만료 알림을 구별한다.
 //!   참고와 달리 하위 agent 폴더(`<session>/subagents/`)는 읽지 않는다: 하위 agent의 기록으로 보는 팀 동료의 끝남 추정·
 //!   다시 깨운 agent·하위 agent가 띄운 배경 명령·토큰은 뺐다(plan §8.151).
 //! - 모델(plan §8.443): Codex는 `turn_context`의 model·effort, Claude는 본 대화 응답의 `requestedModel`이다. Claude의 생각
@@ -98,9 +99,9 @@ pub struct Reader {
     catching: bool,
     provider_caught_up: bool,
     steps: Vec<Step>,
-    /// 답을 기다리는 TaskCreate·TaskUpdate 호출(tool_use id → 이름·입력)
+    /// 답을 기다리는 TaskCreate·TaskUpdate·Monitor 호출(tool_use id → 이름·입력)
     calls: HashMap<String, (String, Value)>,
-    /// 도는 배경 작업(하위 agent 호출의 tool_use id, 배경 명령의 task id) → 띄운 시각(ms)
+    /// 도는 배경 작업(하위 agent 호출의 tool_use id, 명령·감시의 task id) → 띄운 시각(ms)
     running: HashMap<String, i64>,
     /// 배경 하위 agent의 agent id → 그 호출의 tool_use id(알림은 agent id로 온다)
     agents: HashMap<String, String>,
@@ -243,8 +244,8 @@ fn identity(_: &std::fs::Metadata) -> (u64, u64) {
     (0, 0)
 }
 
-/// 알림 한 덩어리의 task id와 tool-use id
-fn notice(block: &str) -> Option<(String, Option<String>)> {
+/// 종료 알림 한 덩어리의 task id와 tool-use id
+fn notice(block: &str) -> Option<(&str, Option<&str>)> {
     let b = block.trim();
     if !b.starts_with("<task-notification>") || !b.ends_with("</task-notification>") {
         return None;
@@ -253,8 +254,29 @@ fn notice(block: &str) -> Option<(String, Option<String>)> {
         let open = format!("<{name}>");
         let from = b.find(&open)? + open.len();
         let to = from + b[from..].find(&format!("</{name}>"))?;
-        Some(b[from..to].trim().to_string())
+        Some(b[from..to].trim())
     };
+    // Monitor 출력에는 status가 없다. timeout·중지도 status 없는 event로 도착하는 경우가 있다.
+    match tag("status") {
+        Some("completed" | "failed" | "error" | "killed" | "stopped" | "cancelled" | "canceled" | "blocked") => {}
+        None if tag("summary")?.starts_with("Monitor event: ") => {
+            let event = tag("event")?;
+            let ended = [
+                "[Monitor stopped",
+                "[Monitor timed out",
+                "[Monitor expired",
+                "[WebSocket closed:",
+                "[WebSocket upgrade rejected:",
+            ]
+            .iter()
+            .any(|prefix| event.starts_with(prefix))
+                || (event.starts_with("[Dropped ") && event.ends_with("; closing]"));
+            if !ended {
+                return None;
+            }
+        }
+        _ => return None,
+    }
     let task = tag("task-id")
         .filter(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))?;
     Some((task, tag("tool-use-id")))
@@ -450,6 +472,7 @@ impl Reader {
         let background = line.contains("<task-notification>")
             || line.contains(r#""name":"Agent""#)
             || line.contains(r#""name":"Task""#)
+            || line.contains(r#""name":"Monitor""#)
             || line.contains(r#""backgroundTaskId""#)
             || line.contains(r#""task_id""#)
             || line.contains(r#""shell_id""#);
@@ -466,12 +489,12 @@ impl Reader {
         if line.contains("<task-notification>") {
             for block in notice_blocks(&e) {
                 if let Some((task, tool)) = notice(block) {
-                    self.end(&task);
-                    if let Some(u) = self.agents.remove(&task) {
+                    self.end(task);
+                    if let Some(u) = self.agents.remove(task) {
                         self.end(&u);
                     }
                     if let Some(u) = tool {
-                        self.end(&u);
+                        self.end(u);
                     }
                 }
             }
@@ -487,7 +510,7 @@ impl Reader {
             let id = b.get("id").and_then(Value::as_str);
             if kind == Some("tool_use") {
                 match (name, id) {
-                    (Some(n @ ("TaskCreate" | "TaskUpdate")), Some(id)) => {
+                    (Some(n @ ("TaskCreate" | "TaskUpdate" | "Monitor")), Some(id)) => {
                         self.calls
                             .insert(id.to_string(), (n.to_string(), b.get("input").cloned().unwrap_or(Value::Null)));
                     }
@@ -506,10 +529,17 @@ impl Reader {
             let Some(u) = b.get("tool_use_id").and_then(Value::as_str) else { continue };
             if let Some((name, input)) = self.calls.remove(u) {
                 if b.get("is_error") != Some(&Value::Bool(true)) {
-                    if name == "TaskCreate" {
-                        self.created(&input, result, &result_text(b.get("content")));
-                    } else {
-                        self.updated(&input, result);
+                    match name.as_str() {
+                        "TaskCreate" => self.created(&input, result, &result_text(b.get("content"))),
+                        "TaskUpdate" => self.updated(&input, result),
+                        "Monitor" => {
+                            if let (Some(task), Some(at)) =
+                                (result.and_then(|r| r.get("taskId")).and_then(Value::as_str), at)
+                            {
+                                self.launch(task, at);
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 continue;

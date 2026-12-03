@@ -43,6 +43,19 @@ printf '────────────────\n\342\235\257 \n──�
 exec cat
 "#;
 
+fn idle_claude_pane(lab: &Lab, h: &lab::Node, transcript: &std::path::Path) -> String {
+    let hook = serde_json::json!({
+        "hook_event_name":"SessionStart", "session_id":"3c2b1a09-8f7e-4d6c-9b5a-4f3e2d1c0b9a", "transcript_path":transcript
+    })
+    .to_string();
+    // 실행 파일 이름이 claude라 agent가 Claude 화면 규칙으로 본다.
+    let fake = lab.root.join("bin").join("claude");
+    std::fs::create_dir_all(fake.parent().unwrap()).unwrap();
+    std::fs::write(&fake, IDLE_CLAUDE).unwrap();
+    std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    h.new_pane(None, "labA", Some("c1"), &[fake.to_str().unwrap(), lab::BIN, &hook], None)
+}
+
 /// host를 죽였다 살려도 세션이 남고, agent가 끊기면 읽기 전용이 되며, agent가 돌아오면 다시 입력된다.
 /// host와 agent를 함께 다시 띄워도 harness 상태·진행·대화 기록 위치가 되살아난다(다음 hook을 기다리지 않는다).
 #[test]
@@ -75,15 +88,8 @@ fn host_restart_keeps_sessions_and_disconnect_is_readonly() {
         ),
     )
     .unwrap();
-    let hook =
-        serde_json::json!({ "hook_event_name": "SessionStart", "session_id": "3c2b1a09-8f7e-4d6c-9b5a-4f3e2d1c0b9a", "transcript_path": tr }).to_string();
-    // 실행 파일 이름이 claude라 agent가 Claude 화면 규칙으로 본다
-    let fake = lab.root.join("bin").join("claude");
-    std::fs::create_dir_all(fake.parent().unwrap()).unwrap();
-    std::fs::write(&fake, IDLE_CLAUDE).unwrap();
-    std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let mut ev = lab::Events::connect(&h);
-    let cid = h.new_pane(None, "labA", Some("c1"), &[fake.to_str().unwrap(), lab::BIN, &hook], None);
+    let cid = idle_claude_pane(&lab, &h, &tr);
     let chat_len = || h.json(&["pane", "chat", &cid]).ok().and_then(|v| v["messages"].as_array().map(|m| m.len()));
     ev.wait("쉬는 Claude 상태·진행", T, |e| {
         match e {
@@ -153,6 +159,57 @@ fn host_restart_keeps_sessions_and_disconnect_is_readonly() {
     // 프로그램 pane의 종료 코드·마지막 화면은 remote 시험이 본다
     h.ok(&["pane", "run", &id, "exit 3"]);
     wait_for("닫힘", T, || (!h.ok(&["pane", "list"]).to_string().contains(&id)).then_some(()));
+}
+
+/// Claude 기록을 실제 agent가 이어 읽고 host에 현재 감시 수를 보낸다.
+#[test]
+fn claude_monitor_background_follows_the_transcript() {
+    let mut lab = Lab::new();
+    let h = lab.node("h", Some(LOCAL_ONLY));
+    lab.spawn("host", &h, &["host"]);
+    wait_for("host 준비", T, || h.json(&["status"]).ok());
+    let claude = lab.root.join("claude");
+    let dir = claude.join("projects").join("-lab");
+    std::fs::create_dir_all(&dir).unwrap();
+    let tr = dir.join("s1.jsonl");
+    std::fs::write(&tr, "").unwrap();
+    lab.spawn_env(
+        "agent",
+        &h,
+        &["agent", "--host", "local", "--name", "labA"],
+        &[("CLAUDE_CONFIG_DIR", claude.to_str().unwrap())],
+    );
+    wait_for("labA 연결", T, || h.connected("labA").then_some(()));
+    let mut events = lab::Events::connect(&h);
+    let cid = idle_claude_pane(&lab, &h, &tr);
+    idle_after(&mut events, "Claude 입력창 준비", &cid, 0);
+    let append = |line: serde_json::Value| {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new().append(true).open(&tr).unwrap();
+        writeln!(file, "{line}").unwrap();
+    };
+    let timestamp = aaa_common::util::utc_iso(aaa_common::util::now_ms());
+    append(serde_json::json!({"type":"assistant","timestamp":timestamp,"message":{"content":[
+        {"type":"tool_use","name":"Monitor","id":"watch1","input":{"command":"cargo test"}}
+    ]}}));
+    append(serde_json::json!({"type":"user","timestamp":timestamp,
+        "toolUseResult":{"taskId":"mon1","timeoutMs":300000,"persistent":false},
+        "message":{"content":[{"type":"tool_result","tool_use_id":"watch1","content":"Monitor started"}]}
+    }));
+    let has_background = |event: &aaa_proto::FrontEvent, count| match event {
+        aaa_proto::FrontEvent::State { panes, .. } => panes
+            .iter()
+            .find(|p| p.id == cid)
+            .and_then(|p| p.agent.as_ref())
+            .filter(|a| a.background == count && a.activity == aaa_proto::AgentActivity::Idle)
+            .map(|_| ()),
+        _ => None,
+    };
+    let (started, ()) = events.wait_from(0, "Claude 배경 감시 시작", T, |e| has_background(e, Some(1)));
+    append(serde_json::json!({"type":"queue-operation","operation":"enqueue","timestamp":timestamp,
+        "content":"<task-notification>\n<task-id>mon1</task-id>\n<tool-use-id>watch1</tool-use-id>\n<status>completed</status>\n<summary>Monitor stream ended</summary>\n</task-notification>"
+    }));
+    events.wait_from(started + 1, "Claude 배경 감시 종료", T, |e| has_background(e, None));
 }
 
 /// 운영 pane(shadow/t-0002)을 읽은 화면: 턴이 끝난 뒤 보내지 않은 글이 입력 상자에 남아 있다
