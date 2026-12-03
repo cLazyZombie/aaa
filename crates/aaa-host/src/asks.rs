@@ -297,11 +297,11 @@ impl Host {
     }
 
     /// 선택한 답은 없고 새 보고가 질문을 닫았다. 이전 질문 글만 보존해 승인·선택을 만들어 내지 않는다.
-    pub(crate) fn record_question_closed(&self, rec: &ThreadRec) {
+    pub(crate) fn record_question_closed(&self, rec: &ThreadRec, report_id: Option<String>) {
         self.ask_save(
             &rec.project,
             &AskRecord {
-                report_id: self.thread_report_id(&rec.project, &rec.id, rec.report_hash.as_deref()),
+                report_id,
                 question_id: None,
                 id: aaa_common::util::new_id(),
                 kind: AskKind::Question,

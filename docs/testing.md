@@ -1,3 +1,4 @@
+- t-2527 [착지 보고의 미답 질문 검증](testing-landing-questions-t-2527.md)
 - t-2526 [Claude 빌드 감시 중 멈춤 알림 검증](testing-claude-monitor-stall-t-2526.md)
 - t-2495 [구현 결정 카드의 모델 선택 검증](testing-implementation-model-t-2495.md)
 - t-2489 [머신 예약 해제 응답과 중복 알림 검증](testing-machine-release-t-2489.md)

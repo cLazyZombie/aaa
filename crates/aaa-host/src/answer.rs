@@ -176,9 +176,10 @@ impl Host {
             return Err(err(ErrorCode::BadRequest, format!("{id}에는 답할 질문이 없다")));
         }
         let asked = rec.clone();
-        if rec.report_hash.as_deref() != Some(report_hash) {
+        if rec.question_revision().as_deref() != Some(report_hash) {
             return Err(err(ErrorCode::BadRequest, "질문이 바뀌었다(새 보고가 왔다). 다시 읽고 답한다"));
         }
+        let report_hash = rec.report_hash.as_deref().unwrap();
         if self.default_review_for(&rec)
             && picks.first() == Some(&Some(1))
             && text.as_deref().is_none_or(|t| t.trim().is_empty())
@@ -287,6 +288,19 @@ impl Host {
         let rec = self.load(project, id)?;
         if delivery.state == DeliveryState::Queued {
             return Ok(self.thread_view(&rec));
+        }
+        if rec.report_stage == Some(aaa_proto::ThreadStage::Landing)
+            && !target.same_report(&rec)
+            && matches!(
+                delivery.input,
+                Some(
+                    aaa_proto::MessageInput::NotWritten
+                        | aaa_proto::MessageInput::PasteUnconfirmed
+                        | aaa_proto::MessageInput::DraftWritten
+                )
+            )
+        {
+            return Err(err(ErrorCode::Conflict, "새 착지 보고가 와 이전 카드 답을 제출하지 않았다"));
         }
         // 답할 때의 원문을 남긴다(plan §8.345): 새 보고가 질문을 비워도 「답한 것」과 대화 칩이 읽는다.
         // 입력을 마치는 사이 thread가 이미 새 보고를 써 질문이 비었으면 답할 때의 기록(`asked`)으로 남긴다(t-2117:

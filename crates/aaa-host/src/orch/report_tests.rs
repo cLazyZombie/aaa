@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 struct BriefGate {
     entered: tokio::sync::Notify,
     confirm: tokio::sync::Notify,
+    paste: Option<Arc<ReportGate>>,
     has_enter: std::sync::atomic::AtomicBool,
     hide_received: std::sync::atomic::AtomicBool,
     inputs: std::sync::Mutex<Vec<u8>>,
@@ -178,6 +179,17 @@ impl Lab {
                     AgentRequest::Input { data, .. } if brief.is_some() => {
                         let gate = brief.as_ref().unwrap();
                         gate.inputs.lock().unwrap().extend_from_slice(&data.0);
+                        if data.0 != b"\r"
+                            && let Some(paste) = gate.paste.clone()
+                        {
+                            let tx = conn.pending.lock().unwrap().remove(&id).unwrap();
+                            tokio::spawn(async move {
+                                paste.requested.notify_one();
+                                paste.release.notified().await;
+                                let _ = tx.send(Outcome::Ok(AgentResponse::Done));
+                            });
+                            continue;
+                        }
                         if data.0 == b"\r" && !gate.has_enter.swap(true, Ordering::SeqCst) {
                             let tx = conn.pending.lock().unwrap().remove(&id).unwrap();
                             let gate = gate.clone();
@@ -1291,6 +1303,148 @@ async fn empty_report_snapshots_preserve_state_until_one_nonempty_revision_arriv
 
 const PENDING_QUESTIONS: &str =
     "[결정 필요] 질문\n## Questions\n### 1. 자리\n- A 아래\n- B 위\n### 2. 색\n- A 파랑\n- B 회색\n";
+
+#[tokio::test]
+async fn landing_reports_keep_only_identical_open_questions_and_the_landing_stage() {
+    const ORIGINAL: &str = "[결정 필요] 질문\n## Questions\n### 1. 자리\n- A 아래\n- B 위\n### 2. 시안\n![시안](library/a.png)\n- A 적용\n- B 보류\n### 3. 색\n- A 파랑\n- B 회색\n### 4. 크기\n- A 작게\n- B 크게\n";
+    const LANDING: &str = "[착지] 검증 중\n## Questions\n### 1. 자리\n- A 아래\n- B 가운데\n### 2. 시안\n![시안](library/a.png)\n- A 적용\n- B 보류\n### 3. 크기\n- A 작게\n- B 크게\n### 4. 모양\n- A 네모\n- B 원\n";
+    let lab = Lab::with_report(0, b"image", "a.png", b"image", LANDING);
+    let h = &lab.h;
+    h.collect("p", "t-0001", false).await.unwrap();
+    assert!(h.thread_show("p", "t-0001").unwrap().questions.is_none(), "첫 착지 보고에서는 카드를 열지 않는다");
+    *lab.report.lock().unwrap() = ORIGINAL;
+    h.collect("p", "t-0001", false).await.unwrap();
+    let original = h.thread_show("p", "t-0001").unwrap().questions.unwrap();
+    let ids: Vec<_> = original.items.iter().map(|item| item.id.as_deref().unwrap()).collect();
+    h.reply_by_id("p", ids[3], Some("B"), Some("크기만 변경".into()), "test").await.unwrap();
+    *lab.report.lock().unwrap() = LANDING;
+    h.collect("p", "t-0001", false).await.unwrap();
+    h.backfill_review_questions().unwrap();
+    let view = h.thread_show("p", "t-0001").unwrap();
+    assert_eq!(view.stage, Some(aaa_proto::ThreadStage::Landing));
+    let q = view.questions.unwrap();
+    assert_eq!(q.items.iter().map(|item| item.id.as_deref().unwrap()).collect::<Vec<_>>(), [ids[1], ids[3]]);
+    assert_eq!(q.items.iter().map(|item| item.source_number).collect::<Vec<_>>(), [Some(2), Some(3)]);
+    assert_eq!(q.draft.as_ref().unwrap().picks, [None, Some(1)]);
+    assert_eq!(q.draft.unwrap().comments, [None, Some("크기만 변경".into())]);
+    assert!(h.reply_by_id("p", ids[0], Some("A"), None, "test").await.is_err());
+    assert!(h.reply_by_id("p", ids[2], Some("A"), None, "test").await.is_err());
+    assert_eq!(h.db.question_target(Some("p"), ids[3]).unwrap().unwrap().position, 1);
+    let before_attach = q.report_hash;
+    let before_report = h.report_id("p", "t-0001").unwrap();
+
+    // 같은 경로의 새 자료만 수집된 경우에도 해당 카드만 닫는다.
+    *lab.file.lock().unwrap() = (b"changed", b"changed");
+    h.collect("p", "t-0001", true).await.unwrap();
+    let q = h.thread_show("p", "t-0001").unwrap().questions.unwrap();
+    assert_ne!(q.report_hash, before_attach);
+    assert_eq!(q.items.len(), 1);
+    assert_eq!(q.items[0].id.as_deref(), Some(ids[3]));
+    assert_eq!(q.draft.unwrap().picks, [Some(1)]);
+    assert!(h.reply_by_id("p", ids[1], Some("A"), None, "test").await.is_err());
+    let closed =
+        h.db.ask_list("p").unwrap().into_iter().find(|r| r.report_id.as_deref() == Some(&before_report)).unwrap();
+    assert_eq!(closed.items[0].id.as_deref(), Some(ids[1]));
+    *lab.report.lock().unwrap() = "[착지] 통합 끝\n";
+    h.collect("p", "t-0001", false).await.unwrap();
+    assert!(h.thread_show("p", "t-0001").unwrap().questions.is_none());
+    assert!(h.question_catalog(false).unwrap().is_empty());
+    assert!(h.reply_by_id("p", ids[3], Some("A"), None, "test").await.is_err());
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn identical_landing_text_rejects_answers_for_a_previous_set_of_cards() {
+    const LANDING: &str =
+        "[착지] 검사 중\n## Questions\n### 1. 자리\n- A 아래\n- B 위\n### 2. 색\n- A 파랑\n- B 회색\n";
+    let lab =
+        Lab::with_report(0, b"", "unused", b"", "[결정 필요] 자리\n## Questions\n### 1. 자리\n- A 아래\n- B 위\n");
+    let h = &lab.h;
+    h.collect("p", "t-0001", false).await.unwrap();
+    *lab.report.lock().unwrap() = LANDING;
+    h.collect("p", "t-0001", false).await.unwrap();
+    let first = h.thread_show("p", "t-0001").unwrap();
+    let q = first.questions.unwrap();
+    assert_eq!(q.items.len(), 1);
+    assert_eq!(q.items[0].text, "자리");
+
+    *lab.report.lock().unwrap() = "[결정 필요] 색\n## Questions\n### 1. 색\n- A 파랑\n- B 회색\n";
+    h.collect("p", "t-0001", false).await.unwrap();
+    *lab.report.lock().unwrap() = LANDING;
+    h.collect("p", "t-0001", false).await.unwrap();
+    let next = h.thread_show("p", "t-0001").unwrap();
+    assert_eq!(next.report_hash, first.report_hash);
+    let next = next.questions.unwrap();
+    assert_eq!(next.items.len(), 1);
+    assert_eq!(next.items[0].text, "색");
+    assert_ne!(next.report_hash, q.report_hash);
+    let error =
+        h.thread_answer("p", "t-0001", &q.report_hash, vec![Some(0)], None, Vec::new(), "test").await.unwrap_err();
+    assert!(error.message.contains("질문이 바뀌었다"));
+    assert!(h.load("p", "t-0001").unwrap().question_answer.is_none());
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn landing_report_updated_during_answer_delivery_rejects_the_old_answer() {
+    let paste = Arc::new(ReportGate::default());
+    let gate = Arc::new(BriefGate { paste: Some(paste.clone()), ..Default::default() });
+    let lab = Lab::with_brief_gate(0, b"", "unused", b"", PENDING_QUESTIONS, Some(gate.clone()));
+    let h = &lab.h;
+    h.on_session(
+        "m",
+        aaa_proto::SessionInfo {
+            responsibility: None,
+            id: "s".into(),
+            name: "fake".into(),
+            argv: vec!["fake".into()],
+            cwd: None,
+            pid: None,
+            started_at_ms: 0,
+            boot_id: "b".into(),
+            cols: 80,
+            rows: 24,
+            state: aaa_proto::SessionState::Running,
+            role: None,
+            label: None,
+            harness: None,
+        },
+        false,
+    );
+    h.update_rec("p", "t-0001", |r| r.pane = Some("s".into())).unwrap();
+    h.collect("p", "t-0001", false).await.unwrap();
+    let original = h.thread_show("p", "t-0001").unwrap().questions.unwrap();
+    {
+        let mut answer = std::pin::pin!(h.thread_answer(
+            "p",
+            "t-0001",
+            &original.report_hash,
+            vec![Some(0), Some(1)],
+            None,
+            Vec::new(),
+            "test"
+        ));
+        tokio::select! {
+            result = answer.as_mut() => panic!("붙여넣기 응답을 기다리지 않았다: {result:?}"),
+            reached = tokio::time::timeout(std::time::Duration::from_secs(5), paste.requested.notified()) => reached.unwrap(),
+        }
+        assert!(h.load("p", "t-0001").unwrap().question_answer.is_some());
+        *lab.report.lock().unwrap() =
+            "[착지] 검사 중\n## Questions\n### 1. 자리\n- A 아래\n- B 가운데\n### 2. 색\n- A 파랑\n- B 회색\n";
+        h.collect("p", "t-0001", false).await.unwrap();
+        paste.release.notify_one();
+        assert_eq!(answer.await.unwrap_err().code, ErrorCode::Conflict);
+    }
+    let q = h.thread_show("p", "t-0001").unwrap().questions.unwrap();
+    assert_ne!(q.report_hash, original.report_hash);
+    assert_eq!(q.items.len(), 1);
+    assert_eq!(q.items[0].id, original.items[1].id);
+    assert!(q.answer.is_none() && q.draft.is_none());
+    assert!(String::from_utf8_lossy(&gate.inputs.lock().unwrap()).contains("보고의 질문에 대한 사용자 답"));
+    assert!(!gate.has_enter.load(Ordering::SeqCst), "보고가 바뀌면 붙여넣은 답을 제출하지 않는다");
+    assert!(h.db.ask_list("p").unwrap().iter().all(|record| record.answer.is_none()));
+    lab.close().await;
+}
 
 /// 보고 수집 → 짧은 ID 답 → 재수집·재해석의 실제 경로에서 번호·부분 의견이 질문을 따라야 한다.
 #[tokio::test]
