@@ -1,0 +1,174 @@
+// 로그인한 웹 답에서만 받은 모델을 재개와 할 일 한 건에 적용한다.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { createHash } from "node:crypto";
+import { AA, aaa, browser, domIs, pairPage, root, shot, step, until, waitOutput, webkit } from "../lib/harness.mjs";
+
+const fixture = `${root}/implementation-claude.cjs`;
+const config = `${root}/c/host.toml`;
+const taskFile = `${root}/implementation-task.md`;
+fs.writeFileSync(taskFile, "구현 결정 카드 시험\n");
+fs.writeFileSync(config, fs.readFileSync(config, "utf8")
+  .replace('allow_profiles = ["fake"]', 'allow_profiles = ["fake", "decision-a", "decision-b"]')
+  + ["a", "b"].map(model => `\n[profiles.decision-${model}]\nagent = "claude"\nmodel = "model-${model}"\ncommand = [${JSON.stringify(process.execPath)}, "${fixture}"]\n`).join(""));
+fs.writeFileSync(fixture, String.raw`
+const fs = require("node:fs");
+const dir = __dirname + "/" + process.env.AAA_THREAD;
+const mode = dir + "/mode";
+const rule = "────────────────";
+const value = flag => process.argv[process.argv.indexOf(flag) + 1];
+const model = value("--model");
+const resume = process.argv.includes("--resume") ? value("--resume") : null;
+fs.mkdirSync(dir, { recursive: true });
+fs.writeFileSync(mode, "prompt");
+fs.appendFileSync(dir + "/launches", JSON.stringify({ model, resume, session: resume ?? value("--session-id") }) + "\n");
+let draft = "";
+function draw(...lines) { process.stdout.write("\x1b[2J\x1b[H" + lines.join("\r\n") + "\r\n"); }
+function redraw() {
+  if (fs.readFileSync(mode, "utf8") === "working") {
+    draw("✻ Working… (1s · esc to interrupt)");
+  } else {
+    draw(rule, "❯ ", rule, "? for shortcuts");
+  }
+}
+fs.watch(mode, redraw);
+process.stdin.setRawMode(true);
+process.stdin.on("data", bytes => {
+  for (const chunk of bytes.toString("utf8").split(/(\r)/)) {
+    if (!chunk) continue;
+    if (chunk === "\r") {
+      fs.appendFileSync(dir + "/inputs", JSON.stringify({ model, draft }) + "\n");
+      draft = "";
+      fs.writeFileSync(mode, "working");
+    } else {
+      draft += chunk;
+      draw(rule, "❯ 입력 확인 중", rule, "? for shortcuts");
+    }
+  }
+});
+redraw();
+`);
+
+const show = (thread) => aaa("thread", "show", "demo", thread);
+const rows = (file) => fs.readFileSync(file, "utf8").trimEnd().split("\n").map(JSON.parse);
+const quote = (text) => `'${text.replaceAll("'", "'\\''")}'`;
+
+async function decisionCard(title, engine, width) {
+  const thread = aaa("thread", "start", "demo", "--title", title, "--machine", "labA",
+    "--profile", "decision-a", "--kind", "dir", "--task-file", taskFile);
+  const log = `${root}/${thread.id}`;
+  await until("brief 전달", () => show(thread.id).brief === "delivered");
+  fs.writeFileSync(`${log}/mode`, "prompt");
+  const report = `[결정 필요] ${title}\n\n## Questions\n### 1. ${title}\n- A 지금 구현 (추천)\n- B 할 일로 만들기\n- C 폐기\n`;
+  const hash = createHash("sha256").update(report).digest("hex");
+  fs.writeFileSync(`${thread.work_dir}/report.md`, report);
+  const view = await until("구현 결정 수집과 빈 입력창", () => {
+    const v = show(thread.id);
+    return v.report_hash === hash && v.agent?.activity === "idle" && v.questions?.implementation && v;
+  });
+  const question = view.questions.implementation.id;
+  const { page, errors } = await pairPage(engine, aaa("web", "pair").code, { width, height: 844 }, { hash: `#question=${question}` });
+  const card = page.getByTestId(`thread-ask-${thread.id}`);
+  return { page, errors, card, thread, log, question, hash, picker: card.getByTestId("ask-implementation-profile") };
+}
+
+async function send(page, card) {
+  const matched = page.waitForRequest(request => request.url().endsWith("/api/v1/call")
+    && request.postDataJSON()?.op === "thread_answer");
+  const [request] = await Promise.all([matched, card.getByTestId("thread-ask-send").click()]);
+  const response = await request.response();
+  assert.ok(response, request.failure()?.errorText ?? "카드 답 응답이 없다");
+  return response.json();
+}
+
+async function rawAnswer(page, request) {
+  return page.evaluate(body => fetch("/api/v1/call", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  }).then(response => response.json()), request);
+}
+
+export default async function () {
+  await step("지금 구현 · 같은 대화 재개 뒤 선택한 모델에서 답을 한 번 받는다", async () => {
+    aaa("project", "create", "demo");
+    const { page, errors, card, thread, log, question, hash, picker } =
+      await decisionCard("지금 구현할까요?", browser, 1120);
+    try {
+      await card.getByTestId("thread-ask-pick-1A").click();
+      assert.equal(await picker.inputValue(), "decision-a");
+      await picker.locator('option[value="decision-b"]').waitFor({ state: "attached" });
+      assert.equal(await picker.locator('option[value="fake"]').count(), 0);
+      await picker.selectOption("decision-b");
+      await shot(page, "150-desktop-model");
+      const request = { op: "thread_answer", project: "demo", thread: thread.id, report_hash: hash,
+        picks: [0], text: null, implementation_model: { question, profile: "decision-b" } };
+      const stale = await rawAnswer(page, { ...request, report_hash: "old-report" });
+      assert.equal(stale.err?.code, "bad_request");
+      const reader = await pairPage(browser, aaa("web", "pair", "--reader").code, { width: 1120, height: 844 });
+      try {
+        const denied = await rawAnswer(reader.page, request);
+        assert.equal(denied.err?.code, "forbidden");
+      } finally { await reader.page.context().close(); }
+      fs.writeFileSync(`${log}/mode`, "working");
+      await waitOutput(thread.pane, "Working");
+      await until("작업 중 상태", () => show(thread.id).agent?.activity === "working");
+      const refused = await send(page, card);
+      assert.equal(refused.err?.code, "conflict");
+      assert.match(refused.err.message, /응답이 끝나고/);
+      assert.equal(show(thread.id).pane, thread.pane);
+      assert.equal(rows(`${log}/launches`).length, 1);
+      fs.writeFileSync(`${log}/mode`, "prompt");
+      await until("다시 응답 대기", () => show(thread.id).agent?.activity === "idle");
+      const sent = await send(page, card);
+      assert.equal(sent.ok?.kind, "thread", JSON.stringify(sent));
+      await until("새 모델에 입력", () => rows(`${log}/inputs`).some(r => r.model === "model-b" && r.draft.includes(question)));
+      const changed = show(thread.id);
+      assert.notEqual(changed.pane, thread.pane);
+      assert.equal(changed.profile, "decision-b");
+      assert.equal(changed.cwd, thread.cwd);
+      assert.equal(changed.profile_changes.length, 1);
+      assert.match(changed.profile_changes[0].user_request, new RegExp(question));
+      const [first, second] = rows(`${log}/launches`);
+      assert.equal(second.resume, first.session);
+      const answers = rows(`${log}/inputs`).filter(r => r.draft.includes(question));
+      assert.equal(answers.length, 1);
+      assert.equal(answers[0].model, "model-b");
+      await domIs(page, "답 기록의 모델", () => document.querySelector('[data-testid="ask-done-model"]')?.textContent.includes("decision-b"));
+      assert.deepEqual(errors, []);
+    } finally { await page.context().close(); }
+  });
+
+  await step("할 일로 만들기 · 휴대폰에서 고른 모델을 새 할 일 한 건에 쓴다", async () => {
+    const wk = await webkit.launch();
+    try {
+      const { page, errors, card, thread, log, question, picker } =
+        await decisionCard("할 일을 만들까요?", wk, 390);
+      await card.getByTestId("thread-ask-pick-1B").click();
+      await picker.locator('option[value="decision-b"]').waitFor({ state: "attached" });
+      assert.equal(await picker.inputValue(), "decision-a");
+      await picker.selectOption("decision-b");
+      await card.getByTestId("thread-ask-pick-1C").click();
+      assert.equal(await picker.count(), 0);
+      assert.throws(() => aaa("task", "add", "글로 모델을 고른 척", "--from-question", question), /웹에서/);
+      await card.getByTestId("thread-ask-pick-1B").click();
+      assert.equal(await picker.inputValue(), "decision-b");
+      await shot(page, "150-phone-model");
+      const sent = await send(page, card);
+      assert.equal(sent.ok?.kind, "thread", JSON.stringify(sent));
+      assert.equal(rows(`${log}/launches`).length, 1);
+      assert.equal(show(thread.id).profile, "decision-a");
+      const coordinator = aaa("project", "open", "demo", "--profile", "fake").pane.id;
+      await waitOutput(coordinator, "fake>");
+      const script = `${root}/add-from-question.sh`;
+      const add = [AA, "task", "add", "선택한 후속 작업", "--from-question", question, "--repo", "작업 폴더"].map(quote).join(" ");
+      fs.writeFileSync(script, `${add}\nprintf 'card-task-exit=%s\\n' "$?"\n`);
+      aaa("pane", "run", coordinator, `post-probe ${script}`);
+      await waitOutput(coordinator, "card-task-exit=0", "recent");
+      assert.equal(aaa("task", "list").tasks.find(t => t.title === "선택한 후속 작업").profile, "decision-b");
+      assert.throws(() => aaa("task", "add", "중복 후속", "--from-question", question), /등록 기록/);
+      assert.equal(aaa("task", "list").tasks.some(t => t.title === "중복 후속"), false);
+      await domIs(page, "답 기록의 모델", () => document.querySelector('[data-testid="ask-done-model"]')?.textContent.includes("decision-b"));
+      assert.deepEqual(errors, []);
+      await page.context().close();
+    } finally { await wk.close(); }
+  });
+}

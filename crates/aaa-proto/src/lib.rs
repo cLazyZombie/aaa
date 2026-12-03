@@ -311,6 +311,8 @@ pub fn typescript_bindings() -> String {
         UnparkPreview::decl(&cfg),
         SummaryMark::decl(&cfg),
         ThreadQuestions::decl(&cfg),
+        ImplementationQuestion::decl(&cfg),
+        ImplementationModel::decl(&cfg),
         ThreadQuestion::decl(&cfg),
         QuestionChoice::decl(&cfg),
         AskKind::decl(&cfg),

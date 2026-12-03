@@ -46,6 +46,9 @@ pub(super) enum TaskCmd {
         /// agent에게 맡길 모델(profile). 비우면 시작할 때 고른다
         #[arg(long)]
         profile: Option<String>,
+        /// 「할 일로 만들기」 웹 답에 저장된 모델을 새 할 일 한 건에 쓴다.
+        #[arg(long, value_name = "Q_ID", conflicts_with_all = ["profile", "machine", "review_profile", "review_account", "owner", "person", "thread", "auto_merge"])]
+        from_question: Option<String>,
         /// agent에게 맡길 머신. 비우면 시작할 때 그 저장소가 있는 머신 중 덜 붐비는 곳
         #[arg(long)]
         machine: Option<String>,
@@ -206,9 +209,8 @@ pub(super) fn task_at_block(title: &str, block: Option<String>) -> aaa_proto::Ta
 }
 
 /// `aaa task` 고치기: 충돌이면 그 까닭과 지금 원문을 보이고 종료 코드 1이다
-pub(super) fn task_edit_cmd(json: bool, ops: Vec<aaa_proto::TaskOp>, user_request: Option<String>) -> Result<ExitCode> {
-    let res =
-        front_call(FrontRequest::TaskEdit { project: project_or_here(None)?, ops, base_sha256: None, user_request })?;
+pub(super) fn task_edit_cmd(json: bool, request: FrontRequest) -> Result<ExitCode> {
+    let res = front_call(request)?;
     if let Ok(FrontResponse::TaskEdited { conflict: Some(c), .. }) = &res {
         if json {
             eprintln!("{}", serde_json::to_string(&serde_json::json!({ "conflict": c }))?);

@@ -10,7 +10,7 @@ import { ListId } from "./ListId";
 import { QuestionReports } from "./QuestionReports";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { Check, ChevronRight, CircleQuestionMark, ListChecks, Lock, Maximize2, MessageSquareReply, PenLine, Send, Trash2, Bot, X, Zap } from "lucide-react";
-import type { TaskAttentionAction, TaskView, AutoDecision, AskRecord, FrontResponse, ThreadQuestion, ThreadQuestions, ThreadView, UserRequestView } from "./gen/proto";
+import type { TaskAttentionAction, TaskView, AutoDecision, AskRecord, FrontResponse, ImplementationModel, OwnerChoice, ThreadQuestion, ThreadQuestions, ThreadView, UserRequestView } from "./gen/proto";
 import { ApiError, call, onAsksChanged, startAnswerTiming, type AnswerTiming } from "./api";
 import { Markdown, MarkdownImageContext, MarkdownAttachmentContext } from "./Markdown";
 import { OpenFileContext } from "./herdr/filePaths";
@@ -26,6 +26,7 @@ import { mergeQuestionDraft, questionDrafts, questionIdentity, type QuestionDraf
 import { AnswerField } from "./AnswerField";
 import { addAnswerImage, answerBody, answerImages, removeAnswerImage, withAnswerBody } from "./answerImages";
 import { uploadsBase } from "./tasksModel";
+import { AssignmentProfileField } from "./AssignmentFields";
 export { withRecommended } from "./questionAnswer";
 
 const letter = (c: { letter?: string }, i: number) => c.letter ?? String.fromCharCode(65 + i);
@@ -177,7 +178,7 @@ export function AsksView({
   onClose: () => void;
   selection: AskSelection;
   canControl: boolean;
-  onAnswer: (t: ThreadView, picks: (number | null)[], text: string | null, comments: (string | null)[], timing: AnswerTiming) => Promise<void>;
+  onAnswer: (t: ThreadView, picks: (number | null)[], text: string | null, comments: (string | null)[], timing: AnswerTiming, model?: ImplementationModel) => Promise<void>;
   onRequestAnswer: (r: UserRequestView, picks: (number | null)[], text: string | null, comments: (string | null)[], timing: AnswerTiming) => Promise<void>;
   /** 확인 필요 post 「답함으로 표시」 */
   onHandle: (item: string) => Promise<void>;
@@ -236,7 +237,7 @@ export function AsksView({
           {selection.kind === "none" && <p className="asks-empty" data-testid="asks-empty">답할 것이 없다. 왼쪽 「답할 것」 목록에서 답한 것을 다시 볼 수 있다.</p>}
           {selection.kind === "open" && selection.ask.kind === "question" && (
             <QuestionCard key={JSON.stringify(["question", selection.ask.thread.project, selection.ask.thread.id, questionIdentity(selection.ask.thread.questions)])} t={selection.ask.thread} q={selection.ask.thread.questions} defaultProject={project}
-              active={shown} canControl={canControl} onAnswer={(p, text, comments, timing) => onAnswer((selection.ask as { thread: ThreadView }).thread, p, text, comments, timing)} onZoom={setZoom} onThread={onThread} />
+              active={shown} canControl={canControl} onAnswer={(p, text, comments, timing, model) => onAnswer((selection.ask as { thread: ThreadView }).thread, p, text, comments, timing, model)} onZoom={setZoom} onThread={onThread} />
           )}
           {selection.kind === "open" && selection.ask.kind === "request" && (
             selection.ask.request.questions ? (
@@ -394,7 +395,7 @@ function QuestionCard({
   q: ThreadQuestions;
   active: boolean;
   canControl: boolean;
-  onAnswer: (picks: (number | null)[], text: string | null, comments: (string | null)[], timing: AnswerTiming) => Promise<void>;
+  onAnswer: (picks: (number | null)[], text: string | null, comments: (string | null)[], timing: AnswerTiming, model?: ImplementationModel) => Promise<void>;
   onZoom: (z: { src: string; alt: string }) => void;
   onThread: (id: string) => void;
 }) {
@@ -458,6 +459,39 @@ function QuestionCard({
     return () => view.removeEventListener("input", input, true);
   }, [active, off, update]);
   const text = custom.trim();
+  const decision = t && !q.review ? q.implementation : undefined;
+  const decisionIndex = decision ? q.items.findIndex(item => item.id === decision.id) : -1;
+  const selected = picks[decisionIndex];
+  const mode = !decision ? null : selected === decision.now ? "now" : selected === decision.task ? "task" : null;
+  const direct = !!text || !!comments[decisionIndex]?.trim();
+  const currentProfile = t?.profile ?? "";
+  const [choice, setChoice] = useState<{ now?: string; task?: string }>({});
+  useLayoutEffect(() => setChoice({}), [q.report_hash, currentProfile]);
+  const profile = (mode ? choice[mode] : undefined) ?? currentProfile;
+  const [options, setOptions] = useState<{ key: string; tasks: OwnerChoice[]; now: OwnerChoice[]; failed: boolean } | null>(null);
+  const optionKey = JSON.stringify([t?.project, t?.machine, decision?.harness]);
+  const [optionsRetry, setOptionsRetry] = useState(0);
+  useEffect(() => {
+    if (!active || !canControl || !t || !decision) return;
+    let live = true;
+    void Promise.allSettled([
+      call({ op: "assignable", project: t.project, check: null }),
+      call({ op: "profiles", machine: t.machine }),
+    ]).then(([assignment, definitions]) => {
+      if (!live) return;
+      const owners = assignment.status === "fulfilled" && assignment.value.kind === "assignable" ? assignment.value.owners : null;
+      const profiles = definitions.status === "fulfilled" && definitions.value.kind === "profiles" ? definitions.value.profiles : null;
+      const sameHarness = new Set(profiles?.filter(p => p.harness === decision.harness).map(p => p.name));
+      const tasks = owners ?? [];
+      const now = tasks.filter(o => o.machine === t.machine).map(o => ({ ...o, profiles: o.profiles.filter(p => sameHarness.has(p)) }));
+      setOptions({ key: optionKey, tasks, now, failed: !owners || !profiles });
+    });
+    return () => { live = false; };
+  }, [active, canControl, optionKey, optionsRetry]); // optionKey는 모델 목록을 조회하는 데 쓰는 세 값이다.
+  const loaded = options?.key === optionKey ? options : null;
+  const owners = mode === "now" ? loaded?.now : loaded?.tasks;
+  const validModel = (mode === "now" && profile === currentProfile) || !!owners?.some(o => o.connected && o.profiles.includes(profile));
+  const canSendModel = !mode || direct || validModel;
   const got = picks.filter((p) => p !== null).length;
   const all = q.items.every((_, n) => picks[n] !== null || (multiple && !!comments[n]?.trim()));
   const needsReviewText = q.review && picks[0] === 1 && !text && !(multiple && comments[0]?.trim());
@@ -469,7 +503,8 @@ function QuestionCard({
     setPending(true);
     setError(null);
     try {
-      await onAnswer(p, text || null, multiple ? comments.map(c => c?.trim() || null) : [], timing);
+      const model = decision && mode && !direct && p[decisionIndex] === selected ? { question: decision.id, profile } : undefined;
+      await onAnswer(p, text || null, multiple ? comments.map(c => c?.trim() || null) : [], timing, model);
       questionDrafts.settle(owner, sent);
     } catch (e) {
       if (shown.current && revision.current === sentRevision) setError(e instanceof ApiError ? e.message : String(e));
@@ -478,13 +513,13 @@ function QuestionCard({
     timing.afterUpdate();
   };
   // 다 골랐거나 직접 쓴 답이 있으면 그대로, 아니면 남은 질문을 추천으로 채워 보낸다
-  const submit = () => { if (!off && !uploading && !needsReviewText) void (all || text ? send(picks) : filled && send(filled)); };
+  const submit = () => { if (!off && !uploading && !needsReviewText && canSendModel) void (all || text ? send(picks) : filled && send(filled)); };
   const label = all ? `답 보내기 (${q.items.length})` : text ? "답 보내기" : filled ? "추천대로 보내기" : "답 보내기";
   const base = q.files_base;
   const project = t?.project ?? defaultProject ?? null;
   const setComment = (n: number, f: (old: string) => string) => update(d => ({ ...d, comments: d.comments.map((old, i) => i === n ? f(old ?? "") : old) }));
   return (
-    <section className="prompt-card thread-ask-card ask-card" role="region" aria-label={`${t?.id ?? request?.title} 질문`} aria-busy={pending} data-testid={t ? `thread-ask-${t.id}` : `request-ask-${request?.id}`} data-state="open" data-kind={t ? "question" : "request"}>
+    <section className={`prompt-card thread-ask-card ask-card${decision ? " ask-implementation" : ""}`} role="region" aria-label={`${t?.id ?? request?.title} 질문`} aria-busy={pending} data-testid={t ? `thread-ask-${t.id}` : `request-ask-${request?.id}`} data-state="open" data-kind={t ? "question" : "request"}>
       <header className="prompt-card-header">
         <KindChip kind={t ? "question" : "request"} />
         {t ? <button type="button" className="linkish prompt-card-where" onClick={() => onThread(t.id)} title="thread 열기">{t.id} · {t.title || t.id}</button>
@@ -526,6 +561,14 @@ function QuestionCard({
                 return video ? <div key={i} className="ask-choice-video">{option}<AskMarkdown base={base}>{rest}</AskMarkdown></div> : option;
               })}
             </div>
+            {mode && n === decisionIndex && <div className="ask-implementation-profile">
+              <AssignmentProfileField owners={owners ?? null} machine={mode === "now" ? t!.machine : ""} profile={profile}
+                prefix="ask-implementation" label={mode === "now" ? "구현 모델" : "할 일 모델"} disabled={off || direct} allowDefault={false}
+                currentProfile={currentProfile} onChange={value => setChoice(previous => ({ ...previous, [mode]: value }))} />
+              {direct ? <span className="muted" role="status">직접 쓴 답으로 보냅니다.</span>
+                : loaded?.failed && <button type="button" className="ghost small" onClick={() => setOptionsRetry(n => n + 1)}>모델 목록 다시 읽기</button>}
+              {!direct && loaded && !validModel && <span className="muted" role="status">사용할 수 있는 모델을 고릅니다.</span>}
+            </div>}
             {multiple && <div className="prompt-card-custom ask-question-comment">
               <label className="prompt-card-custom-label" htmlFor={`${customId}-${n}`}>직접 쓴 답</label>
               <AnswerField id={`${customId}-${n}`} inputRef={element => { commentInputs.current[n] = element; }} value={comments[n] ?? ""} project={project}
@@ -549,7 +592,7 @@ function QuestionCard({
       </div>}
       <div className="thread-ask-foot">
         <span className="muted">{got}/{q.items.length} 고름{!all && filled ? " · 고르지 않은 것은 추천대로" : ""}</span>
-        <button type="button" className={`btn${all || text ? " btn-primary" : ""}`} data-testid="thread-ask-send" disabled={off || uploading || needsReviewText || !(all || text || filled)} onClick={submit}>
+        <button type="button" className={`btn${all || text ? " btn-primary" : ""}`} data-testid="thread-ask-send" disabled={off || uploading || needsReviewText || !canSendModel || !(all || text || filled)} onClick={submit}>
           <Send aria-hidden="true" /> {label}
         </button>
       </div>
@@ -758,6 +801,8 @@ function DoneCard({ r, canControl, uploads: uploadsNow, project, onForget, onCor
                 );
               })}
             </div>
+            {r.answer?.implementation_model && r.answer.implementation_model.question === item.id &&
+              <p className="ask-done-text" data-testid="ask-done-model"><span className="muted">선택한 모델</span> <strong>{r.answer.implementation_model.profile}</strong></p>}
             {item.after && <AskMarkdown className="ask-after" base={base}>{item.after}</AskMarkdown>}
             {r.answer?.comments?.[n] ? <DoneAnswer text={r.answer.comments[n]} uploads={uploads} testId={`ask-done-text-${item.source_number ?? n + 1}`} onZoom={onZoom} />
               : pick === null && <p className="ask-done-text">직접 쓴 답으로 대신함</p>}

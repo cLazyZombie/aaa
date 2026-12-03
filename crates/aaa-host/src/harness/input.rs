@@ -215,6 +215,9 @@ impl Host {
             if !self.card_submission_current(card, mid, pane) {
                 return Err(before("카드 답의 보고나 실행 중인 pane이 바뀌었다".into()));
             }
+            if card.requires_idle_prompt() && !self.implementation_prompt_ready(pane, &screen) {
+                return Err(before("재시작한 모델의 빈 입력창이 바뀌어 카드 답을 보내지 않았다".into()));
+            }
             if let CardSend::Resume(pending) = card {
                 if !self.card_screen_ready(pane, &screen) || watch.as_ref().is_some_and(|w| !*w.borrow()) {
                     return Err(before("카드 답을 다시 보낼 입력창이 준비되지 않았다".into()));

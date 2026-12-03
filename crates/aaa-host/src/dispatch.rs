@@ -203,6 +203,11 @@ impl Host {
                 format!("보기 권한으로는 조작할 수 없다{}", front::reader_reason(actor)),
             ));
         }
+        if matches!(&req, FrontRequest::ThreadAnswer { implementation_model: Some(_), .. })
+            && (role != DeviceRole::Controller || !actor.starts_with("device:"))
+        {
+            return Err(err(ErrorCode::Forbidden, "구현 결정의 모델은 사람이 로그인한 웹에서 고른다"));
+        }
         let (mut req, selected_account, pool_request) = match req {
             FrontRequest::ThreadStartAccount { account, start } => {
                 if !matches!(&*start, FrontRequest::ThreadStart { .. }) {
@@ -793,11 +798,30 @@ impl Host {
             FrontRequest::ThreadMessage { project, thread, text, mode } => {
                 self.thread_message(&project, &thread, text, mode, actor).await.map(FrontResponse::Message)
             }
-            FrontRequest::ThreadAnswer { project, thread, report_hash, picks, text, comments } => self
-                .thread_answer(&project, &thread, &report_hash, picks, text, comments, actor)
-                .await
-                .map(Box::new)
-                .map(FrontResponse::Thread),
+            FrontRequest::ThreadAnswer {
+                project,
+                thread,
+                report_hash,
+                picks,
+                text,
+                comments,
+                implementation_model,
+            } => Box::pin(self.thread_answer_with_model(
+                &project,
+                &thread,
+                &report_hash,
+                picks,
+                text,
+                comments,
+                actor,
+                implementation_model,
+            ))
+            .await
+            .map(Box::new)
+            .map(FrontResponse::Thread),
+            FrontRequest::TaskAddFromAnswer { project, question, task } => {
+                Box::pin(self.task_add_from_answer(&project, &question, *task, actor)).await
+            }
             FrontRequest::Preferences => Ok(FrontResponse::Preferences(self.preferences.get())),
             FrontRequest::PreferencesSet { settings, pins } => {
                 let change = prefs::change_body(settings, pins)?;

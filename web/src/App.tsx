@@ -5,6 +5,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, u
 import type {
   AgentActivity,
   DeviceRole,
+  ImplementationModel,
   LibraryReport,
   MachineView,
   MenuPick,
@@ -1438,10 +1439,10 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
     if (next === "asks" && wideScreen && opening && !asksShown) goSel(asksAt.current);
   };
   const [taskFocus, setTaskFocus] = useState<TaskFocusRequest>({ seq: 0, title: null });
-  const answerThread = async (t: ThreadView, picks: (number | null)[], text: string | null, comments: (string | null)[], timing: AnswerTiming) => {
+  const answerThread = async (t: ThreadView, picks: (number | null)[], text: string | null, comments: (string | null)[], timing: AnswerTiming, model?: ImplementationModel) => {
     const reply = threadReload.current.beginReply(t);
     try {
-      const r = await call({ op: "thread_answer", project: t.project, thread: t.id, report_hash: t.questions!.report_hash, picks, text, comments }, false, timing);
+      const r = await call({ op: "thread_answer", project: t.project, thread: t.id, report_hash: t.questions!.report_hash, picks, text, comments, implementation_model: model }, false, timing);
       if (r.kind === "thread") putThread(reply.finish(r));
     } finally { reply.cancel(); }
   };

@@ -119,6 +119,7 @@ impl Host {
         let last = answers.iter().flatten().max_by_key(|a| a.at_ms)?;
         Some(QuestionAnswerView {
             delivery: None,
+            implementation_model: None,
             picks,
             text: None,
             comments,
@@ -335,6 +336,7 @@ impl Host {
         }
         let answer = QuestionAnswerView {
             delivery: None,
+            implementation_model: None,
             comments: Vec::new(),
             picks: vec![pick],
             text,

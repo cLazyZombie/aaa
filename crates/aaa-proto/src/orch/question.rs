@@ -197,6 +197,25 @@ pub struct ThreadQuestions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub draft: Option<QuestionAnswerView>,
+    /// 현재 보고의 구현 결정 카드에서 모델 칸을 보이는 질문.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub implementation: Option<ImplementationQuestion>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ImplementationQuestion {
+    pub id: String,
+    pub now: u32,
+    pub task: u32,
+    pub harness: String,
+}
+
+/// 답에 함께 보낸 모델. 선택지와 기기 신원은 host가 확인한다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ImplementationModel {
+    pub question: String,
+    pub profile: String,
 }
 
 /// 질문 하나: 글과 선택지(앞에서부터 A·B·C…)
@@ -269,6 +288,9 @@ pub struct QuestionAnswerView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub delivery: Option<AnswerDelivery>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub implementation_model: Option<ImplementationModel>,
     /// 질문마다 고른 선택지 번호(0부터). 고르지 않고 직접 쓴 질문은 null
     pub picks: Vec<Option<u32>>,
     /// 직접 쓴 답(질문 번호를 붙여 쓴다, 예: 「2 둘 다 보이게」)

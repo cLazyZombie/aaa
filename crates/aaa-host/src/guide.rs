@@ -46,7 +46,7 @@ pub const TOPICS: &[GuideTopic] = &[
     GuideTopic {
         name: "threads",
         audience: Audience::Coordinator,
-        when: "thread 한도·강제 시작, 말·키 보내기, 보류·이어 하기, 재시작, 착지·끝내기·후속을 다룰 때",
+        when: "thread 한도·강제 시작, 말·키 보내기, 보류·이어 하기, 재시작·카드 모델, 착지·끝내기·후속을 다룰 때",
         text: THREADS,
     },
     GuideTopic {
@@ -495,6 +495,13 @@ host는 작업 의도가 남은 idle thread가 새 보고·진행 보고·질문
   다른 harness는 `--resume` 없이 새 thread를 띄운다. 고정 계정이 있으면 명시한 사용자 지시 또는 `--stop-running`이 필요하다.
   새 harness의 계정을 사용하고, 커밋은 이전 branch에서 잇는다. 미커밋 변경과 파일은 이전 작업 폴더에 남는다.
   이어진 할 일의 모델과 변경 기록은 thread 상세와 할 일 기록에서 확인한다.
+
+## 구현 결정 카드의 모델
+- host는 조작 권한으로 로그인한 웹 기기의 직접 선택만 기록한다. 보고·직접 쓴 답·자동 답의 모델 문구는 변경 근거로 쓰지 않는다.
+- 「지금 구현」은 host가 처리한다. 현재 모델이면 답을 바로 보내고, 모델을 바꿨으면 같은 실행 도구에서 대화를 재개해 답을 보낸다.
+- 「할 일로 만들기」의 웹 답에 「웹에서 선택한 모델(q-NNNN)」이 있으면 제목·메모·근거가 준비됐을 때
+  `aaa task add '<제목>' --from-question q-NNNN`으로 새 할 일 한 건을 등록한다. 해당 답의 모델만 가져오며,
+  할 일을 띄우거나 착지시키는 승인은 기존 절차를 따른다.
 
 ## 검수 모델
 - 열린 thread의 다음 검수 모델은 `aaa thread review-profile <id> <profile> --user-request '<사용자 지시 근거>'`로 바꾼다.

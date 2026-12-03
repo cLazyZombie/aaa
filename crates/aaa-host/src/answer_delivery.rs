@@ -25,6 +25,8 @@ pub(crate) struct AnswerTarget {
     pane_boot_id: String,
     harness_session: Option<String>,
     answer_at_ms: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    require_idle_prompt: bool,
 }
 
 impl AnswerTarget {
@@ -37,8 +39,11 @@ impl AnswerTarget {
     }
 
     fn thread_matches(&self, rec: &ThreadRec) -> bool {
-        self.same_answer(rec)
-            && rec.status == ThreadStatus::Open
+        self.same_answer(rec) && self.thread_pane_matches(rec)
+    }
+
+    fn thread_pane_matches(&self, rec: &ThreadRec) -> bool {
+        rec.status == ThreadStatus::Open
             && rec.brief == BriefState::Delivered
             && rec.machine_id == self.machine
             && rec.pane.as_deref() == Some(self.pane.as_str())
@@ -65,6 +70,10 @@ impl CardSend<'_> {
             Self::Resume(pending) => &pending.answer_target,
         }
     }
+
+    pub(crate) fn requires_idle_prompt(&self) -> bool {
+        self.target().require_idle_prompt
+    }
 }
 
 impl Host {
@@ -89,7 +98,45 @@ impl Host {
             pane_boot_id: record.info.boot_id.clone(),
             harness_session: record.agent.as_ref().and_then(|agent| agent.harness_session.clone()),
             answer_at_ms,
+            require_idle_prompt: false,
         })
+    }
+
+    pub(crate) async fn restarted_answer_target(
+        &self,
+        rec: &ThreadRec,
+        report: &str,
+        answer_at_ms: u64,
+    ) -> Result<AnswerTarget, ErrorBody> {
+        let first = self.answer_target(rec, report, answer_at_ms)?;
+        let mut events = self.pane_events(&first.pane)?;
+        let wait = async {
+            loop {
+                let current = self.load(&rec.project, &rec.id)?;
+                if !first.same_report(&current)
+                    || !first.thread_pane_matches(&current)
+                    || current.question_answer.is_some()
+                    || self.answer_pane_matches(&first) == Some(false)
+                {
+                    return Err(err(ErrorCode::Conflict, "재시작 뒤 질문이나 세션이 바뀌었다"));
+                }
+                if self
+                    .screen(&first.machine, &first.pane)
+                    .await
+                    .is_some_and(|screen| self.implementation_prompt_ready(&first.pane, &screen))
+                {
+                    let mut target = self.answer_target(&current, report, answer_at_ms)?;
+                    target.require_idle_prompt = true;
+                    return Ok(target);
+                }
+                if matches!(events.recv().await, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
+                    return Err(err(ErrorCode::Unavailable, "재시작한 세션이 닫혔다"));
+                }
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_millis(self.cfg.projects.accept_wait_ms), wait)
+            .await
+            .map_err(|_| err(ErrorCode::Timeout, "재시작한 모델의 빈 입력창이 준비되지 않았다"))?
     }
 
     // 연결이 끊겼거나 재연결 뒤 아직 pane 목록을 못 받았으면 기다린다. 다른 실행이나 종료를 확인하면 보류한다.
@@ -272,5 +319,10 @@ impl Host {
                 && !crate::harness::limit_wait_screen(&screen.lines)
                 && crate::prompt_box::check(&agent.harness, &screen.ansi) == crate::prompt_box::Draft::Empty
         })
+    }
+
+    pub(crate) fn implementation_prompt_ready(&self, pane: &str, screen: &aaa_proto::ScreenText) -> bool {
+        self.card_screen_ready(pane, screen)
+            && self.pane_agent(pane).is_some_and(|agent| agent.activity == AgentActivity::Idle)
     }
 }

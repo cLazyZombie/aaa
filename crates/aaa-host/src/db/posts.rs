@@ -239,6 +239,27 @@ impl Db {
         rows.iter().map(|d| Ok(serde_json::from_str(d)?)).collect()
     }
 
+    pub(crate) fn implementation_task_answer(
+        &self,
+        project: &str,
+        question: &str,
+    ) -> Result<Option<(aaa_proto::AskRecord, aaa_proto::ImplementationModel)>> {
+        let c = self.conn.lock().unwrap();
+        let data: Option<String> = c
+            .query_row(
+                "SELECT data FROM asks WHERE project=?1 AND kind='question'
+             AND EXISTS (SELECT 1 FROM json_each(data,'$.items') WHERE json_extract(value,'$.id')=?2)
+             ORDER BY done_ms DESC, rowid DESC LIMIT 1",
+                params![project, question],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(data) = data else { return Ok(None) };
+        let record: aaa_proto::AskRecord = serde_json::from_str(&data)?;
+        let model = record.answer.as_ref().and_then(|answer| answer.implementation_model.clone());
+        Ok(model.map(|model| (record, model)))
+    }
+
     /// 본문·선택지·첨부 주소 없이도 모든 질문 링크와 배지 중복 제거를 보존한다.
     pub(crate) fn ask_index(&self, project: &str) -> Result<Vec<aaa_proto::AskRecordSummary>> {
         let c = self.conn.lock().unwrap();

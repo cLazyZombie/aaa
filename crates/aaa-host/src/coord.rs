@@ -408,6 +408,7 @@ impl Host {
             false,
             change.user_request.as_deref(),
             Some(&change.from_thread),
+            None,
         )?;
         if let Some((_, reason, _)) = conflict {
             return Err(err(ErrorCode::Conflict, reason));
@@ -570,10 +571,33 @@ impl Host {
     pub(crate) async fn task_edit(
         &self,
         project: &str,
+        ops: Vec<TaskOp>,
+        base_sha256: Option<String>,
+        user_request: Option<String>,
+        actor: &str,
+    ) -> Result<FrontResponse, ErrorBody> {
+        self.task_edit_inner(project, ops, base_sha256, user_request, actor, None).await
+    }
+
+    pub(crate) async fn task_edit_from_answer(
+        &self,
+        project: &str,
+        task: TaskOp,
+        actor: &str,
+        model: &aaa_proto::ImplementationModel,
+        title: &str,
+    ) -> Result<FrontResponse, ErrorBody> {
+        self.task_edit_inner(project, vec![task], None, None, actor, Some((model, title))).await
+    }
+
+    async fn task_edit_inner(
+        &self,
+        project: &str,
         mut ops: Vec<TaskOp>,
         base_sha256: Option<String>,
         user_request: Option<String>,
         actor: &str,
+        decision: Option<(&aaa_proto::ImplementationModel, &str)>,
     ) -> Result<FrontResponse, ErrorBody> {
         let dir = self.project_dir(project)?;
         let by = self.answered_by(actor);
@@ -626,6 +650,13 @@ impl Host {
             if person {
                 return tasks::check_person(o);
             }
+            if decision.is_some_and(|(model, _)| o == model.profile) {
+                return owners
+                    .iter()
+                    .any(|owner| owner.connected && owner.profiles.iter().any(|p| p == o))
+                    .then_some(())
+                    .ok_or_else(|| format!("지금 맡길 수 있는 머신에 모델 {o}가 없다"));
+            }
             self.check_owner(project, &owners, o).map(|_| ()).map_err(|e| {
                 if matches!(Owner::parse(Some(o), &[]), Owner::Person(_)) && !o.contains('@') {
                     format!("{}. 사람에게 맡기는 일이면 「사람으로 저장」을 고른다", e.message)
@@ -647,16 +678,18 @@ impl Host {
         let repo_ok = |r: &str| self.task_repo_ok(project, r);
         let profiles = self.known_profiles(project);
         let ctx = task_edit::Ctx { owner_ok: &owner_ok, profiles: &profiles, repo_ok: &repo_ok, removed: &removed };
+        let log_actor = decision.map(|(model, _)| format!("{actor} (웹 모델 선택 {})", model.question));
         let (conflict, log_ids) = self.task_write_requested(
             project,
             &dir,
             &ops,
             base_sha256.as_deref(),
-            &actor,
+            log_actor.as_deref().unwrap_or(&actor),
             &ctx,
             false,
             user_request,
             None,
+            decision,
         )?;
         let board = self.task_board(project)?;
         for (title, why, thread) in &attention_before {
@@ -704,7 +737,7 @@ impl Host {
         ctx: &task_edit::Ctx,
         auto: bool,
     ) -> Result<(Option<WriteConflict>, Vec<i64>), ErrorBody> {
-        self.task_write_requested(project, dir, ops, base_sha256, actor, ctx, auto, None, None)
+        self.task_write_requested(project, dir, ops, base_sha256, actor, ctx, auto, None, None, None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -719,6 +752,7 @@ impl Host {
         auto: bool,
         user_request: Option<&str>,
         profile_thread: Option<&str>,
+        decision: Option<(&aaa_proto::ImplementationModel, &str)>,
     ) -> Result<(Option<WriteConflict>, Vec<i64>), ErrorBody> {
         let requested = user_request.is_some() || profile_thread.is_some();
         let log_actor = user_request.map(|reason| format!("{actor} (사용자 지시: {reason})"));
@@ -726,6 +760,17 @@ impl Host {
         let path = dir.join("TASKS.md");
         let lock = self.file_locks.of(&path);
         let guard = lock.lock().unwrap();
+        let receipt = if let Some((model, title)) = decision {
+            let key = format!("implementation-task:{project}:{}", model.question);
+            let title = tasks::check_title(title).map_err(bad)?;
+            if !self.db.insert_meta(&key, &format!("등록 중 · {title}")).map_err(internal)? {
+                let recorded = self.db.meta(&key).map_err(internal)?.unwrap_or_default();
+                return Err(err(ErrorCode::Conflict, format!("이 카드의 할 일 등록 기록이 있다 · {recorded}")));
+            }
+            Some((key, model, title))
+        } else {
+            None
+        };
         let mut conflict: Option<WriteConflict> = None;
         let saved = file_rev::save(&path, |rev| {
             conflict = None;
@@ -890,13 +935,32 @@ impl Host {
                 }
                 Err(Fail::Bad(m)) => Err(bad(m)),
             }
-        })
-        .map_err(|e| match e {
+        });
+        if let Some((key, _, _)) = &receipt
+            && (matches!(&saved, Err(file_rev::SaveError::Edit(_))) || saved.as_ref().is_ok_and(|s| s.after.is_none()))
+        {
+            // 파일에 쓴 적이 없음을 확인했을 때만 자리를 풀어 준다.
+            self.db.delete_meta(key).map_err(internal)?;
+        }
+        let saved = saved.map_err(|e| match e {
             file_rev::SaveError::Edit(e) => e,
             file_rev::SaveError::Io(e) => err(ErrorCode::Internal, format!("TASKS.md: {e}")),
         })?;
         let mut log_ids = Vec::new();
         if let Some(after) = &saved.after {
+            if let Some((key, model, title)) = receipt {
+                let tasks = tasks::parse(&after.text);
+                let long_id = tasks::find(&tasks, &title)
+                    .and_then(|task| task.id.as_deref())
+                    .ok_or_else(|| internal("카드에서 등록한 할 일 ID가 없다"))?;
+                let task = self.db.task_short_id(project, long_id).map_err(internal)?;
+                self.db.set_meta(&key, &task).map_err(internal)?;
+                self.db.audit(
+                    actor,
+                    "implementation_task_added",
+                    &format!("{project}/{} → {task} ({})", model.question, model.profile),
+                );
+            }
             if requested {
                 self.record_requested_task_choices(
                     project,

@@ -12,9 +12,13 @@
 
 use std::sync::Arc;
 
-use aaa_proto::{DeliveryState, ErrorBody, ErrorCode, MessageMode, QuestionAnswerView, ThreadQuestion, ThreadView};
+use aaa_proto::{
+    DeliveryState, ErrorBody, ErrorCode, ImplementationModel, MessageMode, QuestionAnswerView, ThreadQuestion,
+    ThreadView,
+};
 
-use crate::answer_delivery::CardSend;
+use crate::answer_delivery::{AnswerTarget, CardSend};
+use crate::orch::{RestartRequest, ThreadRec};
 use crate::{Host, err};
 
 /// 고른 것을 확인하고 thread에 보낼 글과 짧은 꼴(「1A 2B」)을 짓는다. 모든 질문은 고르거나 직접 쓴 답으로 대신한다
@@ -144,7 +148,30 @@ impl Host {
         comments: Vec<Option<String>>,
         actor: &str,
     ) -> Result<ThreadView, ErrorBody> {
-        let rec = self.load(project, id)?;
+        self.thread_answer_with_model(project, id, report_hash, picks, text, comments, actor, None).await
+    }
+
+    #[allow(clippy::too_many_arguments)] // 기존 카드 답에 검증된 구조화 모델만 더한다.
+    pub(crate) async fn thread_answer_with_model(
+        self: &Arc<Self>,
+        project: &str,
+        id: &str,
+        report_hash: &str,
+        picks: Vec<Option<u32>>,
+        text: Option<String>,
+        comments: Vec<Option<String>>,
+        actor: &str,
+        model: Option<ImplementationModel>,
+    ) -> Result<ThreadView, ErrorBody> {
+        let mut rec = self.load(project, id)?;
+        // 모델 재시작과 같은 카드의 일반 답·추천 답이 동시에 진행되지 않게 한다.
+        let _guard = if model.is_some() || crate::implementation_answer::question(&rec, &rec.questions).is_some() {
+            let guard = self.claim_thread(project, id)?;
+            rec = self.load(project, id)?;
+            Some(guard)
+        } else {
+            None
+        };
         if rec.questions.is_empty() {
             return Err(err(ErrorCode::BadRequest, format!("{id}에는 답할 질문이 없다")));
         }
@@ -159,8 +186,18 @@ impl Host {
         {
             return Err(err(ErrorCode::BadRequest, "고칠 점을 글로 적어 답한다"));
         }
-        let (message, summary) =
+        let (mut message, summary) =
             compose(&rec.questions, &picks, text.as_deref(), &comments).map_err(|e| err(ErrorCode::BadRequest, e))?;
+        let restart = if let Some(model) = &model {
+            let restart = self.check_implementation_model(&rec, model, &picks, text.as_deref(), &comments).await?;
+            message.push_str(&format!("\n웹에서 선택한 모델({}): {}", model.question, model.profile));
+            restart
+        } else {
+            false
+        };
+        if restart {
+            self.check_implementation_restart(&rec, report_hash).await?;
+        }
         // 답에 붙인 그림: 자리를 잡기 전에 thread 머신으로 넘긴다(못 넘기면 답을 기록하지 않고 거절한다). 같은 내용은 같은 이름이라
         // 다시 답해도 덮어쓸 뿐이다
         let images = upload_refs(&message);
@@ -175,6 +212,7 @@ impl Host {
         let by = self.answered_by(actor);
         let answer = QuestionAnswerView {
             delivery: None,
+            implementation_model: model,
             comments: normalize_comments(comments),
             picks: picks.clone(),
             text: text.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
@@ -184,8 +222,14 @@ impl Host {
         };
         let answer_preview = preview(&rec.questions, &answer);
         let question_ids = rec.questions.iter().filter_map(|q| q.id.as_deref()).collect::<Vec<_>>().join(" ");
+        let target = if restart {
+            let model = answer.implementation_model.as_ref().unwrap();
+            self.audit_model_answer(actor, &rec, report_hash, model, &answer);
+            Box::pin(self.restart_for_implementation_answer(&rec, report_hash, &answer, model, actor)).await?
+        } else {
+            self.answer_target(&rec, report_hash, answer.at_ms)?
+        };
         // 자리를 먼저 잡는다: 두 기기가 함께 눌러도 한 번만 보낸다
-        let target = self.answer_target(&rec, report_hash, answer.at_ms)?;
         let mut taken: Option<QuestionAnswerView> = None;
         let mut claimed = false;
         self.update_rec(project, id, |r| {
@@ -208,6 +252,9 @@ impl Host {
         }
         if !claimed {
             return Err(err(ErrorCode::BadRequest, "질문이 바뀌었다. 다시 읽고 답한다"));
+        }
+        if !restart && let Some(model) = &answer.implementation_model {
+            self.audit_model_answer(actor, &rec, report_hash, model, &answer);
         }
         let result = self
             .thread_message_inner(
@@ -233,7 +280,7 @@ impl Host {
                     }),
                     "보조 작업 실패 뒤 기존 처리를 계속한다",
                 );
-                return Err(e);
+                return Err(self.implementation_delivery_error(&rec, restart, e));
             }
         };
         self.db.audit(actor, "thread_answer", &format!("{project}/{id} {summary}"));
@@ -262,6 +309,63 @@ impl Host {
             );
         }
         Ok(self.thread_view(&rec))
+    }
+
+    fn audit_model_answer(
+        &self,
+        actor: &str,
+        rec: &ThreadRec,
+        report: &str,
+        model: &ImplementationModel,
+        answer: &QuestionAnswerView,
+    ) {
+        self.db.audit(
+            actor,
+            "implementation_model_answer",
+            &format!(
+                "{}/{} {} report={report} answer_at={} 선택={} {} → {}",
+                rec.project, rec.id, model.question, answer.at_ms, answer.summary, rec.profile, model.profile
+            ),
+        );
+    }
+
+    async fn restart_for_implementation_answer(
+        self: &Arc<Self>,
+        rec: &ThreadRec,
+        report: &str,
+        answer: &QuestionAnswerView,
+        model: &ImplementationModel,
+        actor: &str,
+    ) -> Result<AnswerTarget, ErrorBody> {
+        let options = RestartRequest {
+            resume: true,
+            profile: Some(model.profile.clone()),
+            user_request: Some(format!("웹 구현 결정 {} · 보고 {report}", model.question)),
+            stop_running: true,
+        };
+        Box::pin(self.thread_restart_requested_claimed(&rec.project, &rec.id, options, actor, Some(report.into())))
+            .await
+            .map_err(|e| self.implementation_delivery_error(rec, true, e))?;
+        let resumed = self.load(&rec.project, &rec.id)?;
+        if resumed.profile != model.profile
+            || resumed.report_hash != rec.report_hash
+            || resumed.report_changed_ms != rec.report_changed_ms
+        {
+            return Err(err(ErrorCode::Conflict, "재시작 뒤 모델이나 질문이 달라졌다. 작업 상태를 확인한다"));
+        }
+        self.restarted_answer_target(&resumed, report, answer.at_ms)
+            .await
+            .map_err(|e| self.implementation_delivery_error(rec, true, e))
+    }
+
+    fn implementation_delivery_error(&self, rec: &ThreadRec, restarted: bool, e: ErrorBody) -> ErrorBody {
+        if restarted
+            && let Ok(current) = self.load(&rec.project, &rec.id)
+            && current.profile != rec.profile
+        {
+            return err(e.code, format!("모델은 {}로 변경됨 · 카드 답 전달 실패: {}", current.profile, e.message));
+        }
+        e
     }
 
     /// 답 그림(프로젝트 `uploads/<이름>`)을 thread 머신 작업 폴더 `attachments/`에 쓰고 그 폴더 경로(그 머신의 것)를 돌려준다.
