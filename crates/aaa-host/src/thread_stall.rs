@@ -102,6 +102,7 @@ fn eligible(r: &ThreadRec, a: &AgentStatus, group: ThreadGroup, attention: bool)
         && a.percent != Some(100)
         && a.progress.as_deref() != Some(crate::orch::WAITING)
         && !a.background_wait
+        // Claude 감시도 agent가 보낸 현재 배경 작업 수로 판단한다. 화면에 남은 감시 문구는 수명 근거가 아니다.
         && a.background.unwrap_or(0) == 0
         && !a.compacting
         && (group == ThreadGroup::Working
@@ -635,6 +636,38 @@ mod runtime_tests {
             h.db.inbox_list(Some("p"), false).unwrap().iter().filter(|i| i.event == "thread stalled").count(),
             3
         );
+        // 새 Claude 실행에서 agent의 계획 사건으로 배경 감시 수가 갱신된다.
+        let plan = |background, at_ms| {
+            h.on_harness(
+                "m",
+                serde_json::from_value(serde_json::json!({
+                    "session":"s", "harness":"claude", "kind":"plan", "at_ms":at_ms, "background":background
+                }))
+                .unwrap(),
+            );
+        };
+        h.bgwait.lock().unwrap().forget("s");
+        let mut a = super::tests::agent();
+        a.harness = "claude".into();
+        a.since_ms = now + 430_000;
+        h.inner.lock().unwrap().panes.get_mut("s").unwrap().agent = Some(a);
+        h.on_subscribed("s", Some(frame("● 2 monitors still running\n\n❯ ")), 0);
+        let stalled =
+            || h.db.inbox_list(Some("p"), false).unwrap().iter().filter(|i| i.event == "thread stalled").count();
+        h.thread_stall_pass_at("p", now + 430_000).await;
+        plan(Some(2), now + 440_000);
+        h.thread_stall_pass_at("p", now + 520_000).await;
+        plan(Some(1), now + 530_000);
+        h.thread_stall_pass_at("p", now + 620_000).await;
+        assert_eq!(stalled(), 3, "감시가 하나라도 살아 있으면 알리지 않는다");
+        plan(None, now + 630_000);
+        h.thread_stall_pass_at("p", now + 630_000).await;
+        h.thread_stall_pass_at("p", now + 719_999).await;
+        assert_eq!(stalled(), 3, "감시가 모두 끝난 시점부터 다시 잰다");
+        h.thread_stall_pass_at("p", now + 720_000).await;
+        h.thread_stall_pass_at("p", now + 810_000).await;
+        assert_eq!(stalled(), 4, "화면에 옛 감시 문구가 남아도 한 번 알린다");
+        assert_eq!(*typed.lock().unwrap(), writes, "평범한 멈춤에는 자동 입력하지 않는다");
         fake.abort();
         let _ = fake.await;
         drop(h);
