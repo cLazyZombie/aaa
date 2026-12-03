@@ -1312,6 +1312,10 @@ async fn landing_reports_keep_only_identical_open_questions_and_the_landing_stag
     let h = &lab.h;
     h.collect("p", "t-0001", false).await.unwrap();
     assert!(h.thread_show("p", "t-0001").unwrap().questions.is_none(), "첫 착지 보고에서는 카드를 열지 않는다");
+    *lab.report.lock().unwrap() = "[착지] 통합 중\n## Questions\n### 1. 자리\n- A 아래\n";
+    h.collect("p", "t-0001", false).await.unwrap();
+    assert!(h.load("p", "t-0001").unwrap().question_warning.is_some());
+    assert!(h.thread_show("p", "t-0001").unwrap().questions.is_none(), "형식 경고만으로 빈 카드를 열지 않는다");
     *lab.report.lock().unwrap() = ORIGINAL;
     h.collect("p", "t-0001", false).await.unwrap();
     let original = h.thread_show("p", "t-0001").unwrap().questions.unwrap();

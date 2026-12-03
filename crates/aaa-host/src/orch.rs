@@ -791,8 +791,14 @@ impl Host {
             repo: r.repo.clone(),
             limited_until_ms: agy_limit.flatten().or_else(|| self.usage_limit(&r.project, &r.id)),
             limited: agy_limit.map(|_| true),
-            questions: r.report_hash.clone().filter(|_| !r.questions.is_empty() || r.question_warning.is_some()).map(
-                |report_hash| {
+            questions: r
+                .report_hash
+                .clone()
+                .filter(|_| {
+                    !r.questions.is_empty()
+                        || (r.report_stage != Some(aaa_proto::ThreadStage::Landing) && r.question_warning.is_some())
+                })
+                .map(|report_hash| {
                     let items = self
                         .identify_questions(&r.project, "thread", &r.id, &report_hash, &r.questions)
                         .unwrap_or_else(|e| {
@@ -809,8 +815,7 @@ impl Host {
                         items,
                         answer: r.question_answer.clone(),
                     })
-                },
-            ),
+                }),
         }
     }
 
