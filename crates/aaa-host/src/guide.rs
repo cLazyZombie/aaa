@@ -462,6 +462,14 @@ host는 작업 의도가 남은 idle thread가 새 보고·진행 보고·질문
 - 예약된 머신을 지정한 시작은 기다린다. 사용자가 그래도 띄우라고 했을 때만 `--ignore-reservation --user-request …`. 상태는
   `aaa machine list`.
 
+### 부하가 큰 측정·검증
+
+- 이미 열린 thread에서도 부하가 큰 측정·검증(착지 gate 포함)을 실행하기 직전에 host의 `aaa machine list`나 웹 머신 목록에서
+  실행할 머신의 예약 주인을 확인한다. 직접 볼 수 없는 원격 thread는 coordinator에게 확인을 요청한다.
+  다른 thread나 할 일의 예약이면 그 머신에서 예약이 풀릴 때까지 시작을 미룬다.
+- 측정 예약자는 같은 머신에서 이미 돌고 있는 빌드·검증이 끝난 것을 확인한 뒤 계측을 시작한다.
+- coordinator는 측정 brief와 착지 창에 이 절차를 적는다. 대기는 해당 머신에서 부하가 큰 측정·검증을 시작할 때만 적용한다.
+
 ## 보기
 - `aaa thread list`·`aaa thread show <id>`가 지금 상태와 함께 기록을 보인다(`--json`이면 Next 목록까지). 보고 사본은
   `threads/<id>.md`, 사용자에게 줄 결과물은 `library/<id>/`에 있다.
