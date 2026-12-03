@@ -49,6 +49,15 @@ thread에서 자기 예약을 풀면 `aaa machine release`가 `ok <머신>`을 �
 다른 주인의 예약이 있으면 거는 요청은 `conflict`다. 먼저 푼다. 같은 주인이면 까닭·끝 시각을 고친다.
 예약을 무시하고 시작하는 것은 사용자, 또는 사용자 지시를 인용한 coordinator의 `thread start --ignore-reservation [--user-request …]`뿐이다.
 
+### 부하가 큰 측정·검증
+
+이미 열린 thread에서도 부하가 큰 측정·검증(착지 gate 포함)을 실행하기 직전에 host의 `aaa machine list`나 웹 머신 목록에서 실행할 머신의 예약 주인을 확인한다.
+직접 볼 수 없는 원격 thread는 coordinator에게 확인을 요청한다.
+다른 thread나 할 일의 예약이면 그 머신에서 예약이 풀릴 때까지 시작을 미룬다.
+측정 예약자는 같은 머신에서 이미 돌고 있는 빌드·검증이 끝난 것을 확인한 뒤 계측을 시작한다.
+
+coordinator는 측정 brief와 착지 창에 이 절차를 적는다. 대기는 해당 머신에서 부하가 큰 측정·검증을 시작할 때만 적용한다.
+
 ## 비중
 
 자동 배정 몫이다. 기본은 agent 건강 보고의 CPU 수(논리 코어)이고 사람이 머신마다 숫자로 바꾼다(웹 기기 정보 또는 세션 밖 `aaa machine weight <머신> <N|auto>`). 0이면 자동 배정에서 뺀다(지정한 시작은 받는다). 24코어 머신에 열린 thread 3개(0.125)는 8코어 머신에 2개(0.25)보다 먼저 고른다. 비중은 동시 thread 상한이 아니다. 상한은 프로젝트 `max_parallel_threads`다.
