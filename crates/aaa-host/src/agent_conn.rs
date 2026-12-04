@@ -83,7 +83,9 @@ impl AgentConn {
             AgentRequest::ThreadPrepare(_) | AgentRequest::ThreadPlacement { .. } => {
                 Duration::from_secs(self.timeouts.thread_prepare_timeout_secs)
             }
-            AgentRequest::ThreadCleanup { .. } => Duration::from_secs(self.timeouts.thread_cleanup_timeout_secs),
+            AgentRequest::ThreadCleanup { .. } | AgentRequest::ThreadTempClean(_) => {
+                Duration::from_secs(self.timeouts.thread_cleanup_timeout_secs)
+            }
             AgentRequest::FileRead { .. }
             | AgentRequest::ReportCollect { .. }
             | AgentRequest::ReportHash { .. }

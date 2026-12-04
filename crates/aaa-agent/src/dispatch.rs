@@ -551,6 +551,15 @@ impl Agent {
                     .map(|absent| AgentResponse::CleanupAbsent { absent })
                     .map_err(|e| ErrorBody::new(ErrorCode::Unavailable, format!("자리 부재 확인: {e:#}")))
             }
+            AgentRequest::ThreadTempClean(target) => {
+                let agent = self.clone();
+                match tokio::task::spawn_blocking(move || agent.clean_thread_temp(&target)).await {
+                    Ok(result) => result
+                        .map(|removed| AgentResponse::ThreadTempCleaned { removed })
+                        .map_err(|e| ErrorBody::new(ErrorCode::Unavailable, format!("임시 정리 보류: {e:#}"))),
+                    Err(e) => Err(ErrorBody::new(ErrorCode::Internal, format!("임시 정리 작업 종료: {e}"))),
+                }
+            }
             AgentRequest::ThreadCleanup { repo, cwd, branch, merged_head, keep_worktree, uncopied } => {
                 let cfg = self.threads_cfg.lock().unwrap().clone();
                 match cfg.check_path(Path::new(&cwd)) {

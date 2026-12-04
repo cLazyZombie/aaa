@@ -98,6 +98,19 @@ fn recorded_root(cfg: &ThreadsConfig, saved: &Placement) -> Result<PathBuf> {
     Ok(root.path.clone())
 }
 
+/// 예전 harness 파일은 같은 머신의 내구화된 thread 배치와도 일치할 때만 살핀다.
+pub(crate) fn owns_placement(cfg: &ThreadsConfig, run: &str, cwd: &Path) -> Result<bool> {
+    let (project, id) = aaa_proto::account_run_parts(run).context("thread 자리의 작업 ID 형식이 아니다")?;
+    if let Some(saved) = read::<Placement>(&journal_key(cfg, project, id)?)?
+        && saved.cwd == cwd
+        && saved.ready.is_some()
+    {
+        recorded_root(cfg, &saved)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 /// 준비 응답을 잃은 resolve용. 생성자와 같은 lock을 기다린 뒤 소유권이 맞는 기록만 돌려준다.
 pub async fn placement(
     cfg: &ThreadsConfig,

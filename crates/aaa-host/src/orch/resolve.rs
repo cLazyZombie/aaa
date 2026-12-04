@@ -119,6 +119,7 @@ impl Host {
         self.reports_bump();
         // 데려온 폴더는 사람 것이다: pane은 닫되 그 폴더·branch는 정리하지 않는다.
         let adopted = rec.kind == ThreadKind::Adopted;
+        let mut pane_closed = true;
         // pane을 닫을 때 끝나기를 기다릴 사건 구독은 끝내기 전에 잡는다(그 사이 온 끝남을 놓치지 않는다)
         let pane_rx = rec.pane.as_deref().and_then(|p| {
             self.pane_events(p)
@@ -168,11 +169,15 @@ impl Host {
                     }
                 }
             };
+            pane_closed = closed.is_ok();
             notes.push(match closed {
                 Ok(true) => "pane을 닫았다".into(),
                 Ok(false) => "pane은 이미 닫혔다".into(),
                 Err(e) => format!("pane을 닫지 못했다: {}", e.message),
             });
+        }
+        if pane_closed {
+            notes.extend(self.clean_thread_temp_at_resolve(&rec).await);
         }
         // 집에 다 오지 않았으면 worktree를 남긴다(herdr-projects `clean` `copy_complete`): 사본에서 빠진 것(symlink·한도를
         // 넘은 파일)과 사본 없이 끝낸 작업 폴더(`.aaa/`)는 git이 무시하는 파일이라 force 없는 `worktree remove`도 지운다
@@ -300,6 +305,7 @@ impl Host {
         id: &str,
         actor: &str,
     ) -> Result<ThreadView, ErrorBody> {
+        let _guard = self.claim_thread(project, id)?;
         // 다시 열린 작업의 사본을 이전 정리 계획이 지우지 않도록 상태 전이와 정리를 직렬화한다.
         let library_ops = self.library_ops.lock().unwrap();
         let rec = self.load(project, id)?;

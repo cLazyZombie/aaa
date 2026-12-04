@@ -4,6 +4,18 @@ use super::*;
 
 // ───────────────────────── Agent link ─────────────────────────
 
+pub const THREAD_TEMP_FEATURE: &str = "thread_temp.v1";
+
+/// host가 종료·사본을 확인한 한 머신의 한 작업 자리. agent가 실제 삭제 경로를 구한다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadTempTarget {
+    pub run: String,
+    pub cwd: String,
+    pub claude_session: Option<String>,
+    /// resolve가 바로 지우는 것은 새 전용 폴더까지다. 옛 파일은 배경 점검에서 살핀다.
+    pub include_legacy: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentHello {
     pub proto: Version,
@@ -470,6 +482,7 @@ pub enum AgentRequest {
         repo: String,
         targets: Vec<crate::CleanupTarget>,
     },
+    ThreadTempClean(ThreadTempTarget),
     /// thread 정리: worktree를 force 없이 지우고 현재 branch 끝이 main에 포함됐음을 확인했을 때 branch를 지운다.
     /// `merged_head`: 원격 main의 조상인 branch 끝. None이면 branch를 남긴다. 확인 뒤 끝이 바뀌면 지우지 않는다.
     ThreadCleanup {
@@ -689,6 +702,9 @@ pub enum AgentRequest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AgentResponse {
+    ThreadTempCleaned {
+        removed: u64,
+    },
     ReviewFinished(crate::ReviewExecution),
     WorkspaceMetrics(crate::WorkspaceCollected),
     AccountQuota {

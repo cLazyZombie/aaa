@@ -49,6 +49,8 @@ mod thread_park;
 mod thread_read;
 #[path = "m13/thread_stages.rs"]
 mod thread_stages;
+#[path = "m13/thread_temp.rs"]
+mod thread_temp;
 #[path = "m13/web_publication.rs"]
 mod web_publication;
 #[path = "m13/work_root.rs"]
@@ -101,6 +103,15 @@ while IFS= read -r line; do
       esac
       echo "결과물" > "$dir/library/out.txt"
       mkdir -p "$dir/library/sub" && echo deep > "$dir/library/sub/d.txt"
+      case "$task" in
+        *thread-temp*)
+          test -n "$AAA_THREAD_TMP" && test "$TMPDIR" = "$AAA_THREAD_TMP" &&
+            test "$TMP" = "$AAA_THREAD_TMP" && test "$TEMP" = "$AAA_THREAD_TMP" &&
+            test "$CLAUDE_CODE_TMPDIR" = "$AAA_THREAD_TMP" || exit 31
+          printf 'P6\n1 1\n255\nabc' > "$AAA_THREAD_TMP/frame.ppm" || exit 32
+          printf '%s\n' "$AAA_THREAD_TMP" > "$dir/tmp-path"
+          ;;
+      esac
       # 복사하지 않는 symlink(사본이 partial이 된다)
       case "$task" in
         *link*) ln -s /etc/hosts "$dir/library/link" ;;

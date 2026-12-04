@@ -34,6 +34,8 @@ pub(crate) struct LeftPlace {
     pub work_dir: Option<String>,
     pub branch: Option<String>,
     pub launch: Option<aaa_proto::Launch>,
+    #[serde(default)]
+    pub temp_copy_complete: bool,
 }
 
 /// 같은 머신은 같은 대화(잇는 방법을 알 때), 다른 머신은 새 대화다
@@ -245,11 +247,17 @@ impl Host {
         let lock = self.report_collect_lock(project, id);
         let collect_guard = lock.lock().await;
         // 마지막 사본(resolve와 같다). 실패해도 worktree가 남으므로 보류는 한다
-        if rec.work_dir.is_some()
-            && let Err(e) = self.collect(project, id, true).await
-        {
-            notes.push(format!("마지막 사본 실패(작업 폴더에 남는다): {}", e.message));
-        }
+        let copied = if rec.work_dir.is_some() {
+            match self.collect(project, id, true).await {
+                Ok(()) => true,
+                Err(e) => {
+                    notes.push(format!("마지막 사본 실패(작업 폴더에 남는다): {}", e.message));
+                    false
+                }
+            }
+        } else {
+            false
+        };
         // 대화 ID: hook이 알린 값이 aaa가 준 값보다 새롭다(정리·/clear 뒤 바뀐다). pane을 지우면 잃으므로 launch에 옮긴다
         let key = rec
             .pane
@@ -274,6 +282,7 @@ impl Host {
             r.error = None;
             r.last_group = Some(ThreadGroup::Parked);
             r.group_changed_ms = Some(now);
+            r.task_clean.temp_park_copy = copied && crate::thread_temp::copied(r);
         })?;
         drop(collect_guard);
         let pane_rx = rec.pane.as_deref().and_then(|p| {
@@ -741,6 +750,7 @@ fn left_place(r: &ThreadRec) -> LeftPlace {
         work_dir: r.work_dir.clone(),
         branch: r.branch.clone(),
         launch: r.launch.clone(),
+        temp_copy_complete: r.task_clean.temp_park_copy && r.pane.is_none(),
     }
 }
 
