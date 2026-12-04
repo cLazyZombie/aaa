@@ -452,12 +452,18 @@ fn bullet_start(text: &str) -> Option<&str> {
 }
 
 fn starts_with_short_id(item: &str) -> bool {
+    // `r-21140에서`처럼 한국어 조사는 ID 바로 뒤에 붙는다.
     let id = item
         .trim_start_matches('`')
-        .split(|c: char| !c.is_alphanumeric() && !matches!(c, '-' | '_'))
+        .split(|c: char| matches!(c, '가'..='힣') || (!c.is_alphanumeric() && !matches!(c, '-' | '_')))
         .next()
         .unwrap_or_default();
     id.chars().next().is_some_and(|prefix| crate::short_id_number(id, prefix).is_some())
+}
+
+fn is_key_description(text: &str) -> bool {
+    let Some((key, description)) = bullet_text(text).and_then(|item| item.split_once(": ")) else { return false };
+    matches!(key.as_bytes(), [b'J'..=b'Z']) && !description.trim().is_empty()
 }
 
 /// 짧은 ID로 시작하는 설명과 단어는 후보에서 뺀다. 잘못된 구두점이나 강조가 있는 선택지도 찾는다.
@@ -639,6 +645,7 @@ impl QuestionBlock {
             }
         }
         let (mut question, choice_range) = rich_question(unmark_leading(&self.text), &self.lines);
+        let body_separator = self.lines[..choice_range.start].iter().rposition(|line| line.trim().is_empty());
         let location = format!("{}번 질문", self.number);
         let mut issue = |line, fix: std::fmt::Arguments<'_>| format_issue(issues, line, &location, fix);
         let mut seen = [None; QUESTION_MAX];
@@ -668,6 +675,14 @@ impl QuestionBlock {
             };
             let index = (letter as u8 - b'A') as usize;
             let Some(first) = seen.get_mut(index) else {
+                // 선택지가 둘 이상 있고 빈 줄로 떨어진 앞 본문에서만 `J: 설명`을 키 설명으로 읽는다.
+                if question.choices.len() >= 2
+                    && !seen_choice
+                    && body_separator.is_some_and(|end| i < end)
+                    && is_key_description(text)
+                {
+                    continue;
+                }
                 issue(line, format_args!("선택지 글자는 A부터 I까지다. {letter}를 고치고 선택지를 9개 이하로 쓴다."));
                 continue;
             };

@@ -218,6 +218,37 @@ fn report_questions_keep_deploy_thread_list_in_body() {
 }
 
 #[test]
+fn report_questions_keep_short_id_with_particle_and_key_description_in_body() {
+    for body in [
+        "- 임시 파일 정리 범위를 확인한다.\n- r-21140에서 예전 임시 폴더에 프레임뿐 아니라 스크립트·패치도 있었다.",
+        "- J: 한 번 누르면 높이 들고 다시 누르면 내린다.\n- 가방: 횃불은 모두 한 칸에 하나다.\n\n![시안](library/poses.png)",
+    ] {
+        let report = format!("## Questions\n### 1. 진행\n{body}\n\n- A 진행\n- B 보류\n");
+        let parsed = parse_report_questions(&report);
+        let [question] = parsed.items.as_slice() else { panic!("{parsed:?}") };
+        assert_eq!(question.body.as_deref(), Some(body));
+        let choices: Vec<_> = question.choices.iter().map(|c| (c.letter.as_deref(), c.label.as_str())).collect();
+        assert_eq!(choices, [(Some("A"), "진행"), (Some("B"), "보류")]);
+        assert_eq!(parsed.warning, None, "{body}");
+    }
+}
+
+#[test]
+fn report_questions_diagnose_invalid_letters_at_the_choices() {
+    for (block, line) in [
+        ("- J: 중단\n- A 진행\n- B 보류", 3),
+        ("- A 진행\n- J: 중단\n- B 보류", 4),
+        ("- A 진행\n- B 보류\n\n- J: 중단", 6),
+        ("- J 중단\n\n- A 진행\n- B 보류", 3),
+        ("- J: 중단\n\n- A 진행", 3),
+    ] {
+        let parsed = parse_report_questions(&format!("## Questions\n### 1. 진행\n{block}\n"));
+        let warning = parsed.warning.unwrap();
+        assert!(warning.contains(&format!("{line}번 줄. 선택지 글자는 A부터 I까지다. J")), "{warning}");
+    }
+}
+
+#[test]
 fn report_questions_locate_malformed_choices_next_to_deploy_thread_list() {
     let report = include_str!("../../tests/fixtures/deploy-approval-questions.md");
     for wrong in ["C: 중단", "C-2030: 중단", "**C 중단", "T-2030: 중단", "t-2030x: 중단"] {
