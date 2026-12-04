@@ -233,9 +233,11 @@ mod tests {
         std::os::unix::fs::symlink(&lab, &escape).unwrap();
         assert!(check_managed_path(&good, None, &escape.join("new-thread")).is_err());
         assert!(!lab.join("new-thread").exists());
-        // 실제 경로가 디스크 root인 symlink도 root 설정으로 쓸 수 없다.
+        // 실제 경로가 디스크 root인 symlink도 root 설정으로 쓸 수 없다. 실험실과 같은 디스크의 root를 가리켜
+        // 실험실이 `/Volumes/<disk>` 아래여도 볼륨 소속 검사가 아니라 최상위 검사에 닿는다.
         let link = lab.join("root-link");
-        std::os::unix::fs::symlink("/", &link).unwrap();
+        let disk_root = mount_point(&lab.canonicalize().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&disk_root, &link).unwrap();
         assert!(initialize(&link, None).unwrap_err().to_string().contains("최상위"));
         std::fs::remove_dir_all(lab).unwrap();
     }

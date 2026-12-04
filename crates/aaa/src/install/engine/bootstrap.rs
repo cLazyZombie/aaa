@@ -194,6 +194,11 @@ mod tests {
         choices.from = None;
         choices.sha256 = None;
         choices.min_free_gb = Some(u32::MAX);
+        // `/Volumes/<disk>` 아래 작업 root는 볼륨을 지정해야 여유 검사에 닿는다(external_mount_required).
+        if let Some(volume) = aaa_test_support::macos_volume(&lab.0) {
+            choices.work_storage = None;
+            choices.work_mount = Some(volume.to_string_lossy().into_owned());
+        }
         choices.bin_path = Some(lab.0.join("bin/aaa").to_string_lossy().into_owned());
         let state = PathBuf::from(choices.state_dir.as_ref().unwrap());
         let before = tree(&lab.0);
