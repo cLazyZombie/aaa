@@ -1,3 +1,4 @@
+- t-2547 [macOS thread 임시 폴더의 디스크 판정 검증](testing-macos-thread-temp-t-2547.md)
 - t-2543 [thread 임시 디스크와 종료 정리 검증](testing-thread-temp-t-2543.md)
 - t-2527 [착지 보고의 미답 질문 검증](testing-landing-questions-t-2527.md)
 - t-2526 [Claude 빌드 감시 중 멈춤 알림 검증](testing-claude-monitor-stall-t-2526.md)

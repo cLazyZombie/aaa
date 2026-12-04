@@ -4,7 +4,20 @@ use std::path::Path;
 use anyhow::{Context, Result, ensure};
 
 pub(crate) fn check_temp_disk(root: &Path) -> Result<()> {
-    let (work, system) = disks(root)?;
+    #[cfg(target_os = "macos")]
+    {
+        let work = super::mount_point(root)?;
+        let system = super::mount_point(Path::new("/"))?;
+        check_mac_disks(root, &work, &system, disk_info)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let (work, system) = disks(root)?;
+        ensure_distinct_disks(&work, &system, root)
+    }
+}
+
+fn ensure_distinct_disks<T: PartialEq>(work: &[T], system: &[T], root: &Path) -> Result<()> {
     ensure!(
         !work.is_empty() && !system.is_empty() && work.iter().all(|disk| !system.contains(disk)),
         "임시 작업 디스크가 시스템 디스크와 분리되지 않았다: {}",
@@ -13,14 +26,10 @@ pub(crate) fn check_temp_disk(root: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(test, any(target_os = "macos", windows)))]
+#[cfg(all(test, windows))]
 #[test]
 fn thread_temp_system_disk_is_rejected_and_registered_disk_can_be_probed() {
-    #[cfg(target_os = "macos")]
-    let system = Path::new("/private/var");
-    #[cfg(windows)]
     let system_path = std::env::var_os("SystemRoot").unwrap();
-    #[cfg(windows)]
     let system = Path::new(&system_path);
     let rejected = check_temp_disk(system).unwrap_err().to_string();
     assert!(rejected.contains("시스템"), "{rejected}");
@@ -30,42 +39,56 @@ fn thread_temp_system_disk_is_rejected_and_registered_disk_can_be_probed() {
 }
 
 #[cfg(target_os = "macos")]
-fn disks(root: &Path) -> Result<(Vec<String>, Vec<String>)> {
-    let work = super::mount_point(root)?;
+fn check_mac_disks(
+    root: &Path,
+    work: &Path,
+    system: &Path,
+    info: impl Fn(&Path) -> Result<serde_json::Value>,
+) -> Result<()> {
     // APFS의 읽기 전용 부팅 쪽과 쓰기 볼륨은 같은 물리 저장 장치를 쓸 수 있다.
-    let system = super::mount_point(Path::new("/"))?;
     ensure!(work != system, "작업 볼륨이 시스템 볼륨이다: {}", root.display());
-    Ok((mac_disks(&work)?, mac_disks(&system)?))
+    let work = mac_whole_disks(work, &info)?;
+    let system = mac_whole_disks(system, &info)?;
+    // 가상 장치에서도 같은 전체 디스크를 공유하는지는 먼저 판정할 수 있다.
+    ensure_distinct_disks(&work, &system, root)?;
+    for disk in work.iter().chain(&system) {
+        let whole = info(Path::new(disk))?;
+        let apple_storage = whole["VirtualOrPhysical"] == "Unknown"
+            && whole["Internal"] == true
+            && whole["BusProtocol"] == "Apple Fabric"
+            && whole["DeviceTreePath"].as_str().is_some_and(|p| p.starts_with("IODeviceTree:"));
+        ensure!(
+            whole["VirtualOrPhysical"] == "Physical" || apple_storage,
+            "물리 장치를 확인할 수 없다: {disk} (VirtualOrPhysical: {})",
+            whole["VirtualOrPhysical"]
+        );
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
-fn mac_disks(mount: &Path) -> Result<Vec<String>> {
-    let volume = disk_info(mount)?;
-    let stores = volume["APFSPhysicalStores"].as_array();
-    let physical = match stores {
-        Some(stores) => {
-            let mut disks = Vec::new();
-            for store in stores {
-                let id = store["APFSPhysicalStore"].as_str().context("APFS 물리 장치 이름이 없다")?;
-                disks.push(whole_disk(&disk_info(Path::new(id))?)?);
-            }
-            disks
-        }
-        None => vec![whole_disk(&volume)?],
+fn mac_whole_disks(mount: &Path, info: &impl Fn(&Path) -> Result<serde_json::Value>) -> Result<Vec<String>> {
+    let parent = |device: &serde_json::Value| {
+        device["ParentWholeDisk"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .context("전체 디스크 식별자가 없다")
     };
-    Ok(physical)
-}
-
-#[cfg(target_os = "macos")]
-fn whole_disk(info: &serde_json::Value) -> Result<String> {
-    let disk = info["ParentWholeDisk"].as_str().context("물리 장치 식별자가 없다")?;
-    let whole = disk_info(Path::new(disk))?;
-    let apple_storage = whole["VirtualOrPhysical"] == "Unknown"
-        && whole["Internal"] == true
-        && whole["BusProtocol"] == "Apple Fabric"
-        && whole["DeviceTreePath"].as_str().is_some_and(|p| p.starts_with("IODeviceTree:"));
-    ensure!(whole["VirtualOrPhysical"] == "Physical" || apple_storage, "작업 볼륨의 물리 장치를 확인할 수 없다");
-    Ok(disk.into())
+    let volume = info(mount)?;
+    let Some(stores) = volume.get("APFSPhysicalStores") else { return Ok(vec![parent(&volume)?]) };
+    stores
+        .as_array()
+        .context("APFS 저장 장치 목록 형식이 다르다")?
+        .iter()
+        .map(|store| {
+            let id = store["APFSPhysicalStore"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .context("APFS 저장 장치 이름이 없다")?;
+            parent(&info(Path::new(id))?)
+        })
+        .collect()
 }
 
 #[cfg(target_os = "macos")]
@@ -98,6 +121,94 @@ fn disk_info(path: &Path) -> Result<serde_json::Value> {
     );
     write?;
     Ok(serde_json::from_slice(&json.stdout)?)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn check(work: Value, system: Value, devices: &[(&str, Value)]) -> Result<()> {
+        let root = Path::new("/work/project");
+        let work_mount = Path::new("/work");
+        check_mac_disks(root, work_mount, Path::new("/"), |path| {
+            if path == work_mount {
+                return Ok(work.clone());
+            }
+            if path == Path::new("/") {
+                return Ok(system.clone());
+            }
+            devices
+                .iter()
+                .find(|(id, _)| path == Path::new(id))
+                .map(|(_, info)| info.clone())
+                .with_context(|| format!("시험 장치 정보가 없다: {}", path.display()))
+        })
+    }
+
+    #[test]
+    fn thread_temp_rejects_shared_apfs_disk_even_in_a_vm() {
+        let err = check(
+            json!({"ParentWholeDisk": "disk3", "APFSPhysicalStores": [{"APFSPhysicalStore": "disk0s2"}]}),
+            json!({"ParentWholeDisk": "disk3", "APFSPhysicalStores": [{"APFSPhysicalStore": "disk0s2"}]}),
+            &[("disk0s2", json!({"ParentWholeDisk": "disk0"})), ("disk0", json!({"VirtualOrPhysical": "Virtual"}))],
+        )
+        .unwrap_err();
+        assert_eq!(err.to_string(), "임시 작업 디스크가 시스템 디스크와 분리되지 않았다: /work/project");
+    }
+
+    #[test]
+    fn thread_temp_rejects_overlap_through_any_apfs_store() {
+        let err = check(
+            json!({"ParentWholeDisk": "disk4", "APFSPhysicalStores": [
+                {"APFSPhysicalStore": "disk1s2"}, {"APFSPhysicalStore": "disk0s3"}
+            ]}),
+            json!({"ParentWholeDisk": "disk3", "APFSPhysicalStores": [{"APFSPhysicalStore": "disk0s2"}]}),
+            &[
+                ("disk1s2", json!({"ParentWholeDisk": "disk1"})),
+                ("disk0s3", json!({"ParentWholeDisk": "disk0"})),
+                ("disk0s2", json!({"ParentWholeDisk": "disk0"})),
+                ("disk1", json!({"VirtualOrPhysical": "Physical"})),
+                ("disk0", json!({"VirtualOrPhysical": "Physical"})),
+            ],
+        )
+        .unwrap_err();
+        assert_eq!(err.to_string(), "임시 작업 디스크가 시스템 디스크와 분리되지 않았다: /work/project");
+    }
+
+    #[test]
+    fn thread_temp_accepts_separate_physical_disk_on_apple_silicon() {
+        check(
+            json!({"ParentWholeDisk": "disk1"}),
+            json!({"APFSPhysicalStores": [{"APFSPhysicalStore": "disk0s2"}]}),
+            &[
+                ("disk0s2", json!({"ParentWholeDisk": "disk0"})),
+                ("disk1", json!({"VirtualOrPhysical": "Physical"})),
+                (
+                    "disk0",
+                    json!({
+                        "VirtualOrPhysical": "Unknown", "Internal": true,
+                        "BusProtocol": "Apple Fabric", "DeviceTreePath": "IODeviceTree:/storage"
+                    }),
+                ),
+            ],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn thread_temp_requires_physical_evidence_for_distinct_whole_disks() {
+        for (work, system) in [("Physical", "Virtual"), ("Virtual", "Physical"), ("Physical", "Unknown")] {
+            let err = check(
+                json!({"ParentWholeDisk": "disk1"}),
+                json!({"ParentWholeDisk": "disk0"}),
+                &[("disk1", json!({"VirtualOrPhysical": work})), ("disk0", json!({"VirtualOrPhysical": system}))],
+            )
+            .unwrap_err();
+            let (disk, kind) = if work == "Physical" { ("disk0", system) } else { ("disk1", work) };
+            assert_eq!(err.to_string(), format!("물리 장치를 확인할 수 없다: {disk} (VirtualOrPhysical: \"{kind}\")"));
+        }
+    }
 }
 
 #[cfg(windows)]
