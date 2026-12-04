@@ -26,6 +26,19 @@ pub fn fresh_token() -> String {
     token(&format!("{:?}", rand::random::<[u8; 32]>()))
 }
 
+/// macOS에서 실제 경로가 `/Volumes/<disk>` 아래면 그 볼륨. 설치는 그 아래 작업 root에 볼륨 지정을 요구하므로
+/// 실험실이 외장 작업 디스크의 임시 폴더에 생겨도 시험이 같은 계획을 만들게 한다. 그 밖의 OS·경로는 None.
+pub fn macos_volume(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let real = path.canonicalize().ok()?;
+    match real.strip_prefix("/Volumes").ok()?.components().next()? {
+        std::path::Component::Normal(disk) => Some(std::path::Path::new("/Volumes").join(disk)),
+        _ => None,
+    }
+}
+
 /// 일반 단어를 토큰으로 전달하면 원문을 오류에 남기지 않고 즉시 실패한다.
 pub fn assert_opaque(value: &str) {
     assert!(

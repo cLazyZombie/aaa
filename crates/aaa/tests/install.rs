@@ -20,6 +20,15 @@ impl Lab {
     fn new() -> Self {
         Self::in_dir(&std::env::temp_dir())
     }
+    /// 내장(internal) 작업 root를 그대로 써야 하는 경우. 임시 폴더가 macOS `/Volumes/<disk>` 아래면
+    /// `--work-storage internal`을 표현할 수 없어 내장 디스크의 `/tmp`에 둔다(파일 몇 개, 끝나면 지운다).
+    fn internal() -> Self {
+        if aaa_test_support::macos_volume(&std::env::temp_dir()).is_some() {
+            Self::in_dir(Path::new("/tmp"))
+        } else {
+            Self::new()
+        }
+    }
     fn in_dir(parent: &Path) -> Self {
         #[cfg(windows)]
         job::prepare_runner();
@@ -53,7 +62,15 @@ impl Lab {
         }
         out
     }
+    /// macOS `/Volumes/<disk>` 아래 작업 root는 그 볼륨을 `--work-mount`로 지정해야 한다(external_mount_required).
+    fn storage(&self) -> [String; 2] {
+        match aaa_test_support::macos_volume(&self.0) {
+            Some(volume) => ["--work-mount".into(), volume.to_string_lossy().into_owned()],
+            None => ["--work-storage".into(), "internal".into()],
+        }
+    }
     fn args(&self) -> Vec<String> {
+        let storage = self.storage();
         [
             "install",
             "--role",
@@ -68,8 +85,8 @@ impl Lab {
             "skip",
             "--work-root",
             self.0.join("작업 root").to_str().unwrap(),
-            "--work-storage",
-            "internal",
+            storage[0].as_str(),
+            storage[1].as_str(),
             // 기본 20GB 여유 검사는 러너의 남은 디스크에 따라 work_space_insufficient로 갈린다(10-28 macOS CI).
             "--min-free-gb",
             "0",
@@ -367,7 +384,7 @@ fn install_rejects_unmounted_storage_and_wrong_binary_without_changes() {
     let lab = Lab::new();
     let mount = lab.0.join("missing-volume");
     let mut args = lab.args();
-    let i = args.iter().position(|s| s == "--work-storage").unwrap();
+    let i = args.iter().position(|s| s == "--work-storage" || s == "--work-mount").unwrap();
     args.splice(i..i + 2, ["--work-mount".into(), mount.to_string_lossy().into_owned()]);
     args.push("--json".into());
     for leftover in [false, true] {
@@ -380,17 +397,18 @@ fn install_rejects_unmounted_storage_and_wrong_binary_without_changes() {
         assert_eq!(v["error"]["code"], "work_mount_unavailable");
         assert_eq!(snapshot(&lab.0), before);
     }
-    let file_root = lab.0.join("file-root");
+    let internal = Lab::internal();
+    let file_root = internal.0.join("file-root");
     std::fs::write(&file_root, "work-root must be a directory\n").unwrap();
-    let mut args = lab.args();
+    let mut args = internal.args();
     let at = args.iter().position(|s| s == "--work-root").unwrap() + 1;
     args[at] = file_root.to_string_lossy().into_owned();
     args.push("--json".into());
-    let before = snapshot(&lab.0);
-    let v = json(&lab.run(&args));
+    let before = snapshot(&internal.0);
+    let v = json(&internal.run(&args));
     assert_eq!(v["exit_code"], 2, "existing regular file is not a work-root");
     assert_eq!(v["error"]["code"], "work_root_not_directory");
-    assert_eq!(snapshot(&lab.0), before);
+    assert_eq!(snapshot(&internal.0), before);
     let binary = lab.0.join("candidate");
     std::fs::write(&binary, CANARY).unwrap();
     let mut args = lab.args();
