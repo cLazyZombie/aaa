@@ -1847,6 +1847,7 @@ async fn resolve_preserves_cleanup_followup_without_complete_deletion_evidence()
                 lab.h
                     .update_rec("p", "t-0001", |r| {
                         r.left_places.push(crate::park::LeftPlace {
+                            temp_copy_complete: false,
                             machine_id: "other".into(),
                             cwd: Some("/other/worktree".into()),
                             repo: None,

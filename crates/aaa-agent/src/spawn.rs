@@ -96,6 +96,16 @@ impl Agent {
             #[cfg(target_os = "macos")]
             spec.env.push((agy::sandbox_progress::ENV.into(), "1".into()));
         }
+        if crate::thread_temp::managed_run(&spec).is_some() {
+            let cfg = self.threads_cfg.lock().unwrap().clone();
+            // 실험실은 외장 디스크 없이도 OS별 실행·정리 계약을 확인한다.
+            let inspect_disk = std::env::var_os("AAA_TEST_BUILTINS").is_none();
+            spec = tokio::task::spawn_blocking(move || {
+                crate::thread_temp::prepare(&cfg, &mut spec, inspect_disk)?;
+                Ok::<_, anyhow::Error>(spec)
+            })
+            .await??;
+        }
         for (key, value) in &spec.env {
             aaa_common::redact::remember_env(key, value);
         }

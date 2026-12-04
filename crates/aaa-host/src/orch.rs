@@ -427,6 +427,9 @@ pub(crate) struct TaskClean {
     /// 마지막 사본 없이·집에 오지 않은 것을 버리고 끝냈다
     #[serde(default)]
     pub discard: bool,
+    /// 보류 후 다른 머신으로 옮기기 전에 그 자리의 마지막 사본을 다 받았는가.
+    #[serde(default)]
+    pub temp_park_copy: bool,
     #[serde(default)]
     pub judged_ms: Option<u64>,
     /// repo 머신 agent가 실제 origin/main의 조상으로 확인한 커밋.

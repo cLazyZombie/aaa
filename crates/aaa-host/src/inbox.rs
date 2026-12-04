@@ -748,6 +748,7 @@ impl Host {
 
     async fn tick(self: &Arc<Self>) {
         self.backup_pass_at(aaa_common::util::now_ms());
+        self.thread_temp_pass();
         self.refresh_usage();
         // Codex 인증은 만료 하루 전에 host가 미리 갱신한다(배경 작업, t-1688)
         self.account_refresh_pass();

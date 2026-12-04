@@ -108,6 +108,8 @@ pub(crate) fn import_legacy(state: &Path, root: &crate::work_root::RootInfo) -> 
     preparation::import_legacy(state, root)
 }
 
+pub(crate) use preparation::owns_placement;
+
 fn view(name: &str, p: &Profile, builtin: bool) -> ProfileView {
     ProfileView {
         name: name.to_string(),

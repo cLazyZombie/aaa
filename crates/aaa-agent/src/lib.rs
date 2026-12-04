@@ -51,6 +51,7 @@ pub mod review;
 mod selfcheck;
 mod settings_jobs;
 mod shell_chat;
+mod thread_temp;
 mod turn_reply;
 pub use selfcheck::start_selfcheck;
 mod slash;

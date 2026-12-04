@@ -129,6 +129,7 @@ mod tasks;
 mod text;
 mod thread_read;
 mod thread_stall;
+mod thread_temp;
 mod transitions;
 mod trust_screen;
 pub mod usage;
