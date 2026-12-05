@@ -17,6 +17,7 @@ pub(crate) mod login;
 const MAX_SETTINGS_BYTES: u64 = 1 << 20;
 pub(crate) const QUERY_TIMEOUT: Duration = Duration::from_secs(15);
 pub(crate) const HOOK_GROUP: &str = "aaa-agy";
+pub(crate) const REGISTRATION_UNREADABLE: &str = "실행 머신의 agy 구독 설정을 읽지 못했다";
 
 /// macOS agy sandbox는 소켓과 작업 폴더 쓰기를 거부할 수 있다. 시스템 임시 폴더의 진행 값만 공식 hook이 회수한다.
 #[cfg(target_os = "macos")]
@@ -206,9 +207,17 @@ pub(crate) fn hooks_ready(home: &Path, cwd: Option<&Path>, exe: &Path) -> bool {
     hook_file(&home.join(".gemini/config/hooks.json")).is_some_and(|v| v.get(HOOK_GROUP) == Some(&expected))
 }
 
-pub(crate) fn matches_account(account: Option<&aaa_config::AgyAccount>, payload: &Value) -> bool {
-    let Some(email) = payload.get("email").and_then(Value::as_str).filter(|s| !s.is_empty()) else { return false };
-    account.is_some_and(|a| aaa_config::AgyAccount::hash_login(email).eq_ignore_ascii_case(&a.login_sha256))
+pub(crate) fn status_email(payload: &Value) -> Option<&str> {
+    payload.get("email")?.as_str().map(str::trim).filter(|email| !email.is_empty())
+}
+
+pub(crate) fn verify_login(cfg: &crate::threads::ThreadsConfig, email: &str) -> Result<(), &'static str> {
+    let account = cfg.fresh().map_err(|_| REGISTRATION_UNREADABLE)?.agy.ok_or("실행 머신에 등록한 agy 구독이 없다")?;
+    if aaa_config::AgyAccount::hash_login(email).eq_ignore_ascii_case(&account.login_sha256) {
+        Ok(())
+    } else {
+        Err("agy 로그인이 등록한 개인 구독과 다르다")
+    }
 }
 
 pub(crate) fn quota_sample(session: &str, payload: &Value, at_ms: u64) -> Option<AgyQuotaSample> {
@@ -281,7 +290,7 @@ pub(crate) fn status_conversation(payload: &Value) -> Option<&str> {
 }
 
 pub(crate) fn ready_context(payload: &Value) -> bool {
-    payload.get("email").and_then(Value::as_str).is_some_and(|s| !s.is_empty())
+    status_email(payload).is_some()
         && payload.pointer("/sandbox/enabled").and_then(Value::as_bool) == Some(true)
         && payload.get("tool_confirmation_pending").and_then(Value::as_bool) != Some(true)
         && payload.get("cycle_mode").and_then(Value::as_str).is_none_or(str::is_empty)
@@ -289,9 +298,6 @@ pub(crate) fn ready_context(payload: &Value) -> bool {
 }
 
 pub(crate) fn status_activity(payload: &Value) -> Option<(&'static str, Option<&'static str>)> {
-    if payload.get("product")?.as_str()? != "antigravity" {
-        return None;
-    }
     let state = payload.get("agent_state")?.as_str()?;
     match state {
         "authenticating" => Some(("agy_starting", Some("Google 로그인 확인 중"))),

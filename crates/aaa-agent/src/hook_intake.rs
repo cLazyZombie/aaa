@@ -263,7 +263,15 @@ impl Agent {
         payload: &serde_json::Value,
         now: u64,
     ) {
-        let matches_account = agy::matches_account(self.threads_cfg.lock().unwrap().agy.as_ref(), payload);
+        if payload["product"].as_str() != Some("antigravity") {
+            return;
+        }
+        let email = agy::status_email(payload);
+        let account_error = email.and_then(|email| {
+            let cfg = self.threads_cfg.lock().unwrap().clone();
+            agy::verify_login(&cfg, email).err()
+        });
+        let matches_account = email.is_some() && account_error.is_none();
         if matches_account
             && self.host_agy_quota.load(std::sync::atomic::Ordering::Relaxed)
             && let Some(sample) = agy::quota_sample(session, payload, now)
@@ -282,16 +290,12 @@ impl Agent {
                 self.send_host(&LinkMsg::Event(AgentEvent::AgyQuota(sample))).await;
             }
         }
-        let Some((mut kind, mut message)) = agy::status_activity(payload) else { return };
-        let has_identity = payload.get("email").and_then(serde_json::Value::as_str).is_some_and(|s| !s.is_empty());
-        if has_identity && !matches_account {
-            kind = "error";
-            message = Some("agy 로그인이 등록한 개인 구독과 다르다");
-        }
+        let activity = account_error.map(|message| ("error", Some(message))).or_else(|| agy::status_activity(payload));
+        let Some((mut kind, mut message)) = activity else { return };
         let id = agy::status_conversation(payload);
         let resume = argv.windows(2).find_map(|pair| (pair[0] == "--conversation").then_some(pair[1].as_str()));
         let root = self.harness_started.lock().unwrap().get(session).cloned();
-        if has_identity && !matches_account {
+        if account_error.is_some() {
             // 등록한 계정이 아니면 대화 ID와 입력 접수도 넘기지 않는다.
             self.harness_started.lock().unwrap().remove(session);
             self.progress.lock().unwrap().entry(session.into()).or_default().agy_initial_receipt = None;

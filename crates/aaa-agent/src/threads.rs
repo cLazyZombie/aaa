@@ -95,12 +95,17 @@ impl ThreadsConfig {
             .flatten()
             .map(|s| format!("aaa:{}:{}", s.owner, hex::encode(Sha256::digest(real.as_os_str().as_encoded_bytes())))))
     }
-    /// 지금 agent.toml의 머신별 덮어쓰기·호환 profile로 바꾼 설정. 읽지 못하면 그 까닭이 오류다(옛 값으로 띄우지 않는다).
+    /// 지금 agent.toml의 머신별 덮어쓰기·호환 profile·agy 등록으로 바꾼 설정.
     pub fn fresh(&self) -> Result<ThreadsConfig> {
         let Some(dir) = &self.config_dir else { return Ok(self.clone()) };
         let loaded = aaa_config::load_agent(dir)
             .map_err(|e| anyhow::anyhow!("이 머신 agent.toml을 읽지 못했다:\n{}", e.render()))?;
-        Ok(ThreadsConfig { profiles: loaded.config.profiles, harnesses: loaded.config.harnesses, ..self.clone() })
+        Ok(ThreadsConfig {
+            profiles: loaded.config.profiles,
+            harnesses: loaded.config.harnesses,
+            agy: loaded.config.agy,
+            ..self.clone()
+        })
     }
 }
 
