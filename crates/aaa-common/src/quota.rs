@@ -9,6 +9,22 @@ pub const FRESH_MS: u64 = 120_000;
 pub const UNKNOWN_RESET_MS: u64 = 600_000;
 pub const CLOCK_SKEW_MS: u64 = 30_000;
 
+/// 같은 host 안에서 등록 별칭·로그인이 같은지만 대조한다. 디코딩한 로그인 해시는 agent에 남는다.
+pub fn agy_account_tag(match_key: &str, subscription: &str, login_sha256: &str) -> Option<[u8; 32]> {
+    use ring::hmac;
+
+    let (mut key, mut login) = ([0; 32], [0; 32]);
+    hex::decode_to_slice(match_key, &mut key).ok()?;
+    hex::decode_to_slice(login_sha256, &mut login).ok()?;
+    let key = hmac::Key::new(hmac::HMAC_SHA256, &key);
+    let mut mac = hmac::Context::with_key(&key);
+    mac.update(b"agy-usage-account-v1\0");
+    mac.update(subscription.as_bytes());
+    mac.update(&[0]);
+    mac.update(&login);
+    mac.sign().as_ref().try_into().ok()
+}
+
 pub fn freshness(w: &QuotaWindow, now: u64) -> QuotaFreshness {
     if !valid(w)
         || w.observed_at_ms > now.saturating_add(CLOCK_SKEW_MS)
@@ -99,6 +115,20 @@ pub fn codex(v: &Value, now: u64) -> Vec<QuotaWindow> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn agy_account_tag_is_scoped_to_host_alias_and_login() {
+        let key = "31".repeat(32);
+        let other_key = "32".repeat(32);
+        let login = "ab".repeat(32);
+        let other_login = "cd".repeat(32);
+        let tag = super::agy_account_tag(&key, "personal", &login).unwrap();
+        assert_eq!(super::agy_account_tag(&key, "personal", &login.to_ascii_uppercase()), Some(tag));
+        assert_ne!(super::agy_account_tag(&key, "other", &login), Some(tag));
+        assert_ne!(super::agy_account_tag(&other_key, "personal", &login), Some(tag));
+        assert_ne!(super::agy_account_tag(&key, "personal", &other_login), Some(tag));
+        assert!(super::agy_account_tag(&key, "personal", "invalid").is_none());
+    }
+
     use super::*;
     use serde_json::json;
     #[test]

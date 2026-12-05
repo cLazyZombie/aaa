@@ -5,12 +5,14 @@ use std::sync::Mutex;
 
 use aaa_common::{quota, util};
 use aaa_proto::{
-    AGY_SUBSCRIPTION_PREFIX, AGY_USAGE_FEATURE, AgentRequest, AgentResponse, AgyMachineUsage, QuotaWindow,
-    UsageProblem, UsageWindow, UsageWindowKind,
+    AGY_SUBSCRIPTION_PREFIX, AGY_USAGE_ACCOUNT_FEATURE, AGY_USAGE_FEATURE, AgentRequest, AgentResponse,
+    AgyMachineUsage, QuotaWindow, SecretText, UsageProblem, UsageWindow, UsageWindowKind,
 };
 
 use crate::usage::{FRESH_MS, RETRY_MS, min_refresh_ms};
 use crate::{AgentConn, Host, MachineRt};
+
+const ACCOUNT_KEY_META: &str = "agy-usage-account-key-v1";
 
 #[derive(Default)]
 pub(crate) struct AgyUsage {
@@ -21,6 +23,7 @@ pub(crate) struct AgyUsage {
 struct Entry {
     generation: u64,
     subscription: String,
+    account_tag: Option<[u8; 32]>,
     attempted_at: u64,
     checked_at: Option<u64>,
     windows: Vec<QuotaWindow>,
@@ -32,6 +35,7 @@ struct Target {
     machine: String,
     subscription: String,
     supported: bool,
+    account_match: bool,
     conn: Option<AgentConn>,
 }
 
@@ -47,6 +51,7 @@ impl Target {
             machine: m.name.clone(),
             subscription: subscription.into(),
             supported: m.features.iter().any(|f| f == AGY_USAGE_FEATURE),
+            account_match: m.features.iter().any(|f| f == AGY_USAGE_ACCOUNT_FEATURE),
             conn: m.conn.clone(),
         })
     }
@@ -85,8 +90,12 @@ impl Target {
             })
             .collect();
         windows.sort_by_key(|w| w.kind != UsageWindowKind::Session);
+        let key = entry.and_then(|e| e.account_tag).map_or_else(
+            || format!("agy:{}:{}", self.mid, self.subscription),
+            |tag| format!("agy:account:{}:{}", self.subscription, hex::encode(tag)),
+        );
         AgyMachineUsage {
-            key: format!("agy:{}:{}", self.mid, self.subscription),
+            key,
             machine: self.machine.clone(),
             subscription: self.subscription.clone(),
             windows,
@@ -115,29 +124,63 @@ fn due(entry: &Entry, now: u64, refresh: bool) -> bool {
     now.saturating_sub(entry.attempted_at) >= interval
 }
 
-async fn read(target: &Target, conn: &AgentConn) -> Result<Vec<QuotaWindow>, UsageProblem> {
-    match conn.request(AgentRequest::AgyUsage { subscription: target.subscription.clone() }).await {
-        Ok(AgentResponse::AgyUsage { problem: Some(problem), .. }) => Err(problem),
-        Ok(AgentResponse::AgyUsage { windows, problem: None })
+async fn read(
+    target: &Target,
+    conn: &AgentConn,
+    match_key: Option<SecretText>,
+) -> (Option<[u8; 32]>, Result<Vec<QuotaWindow>, UsageProblem>) {
+    let match_requested = match_key.is_some();
+    let request = AgentRequest::AgyUsage { subscription: target.subscription.clone(), match_key };
+    match conn.request(request).await {
+        Ok(AgentResponse::AgyUsage { problem: Some(problem), account_tag, .. }) => {
+            (account_tag.filter(|_| match_requested), Err(problem))
+        }
+        Ok(AgentResponse::AgyUsage { windows, problem: None, account_tag })
             if !windows.is_empty()
                 && windows.len() <= 2
                 && windows.iter().all(|w| kind(w).is_some() && quota::valid(w))
                 && (windows.len() == 1 || windows[0].duration_mins != windows[1].duration_mins) =>
         {
-            Ok(windows)
+            (account_tag.filter(|_| match_requested), Ok(windows))
         }
         Err(error) => {
             tracing::warn!(machine = %target.machine, code = ?error.code, "agy usage agent 응답 실패");
-            Err(UsageProblem::Failed)
+            (None, Err(UsageProblem::Failed))
         }
         _ => {
             tracing::warn!(machine = %target.machine, "agy usage agent 응답 형식 오류");
-            Err(UsageProblem::Failed)
+            (None, Err(UsageProblem::Failed))
         }
     }
 }
 
+pub(super) fn newest_per_account(mut report: Vec<AgyMachineUsage>) -> Vec<AgyMachineUsage> {
+    report.sort_by(|a, b| {
+        a.key
+            .cmp(&b.key)
+            .then_with(|| b.checked_at.cmp(&a.checked_at))
+            .then_with(|| (a.problem.is_some(), &a.machine).cmp(&(b.problem.is_some(), &b.machine)))
+    });
+    report.dedup_by(|a, b| a.key == b.key);
+    report.sort_by(|a, b| (a.problem.is_some(), &a.machine).cmp(&(b.problem.is_some(), &b.machine)));
+    report
+}
+
 impl Host {
+    fn agy_account_match_key(&self) -> anyhow::Result<SecretText> {
+        if let Some(key) = self.db.meta(ACCOUNT_KEY_META)? {
+            return Ok(SecretText(key));
+        }
+        let key = hex::encode(rand::random::<[u8; 32]>());
+        if self.db.insert_meta(ACCOUNT_KEY_META, &key)? {
+            return Ok(SecretText(key));
+        }
+        self.db
+            .meta(ACCOUNT_KEY_META)?
+            .map(SecretText)
+            .ok_or_else(|| anyhow::anyhow!("저장한 Gemini 계정 일치 키를 읽지 못했다"))
+    }
+
     fn agy_usage_targets(&self) -> Vec<Target> {
         self.inner.lock().unwrap().machines.iter().filter_map(|(mid, m)| Target::new(mid, m)).collect()
     }
@@ -153,18 +196,24 @@ impl Host {
                 .filter(|t| t.supported && t.conn.is_some() && t.entry(&entries).is_none_or(|e| due(e, now, refresh)))
                 .collect()
         };
+        let match_key = reads.iter().any(|t| t.account_match).then(|| self.agy_account_match_key()).and_then(|key| {
+            key.inspect_err(|error| tracing::warn!(%error, "Gemini 계정 일치 확인 키를 준비하지 못했다")).ok()
+        });
+        let match_key = match_key.as_ref();
         let finished = futures_util::future::join_all(reads.into_iter().map(|target| async move {
             let conn = target.conn.as_ref().expect("조회 대상은 연결되어 있다");
-            (target, conn.generation, read(target, conn).await)
+            let key = match_key.filter(|_| target.account_match).cloned();
+            let (account_tag, result) = read(target, conn, key).await;
+            (target, conn.generation, account_tag, result, util::now_ms())
         }))
         .await;
         let targets = self.agy_usage_targets();
         let now = util::now_ms();
-        let (mut report, changed) = {
+        let (report, changed) = {
             let mut entries = self.agy_usage.entries.lock().unwrap();
             entries.retain(|mid, entry| targets.iter().any(|t| &t.mid == mid && t.subscription == entry.subscription));
             let mut changed = Vec::new();
-            for (target, generation, result) in finished {
+            for (target, generation, account_tag, result, received_at) in finished {
                 let current = targets.iter().any(|t| {
                     t.mid == target.mid
                         && t.subscription == target.subscription
@@ -173,11 +222,14 @@ impl Host {
                 if !current {
                     continue;
                 }
-                let previous = entries
-                    .remove(&target.mid)
-                    .filter(|e| e.subscription == target.subscription && e.generation == generation);
+                let previous = entries.remove(&target.mid).filter(|e| {
+                    e.subscription == target.subscription
+                        && e.generation == generation
+                        && account_tag.is_none_or(|tag| e.account_tag == Some(tag))
+                });
+                let account_tag = account_tag.or_else(|| previous.as_ref().and_then(|e| e.account_tag));
                 let (windows, checked_at, problem) = match result {
-                    Ok(windows) => (windows, Some(now), None),
+                    Ok(windows) => (windows, Some(received_at), None),
                     Err(problem) => {
                         let (old, checked_at) = previous.map(|e| (e.windows, e.checked_at)).unwrap_or_default();
                         (old, checked_at, Some(problem))
@@ -188,7 +240,8 @@ impl Host {
                     Entry {
                         generation,
                         subscription: target.subscription.clone(),
-                        attempted_at: now,
+                        account_tag,
+                        attempted_at: received_at,
                         checked_at,
                         windows,
                         problem,
@@ -212,7 +265,6 @@ impl Host {
                 self.thread_changed(&pane);
             }
         }
-        report.sort_by(|a, b| (a.problem.is_some(), &a.machine).cmp(&(b.problem.is_some(), &b.machine)));
         report
     }
 
@@ -284,6 +336,7 @@ mod tests {
         let mut features = vec![format!("{AGY_SUBSCRIPTION_PREFIX}personal")];
         if supported {
             features.push(AGY_USAGE_FEATURE.into());
+            features.push(AGY_USAGE_ACCOUNT_FEATURE.into());
         }
         host.agent_connected(
             &AgentHello {
@@ -308,9 +361,9 @@ mod tests {
         (conn, frames)
     }
 
-    async fn reply(frames: &mut FrameOut, conn: &AgentConn, used: Option<f64>) {
+    async fn reply(frames: &mut FrameOut, conn: &AgentConn, used: Option<f64>, login: &str) {
         let (_, frame) = frames.recv().await.unwrap();
-        let LinkMsg::Req { id, body: AgentRequest::AgyUsage { subscription }, .. } =
+        let LinkMsg::Req { id, body: AgentRequest::AgyUsage { subscription, match_key }, .. } =
             serde_json::from_slice(&frame).unwrap()
         else {
             panic!("Gemini 한도 조회를 기대했다");
@@ -329,8 +382,48 @@ mod tests {
                 resets_at_ms: Some(now + 600_000),
             })
             .collect();
-        let response = AgentResponse::AgyUsage { windows, problem: used.is_none().then_some(UsageProblem::Expired) };
+        let hash = aaa_config::AgyAccount::hash_login(login);
+        let account_tag = quota::agy_account_tag(&match_key.unwrap().0, &subscription, &hash);
+        assert!(account_tag.is_some());
+        let response =
+            AgentResponse::AgyUsage { windows, problem: used.is_none().then_some(UsageProblem::Expired), account_tag };
         conn.pending.lock().unwrap().remove(&id).unwrap().send(Outcome::Ok(response)).unwrap();
+    }
+
+    #[test]
+    fn one_account_uses_the_newest_observed_machine_and_keeps_other_accounts() {
+        let sample = |key: &str, machine: &str, observed: Option<&str>, used_percent: f64| AgyMachineUsage {
+            key: key.into(),
+            machine: machine.into(),
+            subscription: "personal".into(),
+            windows: observed
+                .into_iter()
+                .map(|at| UsageWindow {
+                    kind: UsageWindowKind::Week,
+                    scope: None,
+                    used_percent,
+                    resets_at: None,
+                    starts_at: None,
+                    observed_at: Some(at.into()),
+                    problem: None,
+                })
+                .collect(),
+            problem: observed.is_none().then_some(UsageProblem::Failed),
+            checked_at: observed.map(str::to_owned),
+        };
+        let old = "2026-12-05T01:08:42.000Z";
+        let new = "2026-12-05T01:10:42.000Z";
+        let report = newest_per_account(vec![
+            sample("account", "mac-a", Some(old), 3.0),
+            sample("account", "mac-b", Some(new), 4.0),
+            sample("account", "mac-c", None, 0.0),
+            sample("other-account", "mac-d", Some(old), 18.0),
+        ]);
+        assert_eq!(report.len(), 2);
+        assert_eq!(report[0].machine, "mac-b");
+        assert_eq!(report[0].windows[0].used_percent, 4.0);
+        assert_eq!(report[0].checked_at.as_deref(), Some(new));
+        assert_eq!(report[1].machine, "mac-d");
     }
 
     #[tokio::test]
@@ -345,16 +438,19 @@ mod tests {
         let (_old, _old_frames) = connect(&host, "old", "mac-c", false);
         let (report, (), ()) = tokio::join!(
             host.refresh_agy_usage(false),
-            reply(&mut a_frames, &a, Some(18.0)),
-            reply(&mut b_frames, &b, Some(57.0)),
+            reply(&mut a_frames, &a, Some(18.0), "a@example.com"),
+            reply(&mut b_frames, &b, Some(57.0), "b@example.com"),
         );
+        let report = newest_per_account(report);
         assert_eq!(report.len(), 3);
         assert_eq!(report[0].windows[0].used_percent, 18.0);
         assert_eq!(report[1].windows[0].used_percent, 57.0);
         assert_eq!(report[2].problem, Some(UsageProblem::Unsupported));
-        assert_eq!(host.refresh_agy_usage(false).await, report);
+        assert_eq!(newest_per_account(host.refresh_agy_usage(false).await), report);
+        assert_ne!(report[0].key, report[1].key);
+        assert!(report[0].key.starts_with("agy:account:personal:"));
         host.agy_usage.entries.lock().unwrap().get_mut("machine-a").unwrap().attempted_at = 0;
-        let (after, ()) = tokio::join!(host.refresh_agy_usage(false), reply(&mut a_frames, &a, None));
+        let (after, ()) = tokio::join!(host.refresh_agy_usage(false), reply(&mut a_frames, &a, None, "a@example.com"));
         let previous = after.iter().find(|u| u.machine == "mac-a").unwrap();
         assert_eq!(previous.windows[0].used_percent, 18.0);
         assert_eq!(previous.windows[0].observed_at, report[0].windows[0].observed_at);

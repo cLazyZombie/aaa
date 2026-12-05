@@ -3,58 +3,71 @@
 use std::{io, path::Path, process::Stdio, time::Duration};
 
 use aaa_common::{child_process::TokioCommandExt as _, util};
-use aaa_proto::{QuotaWindow, UsageProblem};
+use aaa_proto::{AgentResponse, QuotaWindow, SecretText, UsageProblem};
 use tokio::io::AsyncReadExt as _;
 
 const MAX_OUTPUT: u64 = 16 * 1024;
 
 impl crate::Agent {
-    pub(crate) async fn read_agy_usage(
+    pub(crate) async fn agy_usage(
         &self,
         subscription: &str,
+        match_key: Option<&SecretText>,
         wait: Duration,
-    ) -> Result<Vec<QuotaWindow>, UsageProblem> {
+    ) -> AgentResponse {
         let cfg = self.threads_cfg.lock().unwrap().clone();
-        if cfg.agy.as_ref().is_none_or(|account| account.subscription != subscription) {
-            return Err(UsageProblem::Unsupported);
-        }
-        let cfg = cfg.fresh().map_err(|error| {
-            tracing::warn!(%error, "agy usage 실행 설정을 읽지 못했다");
-            UsageProblem::Failed
-        })?;
-        let harness = cfg.harnesses.get("agy").ok_or(UsageProblem::Unsupported)?;
-        aaa_config::profile_edit::validate_agy_command(&harness.command).map_err(|_| UsageProblem::Unsupported)?;
-        let home = aaa_config::paths::home();
-        crate::agy::check_local_settings(&home).map_err(|error| {
-            tracing::warn!(%error, "agy usage 개인 구독 설정 확인 실패");
-            UsageProblem::Failed
-        })?;
-        let wait = wait.min(crate::agy::QUERY_TIMEOUT);
-        let (status, stdout, stderr) = tokio::time::timeout(wait, run(&harness.command[0], &home))
-            .await
-            .map_err(|_| {
-                tracing::warn!(timeout_ms = wait.as_millis(), "agy usage 시간 초과");
-                UsageProblem::Failed
-            })?
-            .map_err(|error| {
-                tracing::warn!(%error, "agy usage 실행 또는 출력 읽기 실패");
-                UsageProblem::Failed
-            })?;
-        if stdout.len() as u64 > MAX_OUTPUT || stderr.len() as u64 > MAX_OUTPUT {
-            tracing::warn!("agy usage 출력 크기 초과");
-            return Err(UsageProblem::Failed);
-        }
-        if !status.success() {
-            tracing::warn!(%status, "agy usage 명령 실패");
-            return Err(command_problem(&stdout, &stderr));
-        }
-        let windows = std::str::from_utf8(&stdout).map(|text| parse(text, util::now_ms())).unwrap_or_default();
-        if windows.is_empty() {
-            tracing::warn!("agy usage 출력에 유효한 Gemini 한도가 없다");
-            return Err(command_problem(&stdout, &stderr));
-        }
-        Ok(windows)
+        let registered = cfg.agy.as_ref().filter(|account| account.subscription == subscription);
+        let account_tag = registered
+            .zip(match_key)
+            .and_then(|(account, key)| aaa_common::quota::agy_account_tag(&key.0, subscription, &account.login_sha256));
+        let (windows, problem) = match registered {
+            Some(_) => match read_usage(&cfg, wait).await {
+                Ok(windows) => (windows, None),
+                Err(problem) => (Vec::new(), Some(problem)),
+            },
+            None => (Vec::new(), Some(UsageProblem::Unsupported)),
+        };
+        AgentResponse::AgyUsage { windows, problem, account_tag }
     }
+}
+
+async fn read_usage(cfg: &crate::threads::ThreadsConfig, wait: Duration) -> Result<Vec<QuotaWindow>, UsageProblem> {
+    let cfg = cfg.fresh().map_err(|error| {
+        tracing::warn!(%error, "agy usage 실행 설정을 읽지 못했다");
+        UsageProblem::Failed
+    })?;
+    let harness = cfg.harnesses.get("agy").ok_or(UsageProblem::Unsupported)?;
+    aaa_config::profile_edit::validate_agy_command(&harness.command).map_err(|_| UsageProblem::Unsupported)?;
+    let home = aaa_config::paths::home();
+    crate::agy::check_local_settings(&home).map_err(|error| {
+        tracing::warn!(%error, "agy usage 개인 구독 설정 확인 실패");
+        UsageProblem::Failed
+    })?;
+    let wait = wait.min(crate::agy::QUERY_TIMEOUT);
+    let (status, stdout, stderr) = tokio::time::timeout(wait, run(&harness.command[0], &home))
+        .await
+        .map_err(|_| {
+            tracing::warn!(timeout_ms = wait.as_millis(), "agy usage 시간 초과");
+            UsageProblem::Failed
+        })?
+        .map_err(|error| {
+            tracing::warn!(%error, "agy usage 실행 또는 출력 읽기 실패");
+            UsageProblem::Failed
+        })?;
+    if stdout.len() as u64 > MAX_OUTPUT || stderr.len() as u64 > MAX_OUTPUT {
+        tracing::warn!("agy usage 출력 크기 초과");
+        return Err(UsageProblem::Failed);
+    }
+    if !status.success() {
+        tracing::warn!(%status, "agy usage 명령 실패");
+        return Err(command_problem(&stdout, &stderr));
+    }
+    let windows = std::str::from_utf8(&stdout).map(|text| parse(text, util::now_ms())).unwrap_or_default();
+    if windows.is_empty() {
+        tracing::warn!("agy usage 출력에 유효한 Gemini 한도가 없다");
+        return Err(command_problem(&stdout, &stderr));
+    }
+    Ok(windows)
 }
 
 async fn run(exe: &str, home: &Path) -> io::Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>)> {

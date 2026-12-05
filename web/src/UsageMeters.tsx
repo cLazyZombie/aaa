@@ -198,9 +198,9 @@ export function UsageMeters() {
   const shown = report
     ? orderProviders(usageEntries(report), settings.usageOrder).filter((usage) => !settings.usageHidden.includes(usage.key))
     : [];
-  const agy = report?.agy ?? [];
-  const legacyChips = agy.filter(usage => !report?.agy_machines?.some(machine => machine.subscription === usage.subscription));
-  const length = shown.length + legacyChips.length;
+  const legacy = (report?.agy ?? []).filter(usage =>
+    !report?.agy_machines?.some(machine => machine.subscription === usage.subscription && machine.machine === usage.machine));
+  const length = shown.length + legacy.length;
   if (!settings.showUsage || length === 0) return null;
   const gemini = shown.find(usage => usage.id === "agy");
   const limit = length > MAX_CHIPS && !gemini ? MAX_CHIPS - 1 : MAX_CHIPS;
@@ -208,7 +208,7 @@ export function UsageMeters() {
   if (gemini && !visible.some(usage => usage.id === "agy")) visible[limit - 1] = gemini;
   const chips = [
     ...visible.map(usage => <Chip key={usage.key} usage={usage} now={now} count={count} glance={settings.usageGlance} />),
-    ...legacyChips.map(usage => <span key={`agy:${usage.subscription}`} className="usage-chip" data-provider="agy" title={usage.subscription}>
+    ...legacy.map(usage => <span key={`agy:${usage.subscription}`} className="usage-chip" data-provider="agy" title={usage.subscription}>
       <AgentMark agent="agy" size={14} /><span className="usage-chip-value">{usage.subscription}</span>
     </span>),
   ].slice(0, limit);
@@ -218,7 +218,7 @@ export function UsageMeters() {
       const window = glanceWindow(usage, settings.usageGlance);
       return `${usageName(usage)} ${window ? meterText(window, count) : usageProblemLabel(usage)}${usage.problem ? ` (${usageProblemText(usage)})` : ""}`;
     }),
-    ...legacyChips.map(usage => `${AGY_LABEL} ${usage.subscription}`),
+    ...legacy.map(usage => `${AGY_LABEL} ${usage.subscription}`),
   ].join(", ");
 
   return (
@@ -259,7 +259,7 @@ export function UsageMeters() {
           {shown.map((usage) => (
             <Provider key={usage.key} usage={usage} now={now} count={count} />
           ))}
-          {agy.map(usage => <AgyQuota key={usage.subscription} usage={usage} now={now} count={count} />)}
+          {legacy.map(usage => <AgyQuota key={usage.subscription} usage={usage} now={now} count={count} />)}
         </div>
       )}
     </div>
