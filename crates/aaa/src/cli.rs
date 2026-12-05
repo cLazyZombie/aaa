@@ -256,6 +256,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             AccountCmd::Login { name, harness, email } => {
                 front(json, FrontRequest::AccountLogin { name, harness, email: email.map(aaa_proto::SecretText) })
             }
+            AccountCmd::AgyLogin { machine } => crate::agy_login::run(machine, json),
             AccountCmd::Email { name, email } => {
                 front(json, FrontRequest::AccountEmail { name, email: aaa_proto::SecretText(email) })
             }

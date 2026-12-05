@@ -6,14 +6,15 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub(super) type Pending = Arc<Mutex<HashMap<String, PendingResponse>>>;
 
-pub(super) enum WorkFileReply {
-    List,
-    Read,
+pub(super) enum ExactReply {
+    WorkList,
+    WorkRead,
+    AgyLogin,
 }
 
 pub(crate) struct PendingResponse {
     pub(super) tx: oneshot::Sender<Outcome<AgentResponse>>,
-    pub(super) work_file: Option<WorkFileReply>,
+    pub(super) exact: Option<ExactReply>,
     pub(super) input_pane: Option<String>,
 }
 
@@ -22,12 +23,13 @@ pub(super) type InputWatch = Arc<tokio::sync::watch::Sender<bool>>;
 pub(super) type InputWatches = Arc<Mutex<HashMap<String, std::sync::Weak<tokio::sync::watch::Sender<bool>>>>>;
 
 impl PendingResponse {
-    /// 같은 FileChunk라도 작업 상태 전송만 원본 hash를 검증한다. 파일 보기는 계속 가린다.
+    /// 작업 파일·OAuth 링크는 대응하는 직접 응답에서만 원본을 보존한다.
     pub(super) fn preserves(&self, response: &AgentResponse) -> bool {
         matches!(
-            (&self.work_file, response),
-            (Some(WorkFileReply::List), AgentResponse::WorkFiles { .. } | AgentResponse::MissionFiles { .. })
-                | (Some(WorkFileReply::Read), AgentResponse::FileChunk { .. })
+            (&self.exact, response),
+            (Some(ExactReply::WorkList), AgentResponse::WorkFiles { .. } | AgentResponse::MissionFiles { .. })
+                | (Some(ExactReply::WorkRead), AgentResponse::FileChunk { .. })
+                | (Some(ExactReply::AgyLogin), AgentResponse::AgyLogin { .. })
         )
     }
 
@@ -142,9 +144,10 @@ impl AgentConn {
         }
         let disconnected = || ErrorBody::new(ErrorCode::AgentDisconnected, "agent 연결이 끊겼다");
         let (otx, mut orx) = oneshot::channel();
-        let work_file = match &body {
-            AgentRequest::WorkFileList { .. } | AgentRequest::MissionStateList { .. } => Some(WorkFileReply::List),
-            AgentRequest::WorkFileRead { .. } | AgentRequest::MissionStateRead { .. } => Some(WorkFileReply::Read),
+        let exact = match &body {
+            AgentRequest::WorkFileList { .. } | AgentRequest::MissionStateList { .. } => Some(ExactReply::WorkList),
+            AgentRequest::WorkFileRead { .. } | AgentRequest::MissionStateRead { .. } => Some(ExactReply::WorkRead),
+            AgentRequest::AgyLogin { .. } => Some(ExactReply::AgyLogin),
             _ => None,
         };
         let msg = LinkMsg::Req { id: id.clone(), deadline_ms: Some(wait.as_millis() as u64), body };
@@ -174,7 +177,7 @@ impl AgentConn {
                     watches.remove(pane);
                 }
             }
-            pending.insert(id.clone(), PendingResponse { tx: otx, work_file, input_pane });
+            pending.insert(id.clone(), PendingResponse { tx: otx, exact, input_pane });
         }
         let _pending = PendingRequest { pending: self.pending.clone(), id: id.clone() };
         let mut timed_out = false;

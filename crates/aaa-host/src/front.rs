@@ -3,6 +3,8 @@
 //!
 //! 연결 하나가 front 하나다. 「지금 쓰는 화면」(lease)은 이 연결에 묶이고, 다른 front가 입력하면 옮겨 가며, 연결이 끝나면 풀린다.
 
+mod agy_login;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -37,7 +39,7 @@ fn response_for_version(
 pub(crate) fn res_frame_within(id: String, result: Result<FrontResponse, ErrorBody>, max: usize) -> Vec<u8> {
     // library는 웹 파일 전송과 같은 저장 bytes다. binary·이미 가린 사본을 다시 치환하지 않는다.
     let clean = match result {
-        Ok(chunk @ FrontResponse::LibraryChunk { .. }) => Ok(chunk),
+        Ok(exact @ (FrontResponse::LibraryChunk { .. } | FrontResponse::AgyLogin { .. })) => Ok(exact),
         other => aaa_common::redact::json(other)
             .unwrap_or_else(|_| Err(ErrorBody::new(ErrorCode::Unavailable, "응답 가림 실패로 전송을 거부했다"))),
     };
@@ -422,6 +424,7 @@ async fn serve_conn(host: Arc<Host>, tx: FrameTx, mut rx: impl FrontIn, conn: Co
         })
     };
     let mut waits: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+    let mut agy_login = agy_login::Login::default();
     let result: Result<()> = async {
         loop {
             let Some(b) = rx.next_control().await? else { return Ok(()) };
@@ -434,6 +437,14 @@ async fn serve_conn(host: Arc<Host>, tx: FrameTx, mut rx: impl FrontIn, conn: Co
                 ReqFrame::Other => continue,
             };
             match body {
+                FrontRequest::AgyLogin { machine, action } => {
+                    let result = if role == DeviceRole::Local && actor.starts_with("local:") && !in_session(&actor) {
+                        Box::pin(agy_login.call(&host, &actor, machine.as_deref(), action)).await
+                    } else {
+                        Err(ErrorBody::new(ErrorCode::Forbidden, "agy 로그인은 host의 일반 터미널에서 한다"))
+                    };
+                    tx.control(res_frame(id, result)).await?;
+                }
                 body @ FrontRequest::ThreadAnswer { .. } if proto.minor < 132 => {
                     let FrontRequest::ThreadAnswer { project, thread, .. } = &body else { unreachable!() };
                     let needs_letters = host.load(project, thread).is_ok_and(|rec| rec.questions.iter().enumerate().any(|(n, q)| {
@@ -513,6 +524,7 @@ async fn serve_conn(host: Arc<Host>, tx: FrameTx, mut rx: impl FrontIn, conn: Co
         t.abort();
     }
     host.front_gone(&front.id);
+    Box::pin(agy_login.close()).await;
     result
 }
 

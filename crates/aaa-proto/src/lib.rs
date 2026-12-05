@@ -127,6 +127,8 @@ pub fn typescript_bindings() -> String {
         AccountStartView::decl(&cfg),
         AccountLoginView::decl(&cfg),
         AccountLoginPrompt::decl(&cfg),
+        AgyLoginAction::decl(&cfg),
+        AgyLoginState::decl(&cfg),
         Version::decl(&cfg),
         B64::decl(&cfg),
         ErrorCode::decl(&cfg),

@@ -217,6 +217,9 @@ impl Agent {
                 return;
             }
             AgentRequest::MachineLabel { name } => self.machine_label(&name),
+            AgentRequest::AgyLogin { id, action } => {
+                Box::pin(self.agy_login(&id, action)).await.map(|login| AgentResponse::AgyLogin { login })
+            }
             AgentRequest::AccountQuota { session, generation } => self
                 .quota_snapshot(&session, &generation)
                 .map(|snapshot| AgentResponse::AccountQuota { snapshot })

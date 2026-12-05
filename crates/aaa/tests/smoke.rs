@@ -177,18 +177,159 @@ fn pty_smoke_remote_agent_over_tls() {
     let mut lab = Lab::new();
     let h = lab.node("h", Some(&host_toml(true)));
     let b = lab.node("b", None);
-    lab.spawn("host", &h, &["host"]);
+    let addr = start_and_enroll_remote(&mut lab, &h, &b);
+    lab.spawn("agent", &b, &["agent", "--host", &addr, "--name", "remote1"]);
+    wait_for("원격 agent 연결", T, || h.connected("remote1").then_some(()));
+    check_panes(&lab, &h, "remote1");
+}
+
+fn start_and_enroll_remote(lab: &mut Lab, h: &Node, b: &Node) -> String {
+    lab.spawn("host", h, &["host"]);
     let st = wait_for("host 준비", T, || h.json(&["status"]).ok());
     let addr = st["agent_listen"].as_str().expect("agent_listen").to_string();
 
     h.ok(&["machine", "enroll", "--open", "5m"]);
-    let (_, mut out) = lab.spawn_piped("enroll", &b, &["agent", "enroll", &addr, "--name", "remote1"]);
+    let (_, mut out) = lab.spawn_piped("enroll", b, &["agent", "enroll", &addr, "--name", "remote1"]);
     let line = read_line_containing(&mut out, "--code");
     let code = line.split("--code").nth(1).unwrap().trim().to_string();
     h.ok(&["machine", "approve", "remote1", "--code", &code]);
     assert!(lab.wait_exit("enroll", T).success(), "enroll 실패: {}", lab.log("enroll"));
 
-    lab.spawn("agent", &b, &["agent", "--host", &addr, "--name", "remote1"]);
-    wait_for("원격 agent 연결", T, || h.connected("remote1").then_some(()));
-    check_panes(&lab, &h, "remote1");
+    addr
+}
+
+#[cfg(unix)]
+#[test]
+fn agy_login_and_new_worker_share_the_remote_agents_native_sign_in() {
+    use aaa_common::child_process::StdCommandExt as _;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::Path;
+
+    let mut lab = Lab::new();
+    let profiles = r#"
+[profiles.gemini]
+harness = "agy"
+model = "example-low"
+effort = "low"
+"#;
+    let host = lab.node("h", Some(&format!("{}{profiles}", host_toml(true))));
+    let remote = lab.node("b", None);
+    let home = lab.root.join("remote-home");
+    let settings = home.join(".gemini/antigravity-cli");
+    fs::create_dir_all(&settings).unwrap();
+    fs::write(settings.join("settings.json"), r#"{"toolPermission":"strict","useG1Credits":false}"#).unwrap();
+    let expected = "operator@example.com";
+    let wrong = "other@example.com";
+    let code = aaa_test_support::token("agy-login-code");
+    let wrong_code = aaa_test_support::token("agy-other-code");
+    let url = "https://accounts.google.com/o/oauth2/auth?redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=fixture";
+    let source = lab.root.join("agy-source");
+    let exe = lab.root.join("agy");
+    fs::write(
+        &source,
+        format!(
+            r#"#!/bin/sh
+set -eu
+case "$1" in
+  acp)
+    [ "$#" -eq 2 ] && [ "$2" = "--login" ] || exit 3
+    printf 'Open this link in a browser to log in with Google: %s\n' '{url}' >&2
+    IFS= read -r code
+    case "$code" in
+      '{code}') printf '%s' '{expected}' > "$HOME/agy-fixture-account" ;;
+      '{wrong_code}') printf '%s' '{wrong}' > "$HOME/agy-fixture-account" ;;
+      *) exit 4 ;;
+    esac
+    printf 'Logged in as %s.\n' "$(cat "$HOME/agy-fixture-account")"
+    ;;
+  models)
+    [ "$(cat "$HOME/agy-fixture-account")" = '{expected}' ]
+    printf 'example-low\tExample Low\n'
+    ;;
+  --model)
+    [ "$(cat "$HOME/agy-fixture-account")" = '{expected}' ]
+    printf 'agy fixture reused sign-in\n'
+    IFS= read -r input
+    ;;
+  *) exit 5 ;;
+esac
+"#
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(std::process::Command::new("cp").args([&source, &exe]).status_guarded().unwrap().success());
+    let cfg = remote.cfg.join("agent.toml");
+    let hash = aaa_config::AgyAccount::hash_login(expected);
+    fs::write(
+        &cfg,
+        format!(
+            "{}\n[harnesses.agy]\ncommand = [{exe:?}]\n[agy]\nsubscription = \"gemini-personal\"\nlogin_sha256 = \"{hash}\"\n",
+            fs::read_to_string(&cfg).unwrap()
+        ),
+    )
+    .unwrap();
+    let hooks = remote.cmd(&["integration", "install", "agy"]).env("HOME", &home).capture_output().unwrap();
+    assert!(hooks.status.success(), "{}", String::from_utf8_lossy(&hooks.stderr));
+    let addr = start_and_enroll_remote(&mut lab, &host, &remote);
+    let mut agent = remote.cmd(&["agent", "--host", &addr, "--name", "remote1"]);
+    agent.env("HOME", &home);
+    for key in ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI", "AGY_ADC_AUTH"] {
+        agent.env_remove(key);
+    }
+    let mut watch = lab::watch::HostWatch::new(&host, T);
+    lab.spawn_command("agent", agent);
+    watch.wait_diag("실행 머신 연결", |s| s.connected("remote1").then_some(()), || lab.log("agent"));
+    let args = ["account", "agy-login", "--machine", "remote1"];
+    let terminal = |answer: &str| {
+        let mut command = lab::terminal_command(Path::new(lab::BIN));
+        command.args(args);
+        command.env("AAA_CONFIG_DIR", &host.cfg);
+        command.env("AAA_STATE_DIR", &host.state);
+        command.env("TERM", "xterm-256color");
+        command.env_remove("AAA_SESSION_ID");
+        command.env_remove("AAA_HOOK_SOCK");
+        lab::Terminal::spawn(command).read_raw(&args, &[("Google 일회용 코드", answer)], T)
+    };
+    let denied = host.cmd(&args).capture_output().unwrap();
+    assert!(!denied.status.success());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("표준 입력이 터미널이 아니다"));
+
+    let cancelled = terminal("\x1b");
+    assert!(cancelled.contains("agy 로그인을 취소했다"), "{cancelled}");
+    assert!(!home.join("agy-fixture-account").exists());
+    let mismatch = terminal(&format!("{wrong_code}\r"));
+    assert!(mismatch.contains("등록한 구독과 다른 Google 계정"), "{mismatch}");
+    assert!(!mismatch.contains(wrong) && !mismatch.contains(&wrong_code));
+    let signed_in = terminal(&format!("{code}\r"));
+    assert!(signed_in.contains(url) && signed_in.contains("선택한 머신의 agy 로그인을 확인했다"), "{signed_in}");
+    assert!(!signed_in.contains(expected) && !signed_in.contains(&code));
+    assert_eq!(fs::read_to_string(home.join("agy-fixture-account")).unwrap(), expected);
+    let accounts = host.ok(&["account", "list"]);
+    assert_eq!(accounts["accounts"].as_array().unwrap().len(), 0);
+
+    host.ok(&["project", "create", "demo"]);
+    host.ok(&["machine", "workspaces", "remote1", "--allow", "작업 폴더"]);
+    let task = lab.root.join("task.md");
+    fs::write(&task, "로그인 재사용 확인").unwrap();
+    let started = host.ok(&[
+        "thread",
+        "start",
+        "demo",
+        "--title",
+        "agy 로그인 확인",
+        "--profile",
+        "gemini",
+        "--kind",
+        "dir",
+        "--machine",
+        "remote1",
+        "--task-file",
+        task.to_str().unwrap(),
+    ]);
+    let pane = started["pane"].as_str().expect("agy worker pane");
+    host.wait_output(pane, "agy fixture reused sign-in", T);
+    assert!(!lab.log("host").contains(&code) && !lab.log("agent").contains(&code));
+    assert!(!lab.log("host").contains(url) && !lab.log("agent").contains(url));
 }

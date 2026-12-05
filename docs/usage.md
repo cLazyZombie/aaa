@@ -494,7 +494,7 @@ native 표시가 없고 기존 화면 감지를 유지한다. 현재 Codex는 �
 
 ## Gemini worker
 
-각 실행 머신에서 agent를 돌리는 OS 사용자가 Google의 공식 Antigravity CLI를 설치하고 Google 계정으로 로그인한다.
+각 실행 머신에서 agent를 돌리는 OS 사용자에게 Google의 공식 Antigravity CLI가 필요하다.
 같은 구독으로 묶을 머신에는 같은 계정으로 로그인한다. CLI의 기본 실행 모드와 request-review 또는 strict 도구 승인 모드를 쓰고
 Use AI Credits를 끈다. 계정에 AI Credit Overages가 있으면 Never로 둔다. [CLI 설치와 로그인](https://antigravity.google/docs/getting-started?tab=cli) · [AI 크레딧](https://antigravity.google/docs/cli/credits)
 
@@ -514,6 +514,21 @@ aaa service restart --role agent
 `agent.local.toml`에 같은 값을 덮는 항목이 있으면 그 항목을 먼저 확인한다.
 계정 대조는 머신 안에서 끝난다. `integration install agy`는 다른 hook 그룹과 함께 쓸 수 있고,
 aaa hook을 제거할 때는 `aaa integration uninstall agy`를 실행한다. 서비스로 실행하지 않는 agent는 실행한 방식으로 다시 시작한다.
+
+host의 aaa 세션 밖 터미널에서 실행 머신을 골라 공식 Google 로그인을 열 수 있다.
+선택한 머신은 `agy acp --login`을 지원하는 공식 CLI와 위 머신 설정이 있어야 한다.
+
+```sh
+aaa account agy-login --machine mac-a
+```
+
+터미널에 나온 링크를 브라우저에서 열어 해당 머신에 등록한 Google 계정으로 로그인하고, 완료 화면의 일회용 코드를 터미널에 붙여 넣는다.
+공식 agy가 실행 머신에서도 브라우저를 열 수 있다.
+Esc 또는 Ctrl+C로 취소할 수 있다. 선택한 머신의 aaa에 진행 중인 agy 작업이나 로그인이 있으면 먼저 마친다.
+공식 CLI가 실행 머신의 현재 로그인을 저장하고 갱신하며 그 머신의 새 작업이 재사용한다.
+다른 계정으로 로그인했다는 오류가 나오면 등록한 계정으로 다시 로그인한다. CLI는 브라우저 링크와 일회용 코드만 그 연결에서 중계하고,
+계정 대조는 실행 머신에서 수행한다. 로그인 URL과 코드, Google 계정 주소는 pane과 작업 기록에 들어가지 않는다.
+다른 실행 머신에도 같은 구독을 연결하려면 그 머신을 선택해 로그인한다.
 
 프로필은 host 머신의 aaa 세션 밖 터미널에서 한 번 등록한다. 먼저 host에서도 위와 같이 agy를 설정하고
 `agy models` 출력의 첫 열에서 모델 ID를 고른다. 지정한 effort는 ID 끝과 맞아야 한다.

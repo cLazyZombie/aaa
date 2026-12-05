@@ -13,6 +13,13 @@ impl Agent {
         mut spec: SpawnSpec,
         credential: Option<aaa_proto::AccountCredential>,
     ) -> Result<SessionInfo> {
+        let _agy_start = if spec.harness.as_deref() == Some("agy") && spec.role.is_some() {
+            let gate = self.agy_start_gate.lock().await;
+            anyhow::ensure!(!self.agy_login_active(), "이 머신에서 agy 로그인이 진행 중이다");
+            Some(gate)
+        } else {
+            None
+        };
         if let Some(c) = &credential {
             aaa_common::redact::remember_auth(&c.harness, &c.secret.0);
         }

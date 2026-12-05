@@ -45,6 +45,11 @@ pub(super) enum AccountCmd {
         #[arg(long)]
         email: Option<String>,
     },
+    /// 선택한 실행 머신의 공식 agy에 로그인한다(aaa 세션 밖 터미널)
+    AgyLogin {
+        #[arg(long)]
+        machine: String,
+    },
     /// 실행 인증과 별도로 Claude 사용량 조회에 로그인한다.
     UsageLogin {
         name: String,

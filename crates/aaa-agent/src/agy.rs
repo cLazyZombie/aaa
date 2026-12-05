@@ -12,6 +12,8 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+pub(crate) mod login;
+
 const MAX_SETTINGS_BYTES: u64 = 1 << 20;
 pub(crate) const QUERY_TIMEOUT: Duration = Duration::from_secs(15);
 pub(crate) const HOOK_GROUP: &str = "aaa-agy";
@@ -149,6 +151,10 @@ pub(crate) fn check_local_settings(home: &Path) -> Result<()> {
     file.take(MAX_SETTINGS_BYTES + 1).read_to_end(&mut data).context("agy settings.json 읽기 실패")?;
     ensure!(data.len() as u64 <= MAX_SETTINGS_BYTES, "agy settings.json이 너무 크다");
     check_settings(&data)?;
+    check_login_environment()
+}
+
+fn check_login_environment() -> Result<()> {
     for key in ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI", "AGY_ADC_AUTH"] {
         ensure!(
             std::env::var_os(key).is_none_or(|v| v.is_empty()),

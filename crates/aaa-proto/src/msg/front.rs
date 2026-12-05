@@ -98,6 +98,13 @@ pub enum FrontRequest {
     AccountLoginCancel {
         id: String,
     },
+    /// FRONT_API 1.200. 머신은 Start에서만 지정하며, 인증은 같은 로컬 CLI 연결에 묶는다.
+    AgyLogin {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        machine: Option<String>,
+        action: crate::AgyLoginAction,
+    },
     /// FRONT_API 1.79. 다시 로그인에 다른 메일이 들어왔을 때(`mismatch`) 고른다: `switch`면 이 별칭을 새 메일 인증으로 바꾸고,
     /// 아니면 새 인증을 버리고 옛 인증을 남긴다(`kept`). 조작 기기와 host의 세션 밖 CLI만
     AccountLoginConfirm {
@@ -2174,6 +2181,7 @@ impl FrontRequest {
         matches!(
             self,
             FrontRequest::AccountImport { .. }
+                | FrontRequest::AgyLogin { .. }
                 | FrontRequest::WebPublishPort { .. }
                 | FrontRequest::AccountRemove { .. }
                 | FrontRequest::DebugInput { .. }
@@ -2225,6 +2233,9 @@ pub enum FrontResponse {
     },
     AccountLogin {
         login: crate::AccountLoginView,
+    },
+    AgyLogin {
+        login: crate::AgyLoginState,
     },
     InputEvents {
         events: Vec<crate::InputEvent>,
