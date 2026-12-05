@@ -60,7 +60,7 @@ impl Db {
              CREATE INDEX IF NOT EXISTS threads_pane
                ON threads(CASE WHEN json_valid(data) THEN json_extract(data, '$.pane') END);
              CREATE TABLE IF NOT EXISTS agy_slots(
-               subscription TEXT PRIMARY KEY, machine TEXT NOT NULL, run TEXT NOT NULL UNIQUE, pane TEXT UNIQUE);
+               subscription TEXT NOT NULL, machine TEXT NOT NULL, run TEXT NOT NULL PRIMARY KEY, pane TEXT UNIQUE);
              CREATE TABLE IF NOT EXISTS flow_events(
                project TEXT NOT NULL, seq INTEGER NOT NULL, at_ms INTEGER NOT NULL, boot_id TEXT NOT NULL,
                kind TEXT NOT NULL, thread TEXT, role TEXT, profile TEXT, machine TEXT, evidence TEXT,
@@ -122,6 +122,18 @@ impl Db {
              CREATE TRIGGER IF NOT EXISTS web_originals_asks_delete AFTER DELETE ON asks BEGIN
                DELETE FROM web_link_originals WHERE kind='asks' AND row_id=OLD.rowid; END;",
         )?;
+        // 기존 실행과 기동 중인 작업의 구독 귀속을 보존하며 구독별 실행 한도를 푼다.
+        if conn.prepare("SELECT 1 FROM pragma_table_info('agy_slots') WHERE name='subscription' AND pk=1")?.exists([])?
+        {
+            conn.execute_batch(
+                "ALTER TABLE agy_slots RENAME TO agy_slots_old;
+                 CREATE TABLE agy_slots(
+                   subscription TEXT NOT NULL, machine TEXT NOT NULL, run TEXT NOT NULL PRIMARY KEY, pane TEXT UNIQUE);
+                 INSERT INTO agy_slots(subscription,machine,run,pane)
+                   SELECT subscription,machine,run,pane FROM agy_slots_old;
+                 DROP TABLE agy_slots_old;",
+            )?;
+        }
         // 감시 사건은 thread 없이 repo를 가진다. 옛 DB와 함께 읽는 추가 열이다.
         if !conn.prepare("SELECT 1 FROM pragma_table_info('flow_events') WHERE name='repo'")?.exists([])? {
             conn.execute("ALTER TABLE flow_events ADD COLUMN repo TEXT", [])?;

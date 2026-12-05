@@ -3,6 +3,18 @@
 use super::*;
 
 impl Host {
+    fn retire_agy_pane(&self, machine_id: &str, info: &SessionInfo) {
+        if info.harness.as_deref() != Some("agy") || info.state.is_running() {
+            return;
+        }
+        self.agy_quota.forget_pane(&info.id);
+        if matches!(info.state, SessionState::Exited { .. } | SessionState::Interrupted)
+            && let Err(error) = self.db.remove_agy_pane(machine_id, &info.id)
+        {
+            tracing::warn!("종료된 agy의 구독 귀속 삭제 실패: {error:#}");
+        }
+    }
+
     // ───────────── agent 연결 ─────────────
 
     pub fn next_gen(&self) -> u64 {
@@ -69,7 +81,13 @@ impl Host {
             m.health_sent = None;
             m.last_seen_ms = Some(util::now_ms());
             let ids: std::collections::HashSet<_> = hello.sessions.iter().map(|s| s.id.clone()).collect();
-            i.panes.retain(|id, p| p.machine_id != hello.machine_id || ids.contains(id));
+            i.panes.retain(|id, p| {
+                let keep = p.machine_id != hello.machine_id || ids.contains(id);
+                if !keep && p.info.harness.as_deref() == Some("agy") {
+                    self.agy_quota.forget_pane(id);
+                }
+                keep
+            });
             for s in &hello.sessions {
                 let p = i.panes.entry(s.id.clone()).or_insert_with(|| PaneRt {
                     machine_id: hello.machine_id.clone(),
@@ -108,6 +126,9 @@ impl Host {
                 .collect();
         }
         self.bump();
+        for session in &hello.sessions {
+            self.retire_agy_pane(&hello.machine_id, session);
+        }
         for id in exited {
             self.spawn_close_exited(id, hello.machine_id.clone());
         }
@@ -266,12 +287,7 @@ impl Host {
             aaa_common::diagnostic::ignored(p.events.send(PaneEvent::State), "수신자가 끝난 뒤에도 현재 작업은 마친다");
             exited
         };
-        if info.harness.as_deref() == Some("agy")
-            && matches!(info.state, SessionState::Exited { .. } | SessionState::Interrupted)
-            && let Err(error) = self.db.release_agy_pane(machine_id, &info.id)
-        {
-            tracing::warn!("종료된 agy의 구독 자리 반환 실패: {error:#}");
-        }
+        self.retire_agy_pane(machine_id, &info);
         if closing {
             self.spawn_close_exited(info.id.clone(), machine_id.to_string());
         }

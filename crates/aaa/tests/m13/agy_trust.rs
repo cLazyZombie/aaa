@@ -6,14 +6,15 @@ const LOGIN: &str = "operator@example.com";
 /// 실제 CLI와 같은 순서로 신뢰 창, 상태줄 오류, 배너가 남은 입력창을 그린다.
 /// PTY에서 본문이 상자에 보일 때까지 Enter를 받지 않고, 받은 줄의 hook을 실제로 실행한다.
 const HARNESS: &str = r#"#!/usr/bin/env python3
-import json, os, subprocess, sys, tty
+import json, os, subprocess, sys, tty, uuid
+from pathlib import Path
 
 if sys.argv[1:] == ["models"]:
     print("test-high\tTest High")
     sys.exit(0)
 assert "--sandbox" in sys.argv and "--dangerously-skip-permissions" in sys.argv
 tty.setraw(0)
-conversation = "5d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+conversation = str(uuid.uuid4())
 
 def hook(name, payload):
     subprocess.run([@BIN@, "hook", "--agent", name, json.dumps(payload)], check=True, stdout=subprocess.DEVNULL)
@@ -43,7 +44,9 @@ while True:
     draft += chunk
     draw(banner, rule, "> " + draft.decode(), rule, "     Gemini 4 Neon · high")
 line = draft.decode()
-assert line == ".aaa/demo-" + os.environ["AAA_THREAD"] + "/brief.md를 읽고 그대로 하라.", line
+brief = ".aaa/demo-" + os.environ["AAA_THREAD"] + "/brief.md"
+assert line == brief + "를 읽고 그대로 하라.", line
+assert Path(brief).read_text(encoding="utf-8")
 hook("agy-pre-invocation", {"conversationId": conversation, "lastUserInput": line})
 status("working")
 draw("fixture: brief received", "─── esc to cancel")
@@ -61,39 +64,53 @@ fn agy_yolo_delivers_brief_after_user_answers_worktree_trust() {
     agy_trust_case("user");
 }
 
-fn agy_trust_case(trust_screens: &str) {
-    let (w, env) = world_files(
-        &format!(
-            "\n[safety.demo]\nyolo = true\ntrust_screens = {trust_screens:?}\nthread_profiles = [\"gemini\"]\n[profiles.gemini]\nagent = \"agy\"\nmodel = \"test-high\"\neffort = \"high\"\n"
-        ),
-        Some(BRIEF_SETTLE_MS),
-        true,
-        |root| vec![("HOME".into(), path_str(&root.join("agy-home")).into())],
-    );
-    let home = w.lab.root.join("agy-home");
+fn configure_home(home: &Path) {
     let settings = home.join(".gemini/antigravity-cli");
     std::fs::create_dir_all(&settings).unwrap();
     std::fs::write(settings.join("settings.json"), r#"{"toolPermission":"request-review","useG1Credits":false}"#)
         .unwrap();
-    aaa_agent::integration::configure_agy(&home, Path::new(lab::BIN), false).unwrap();
+    aaa_agent::integration::configure_agy(home, Path::new(lab::BIN), false).unwrap();
+}
 
-    let exe = w.scripts.join("agy");
+fn install_harness(exe: &Path) {
     let harness = HARNESS
         .replace("@BIN@", &serde_json::to_string(lab::BIN).unwrap())
         .replace("@LOGIN@", &LOGIN.to_ascii_uppercase());
-    std::fs::write(&exe, harness).unwrap();
-    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let conf = w.h.cfg.join("agent.toml");
+    std::fs::write(exe, harness).unwrap();
+    std::fs::set_permissions(exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn register_subscription(node: &Node, exe: &Path, login: &str) {
+    let conf = node.cfg.join("agent.toml");
     let base = std::fs::read_to_string(&conf).unwrap();
-    let re_register = trust_screens == "coordinator";
-    let initial_login = if re_register { "previous@example.com" } else { LOGIN };
-    let login_hash = aaa_config::AgyAccount::hash_login(initial_login);
+    let login_hash = aaa_config::AgyAccount::hash_login(login);
     std::fs::write(
         conf,
         format!("{base}\n[harnesses.agy]\ncommand = [{exe:?}]\n[agy]\nsubscription = \"test-personal\"\nlogin_sha256 = {login_hash:?}\n"),
     )
     .unwrap();
+}
 
+fn agy_world(trust_screens: &str, with_repo: bool, login: &str) -> (World, Vec<(String, String)>) {
+    let (w, env) = world_files(
+        &format!(
+            "\n[safety.demo]\nyolo = true\ntrust_screens = {trust_screens:?}\nthread_profiles = [\"gemini\"]\n[profiles.gemini]\nagent = \"agy\"\nmodel = \"test-high\"\neffort = \"high\"\n"
+        ),
+        Some(BRIEF_SETTLE_MS),
+        with_repo,
+        |root| vec![("HOME".into(), path_str(&root.join("agy-home")).into())],
+    );
+    configure_home(&w.lab.root.join("agy-home"));
+    let exe = w.scripts.join("agy");
+    install_harness(&exe);
+    register_subscription(&w.h, &exe, login);
+    (w, env)
+}
+
+fn agy_trust_case(trust_screens: &str) {
+    let re_register = trust_screens == "coordinator";
+    let initial_login = if re_register { "previous@example.com" } else { LOGIN };
+    let (w, env) = agy_world(trust_screens, true, initial_login);
     let w = world_start(w, env);
     let task = w.task("agy-trust.txt", "agy 신뢰 승인 뒤 전달 확인");
     let worker = w.start(&[
@@ -131,4 +148,71 @@ fn agy_trust_case(trust_screens: &str) {
     w.wait_show("agy가 입력 접수 사건을 보냈다", id, |v| v["brief"] == "delivered");
     let already = w.h.json(&["thread", "brief", "demo", id]).expect_err("이미 전달했다");
     assert!(already.contains("이미 brief를 받았다"), "{already}");
+}
+
+#[test]
+fn agy_shared_subscription_delivers_briefs_on_same_machine_and_after_remote_unpark() {
+    let (w, env) = agy_world("coordinator", false, LOGIN);
+    let mut w = world_start(w, env);
+    let remote = w.enroll_remote();
+    let remote_home = w.lab.root.join("agy-home-b");
+    configure_home(&remote_home);
+    register_subscription(&remote, &w.scripts.join("agy"), LOGIN);
+    let mut watch = HostWatch::new(&w.h, T);
+    w.lab.spawn_env(
+        "agentB",
+        &remote,
+        &["agent", "--host", &w.addr, "--name", "labB"],
+        &[("HOME", path_str(&remote_home))],
+    );
+    watch.wait("labB 연결", |s| s.connected("labB").then_some(()));
+    w.h.ok(&["machine", "workspaces", "labB", "--allow", "작업 폴더"]);
+    w.h.ok(&["project", "set", "demo", "max_parallel_threads", "2"]);
+
+    let start = |title: &str, task: &str| {
+        w.start(&["--title", title, "--machine", "labA", "--profile", "gemini", "--kind", "dir", "--task-file", task])
+    };
+    let accept = |worker: &Value| {
+        let id = worker["id"].as_str().unwrap();
+        let pane = worker["pane"].as_str().unwrap();
+        w.wait_show("agy 신뢰 창", id, |v| v["agent"]["activity"] == "question");
+        w.h.ok(&["thread", "keys", "demo", id, "enter"]);
+        w.h.wait_output(pane, "fixture: brief received", T);
+        w.wait_show("agy brief 전달", id, |v| v["brief"] == "delivered");
+    };
+    let keeper = start("첫 작업", &w.task("first-agy.md", "동시 실행 중인 첫 작업"));
+    accept(&keeper);
+    let worker = start("이어 갈 작업", &w.task("second-agy.md", "다른 머신에서 이어 갈 두 번째 작업"));
+    accept(&worker);
+    let keeper_pane = keeper["pane"].as_str().unwrap();
+    assert_eq!(w.h.pane(keeper_pane)["state"], "running");
+    assert_eq!(keeper["machine"], "labA");
+    assert_eq!(worker["machine"], "labA");
+
+    let id = worker["id"].as_str().unwrap();
+    let parked = w.h.ok(&["thread", "park", "demo", id, "--now"]);
+    assert_eq!(parked["status"], "parked");
+    let resumed = w.h.ok(&["thread", "unpark", "demo", id, "--machine", "labB"]);
+    assert_eq!(resumed["machine"], "labB");
+    assert_ne!(resumed["pane"], worker["pane"]);
+    accept(&resumed);
+    assert_eq!(w.h.pane(keeper_pane)["state"], "running");
+
+    let third_task = w.task("third-agy.md", "프로젝트 한도 확인");
+    let denied =
+        w.h.json(&[
+            "thread",
+            "start",
+            "demo",
+            "--title",
+            "초과 작업",
+            "--profile",
+            "gemini",
+            "--kind",
+            "dir",
+            "--task-file",
+            &third_task,
+        ])
+        .expect_err("프로젝트 한도에 도달했다");
+    assert!(denied.contains("프로젝트 실행 한도 2"), "{denied}");
 }

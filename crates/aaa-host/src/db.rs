@@ -24,7 +24,7 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
 mod account_rename;
-pub(crate) mod agy_slot;
+pub(crate) mod agy_runs;
 mod auto_merge;
 mod automation_ids;
 pub(crate) mod automation_runs;
