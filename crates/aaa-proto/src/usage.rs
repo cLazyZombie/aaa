@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 pub const AGY_QUOTA_FEATURE: &str = "agy_quota.v1";
+pub const AGY_USAGE_FEATURE: &str = "agy_usage.v1";
 
 /// agy 상태줄이 알린 버킷. 비율과 절대량을 서로 환산하지 않는다.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -127,11 +128,25 @@ pub struct ProviderUsage {
     pub checked_at: Option<String>,
 }
 
-/// GET /api/v1/usage: 등록 Claude의 상태줄 관측, 그 밖은 host CLI 로그인. 계정마다 한 번
+/// 실행 머신의 로컬 agy 로그인으로 읽은 Gemini 한도.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct AgyMachineUsage {
+    pub key: String,
+    pub machine: String,
+    pub subscription: String,
+    pub windows: Vec<UsageWindow>,
+    pub problem: Option<UsageProblem>,
+    pub checked_at: Option<String>,
+}
+
+/// GET /api/v1/usage: 등록 계정 및 로컬 CLI 로그인으로 관측한 구독 한도.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
 pub struct UsageReport {
     pub providers: Vec<ProviderUsage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub agy: Option<Vec<AgySubscriptionUsage>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<AgyMachineUsage>>")]
+    pub agy_machines: Vec<AgyMachineUsage>,
 }

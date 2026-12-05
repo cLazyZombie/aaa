@@ -16,6 +16,7 @@ mod spawn;
 use aaa_common::child_process::StdCommandExt as _;
 mod account_spawn;
 mod agy;
+mod agy_usage;
 pub use agy::check_agy_model;
 mod attach;
 mod chat;

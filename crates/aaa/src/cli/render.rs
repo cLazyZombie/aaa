@@ -152,6 +152,9 @@ pub(super) fn render_thread(s: &mut String, t: &aaa_proto::ThreadView) {
             selection.size.percent()
         );
     }
+    if let Some(selection) = &t.agy_account_selection {
+        let _ = writeln!(s, "계정 선택: {selection}");
+    }
     if let Some(e) = &t.error {
         let _ = writeln!(s, "  오류: {e}");
     }

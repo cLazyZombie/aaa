@@ -172,7 +172,7 @@ function FallbackMark({ agent, size }: { agent: string; size: number }) {
   );
 }
 
-const DRAWN_MARKS = new Set(["claude", "omp", "codex", "cursor", "opencode", "gjc", "omo"]);
+const DRAWN_MARKS = new Set(["gemini", "claude", "omp", "codex", "cursor", "opencode", "gjc", "omo"]);
 /** the drawn marks with brand fills; codex and cursor ride currentColor */
 const BRAND_MARKS = new Set(["claude", "omp", "opencode", "gjc", "omo"]);
 
@@ -193,7 +193,10 @@ export function hasAgentMark(agent: string): boolean {
 
 export function AgentMark({ agent, size = 16, className }: AgentMarkProps) {
   const mark =
-    agent === "claude" ? (
+    agent === "gemini" ? (
+      // Gemini 웹 앱의 공식 컬러 아이콘 (gemini.google.com).
+      <img src={new URL("../assets/gemini.png", import.meta.url).href} width={size} height={size} alt="Gemini" />
+    ) : agent === "claude" ? (
       <ClaudeMark size={size} />
     ) : agent === "omp" ? (
       <OmpMark size={size} />

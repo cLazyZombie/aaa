@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Keyboar
 import { createPortal } from "react-dom";
 import { Archive, ArrowLeft, Bell, Boxes, ChevronDown, ChevronRight, ChevronUp, Eye, EyeOff, FolderCog, FolderGit2, Gauge, Keyboard, KeyRound, MessageSquare, Palette, Plus, Rocket, Server, ShieldCheck, SlidersHorizontal, Smartphone, SquareTerminal, X, type LucideIcon } from "lucide-react";
 import "./herdr/SettingsDialog.css";
-import type { DeviceRole, MachineView, ProviderUsage, PublishState } from "./gen/proto";
+import type { DeviceRole, MachineView, PublishState } from "./gen/proto";
 import { call } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { DevicesPanel } from "./DevicesPanel";
@@ -75,10 +75,10 @@ import { requestedSettingsPage, requestSettingsPage } from "./palette";
 import { bindingDisplayKeys, formatKeys, isMacPlatform, setShortcutRecording, shortcutConflict, shortcutDisplayKeys, shortcutKeys } from "./herdr/shortcuts.ts";
 import { MENU_SHORTCUT_KEYS, recordShortcut, shortcutMatchesQuery } from "./herdr/shortcutRecorder.ts";
 import { exactChordRisk, isReservedShortcutKey, parseExactChord } from "./herdr/shortcutBindings.ts";
-import { moveInOrder, orderProviders, PROVIDER_MARK, PROVIDER_NAME, usageName, useUsage } from "./usage";
+import { moveInOrder, orderProviders, PROVIDER_MARK, PROVIDER_NAME, usageEntries, usageName, useUsage, type UsageEntry } from "./usage";
 
 /** 막대가 아는 계정을 막대 순서로: 줄마다 위·아래로 옮기기와 보이기·숨기기 */
-function UsageAccounts({ providers }: { providers: readonly ProviderUsage[] }) {
+function UsageAccounts({ providers }: { providers: readonly UsageEntry[] }) {
   const settings = useUsageSettings();
   const ordered = orderProviders(providers, settings.usageOrder);
   const keys = ordered.map((usage) => usage.key);
@@ -136,6 +136,7 @@ function UsageGroups() {
   const settings = useUsageSettings();
   // 순서·숨기기를 정할 계정: 막대가 보이는 것과 같은 보고(host 캐시)
   const usage = useUsage(settings.showUsage);
+  const providers = usage.report ? usageEntries(usage.report) : [];
   return (
     <>
       <SettingsGroup>
@@ -169,7 +170,7 @@ function UsageGroups() {
           </>
         )}
       </SettingsGroup>
-      {settings.showUsage && usage.report && usage.report.providers.length > 0 && <UsageAccounts providers={usage.report.providers} />}
+      {settings.showUsage && providers.length > 0 && <UsageAccounts providers={providers} />}
     </>
   );
 }

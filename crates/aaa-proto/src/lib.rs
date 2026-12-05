@@ -433,6 +433,7 @@ pub fn typescript_bindings() -> String {
         ProviderUsage::decl(&cfg),
         AgyQuotaBucket::decl(&cfg),
         AgySubscriptionUsage::decl(&cfg),
+        AgyMachineUsage::decl(&cfg),
         UsageReport::decl(&cfg),
     ];
     let mut out = String::from(

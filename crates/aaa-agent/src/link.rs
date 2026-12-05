@@ -227,6 +227,7 @@ pub fn hello(agent: &Agent) -> AgentHello {
     if let Some(account) = &cfg.agy {
         hello.features.push(aaa_proto::AGY_WORKER_FEATURE.into());
         hello.features.push(aaa_proto::AGY_YOLO_FEATURE.into());
+        hello.features.push(aaa_proto::AGY_USAGE_FEATURE.into());
         hello.features.push(format!("{}{}", aaa_proto::AGY_SUBSCRIPTION_PREFIX, account.subscription));
     }
     hello

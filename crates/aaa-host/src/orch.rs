@@ -749,6 +749,7 @@ impl Host {
             responsibility,
             speed,
             account_selection: r.account_allocation.as_ref().map(|a| a.selection.clone()),
+            agy_account_selection: self.thread_agy_account_selection(r),
             design: r.design.clone(),
             over_limit: r.over_limit.clone(),
             profile_changes: r.profile_changes.clone(),

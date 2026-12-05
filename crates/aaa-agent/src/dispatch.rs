@@ -226,6 +226,13 @@ impl Agent {
                         ErrorBody::new(ErrorCode::BadRequest, "사용량 관측을 읽지 못했다"),
                     )
                 }),
+            AgentRequest::AgyUsage { subscription } => {
+                let (windows, problem) = match self.read_agy_usage(&subscription, wait).await {
+                    Ok(windows) => (windows, None),
+                    Err(problem) => (Vec::new(), Some(problem)),
+                };
+                Ok(AgentResponse::AgyUsage { windows, problem })
+            }
             AgentRequest::SpawnAccount { spec, credential } => self
                 .spawn_session_inner(spec, Some(credential))
                 .await

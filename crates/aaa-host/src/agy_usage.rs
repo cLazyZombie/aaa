@@ -1,0 +1,367 @@
+//! 실행 머신마다 읽은 Gemini 한도를 웹과 thread 상세에 제공한다.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use aaa_common::{quota, util};
+use aaa_proto::{
+    AGY_SUBSCRIPTION_PREFIX, AGY_USAGE_FEATURE, AgentRequest, AgentResponse, AgyMachineUsage, QuotaWindow,
+    UsageProblem, UsageWindow, UsageWindowKind,
+};
+
+use crate::usage::{FRESH_MS, RETRY_MS, min_refresh_ms};
+use crate::{AgentConn, Host, MachineRt};
+
+#[derive(Default)]
+pub(crate) struct AgyUsage {
+    refresh: tokio::sync::Mutex<()>,
+    entries: Mutex<HashMap<String, Entry>>,
+}
+
+struct Entry {
+    generation: u64,
+    subscription: String,
+    attempted_at: u64,
+    checked_at: Option<u64>,
+    windows: Vec<QuotaWindow>,
+    problem: Option<UsageProblem>,
+}
+
+struct Target {
+    mid: String,
+    machine: String,
+    subscription: String,
+    supported: bool,
+    conn: Option<AgentConn>,
+}
+
+impl Target {
+    fn new(mid: &str, m: &MachineRt) -> Option<Self> {
+        let mut subscriptions = m.features.iter().filter_map(|f| f.strip_prefix(AGY_SUBSCRIPTION_PREFIX));
+        let subscription = subscriptions.next()?;
+        if subscriptions.next().is_some() || aaa_config::profile_edit::validate_name(subscription).is_err() {
+            return None;
+        }
+        Some(Self {
+            mid: mid.into(),
+            machine: m.name.clone(),
+            subscription: subscription.into(),
+            supported: m.features.iter().any(|f| f == AGY_USAGE_FEATURE),
+            conn: m.conn.clone(),
+        })
+    }
+
+    fn entry<'a>(&self, entries: &'a HashMap<String, Entry>) -> Option<&'a Entry> {
+        entries.get(&self.mid).filter(|entry| {
+            entry.subscription == self.subscription
+                && self.conn.as_ref().is_none_or(|c| c.generation == entry.generation)
+        })
+    }
+
+    fn report(&self, entries: &HashMap<String, Entry>, now: u64) -> AgyMachineUsage {
+        let entry = self.entry(entries);
+        let problem = if self.conn.is_none() {
+            Some(UsageProblem::Disconnected)
+        } else if !self.supported {
+            Some(UsageProblem::Unsupported)
+        } else {
+            entry.map_or(Some(UsageProblem::Unobserved), |e| e.problem)
+        };
+        let mut windows: Vec<_> = entry
+            .into_iter()
+            .flat_map(|e| &e.windows)
+            .filter_map(|w| {
+                Some(UsageWindow {
+                    kind: kind(w)?,
+                    scope: None,
+                    used_percent: w.used_percent,
+                    resets_at: w.resets_at_ms.map(util::utc_iso),
+                    starts_at: None,
+                    observed_at: Some(util::utc_iso(w.observed_at_ms)),
+                    problem: problem.or_else(|| {
+                        (quota::freshness(w, now) == aaa_proto::QuotaFreshness::Unknown).then_some(UsageProblem::Stale)
+                    }),
+                })
+            })
+            .collect();
+        windows.sort_by_key(|w| w.kind != UsageWindowKind::Session);
+        AgyMachineUsage {
+            key: format!("agy:{}:{}", self.mid, self.subscription),
+            machine: self.machine.clone(),
+            subscription: self.subscription.clone(),
+            windows,
+            problem,
+            checked_at: entry.and_then(|e| e.checked_at).map(util::utc_iso),
+        }
+    }
+}
+
+fn kind(w: &QuotaWindow) -> Option<UsageWindowKind> {
+    match (w.limit_id.as_str(), w.window_id.as_str(), w.duration_mins, &w.scope) {
+        ("gemini", "five_hour", Some(300), None) => Some(UsageWindowKind::Session),
+        ("gemini", "weekly", Some(10080), None) => Some(UsageWindowKind::Week),
+        _ => None,
+    }
+}
+
+fn due(entry: &Entry, now: u64, refresh: bool) -> bool {
+    let interval = if refresh {
+        min_refresh_ms()
+    } else if entry.problem.is_some() {
+        RETRY_MS
+    } else {
+        FRESH_MS
+    };
+    now.saturating_sub(entry.attempted_at) >= interval
+}
+
+async fn read(target: &Target, conn: &AgentConn) -> Result<Vec<QuotaWindow>, UsageProblem> {
+    match conn.request(AgentRequest::AgyUsage { subscription: target.subscription.clone() }).await {
+        Ok(AgentResponse::AgyUsage { problem: Some(problem), .. }) => Err(problem),
+        Ok(AgentResponse::AgyUsage { windows, problem: None })
+            if !windows.is_empty()
+                && windows.len() <= 2
+                && windows.iter().all(|w| kind(w).is_some() && quota::valid(w))
+                && (windows.len() == 1 || windows[0].duration_mins != windows[1].duration_mins) =>
+        {
+            Ok(windows)
+        }
+        Err(error) => {
+            tracing::warn!(machine = %target.machine, code = ?error.code, "agy usage agent 응답 실패");
+            Err(UsageProblem::Failed)
+        }
+        _ => {
+            tracing::warn!(machine = %target.machine, "agy usage agent 응답 형식 오류");
+            Err(UsageProblem::Failed)
+        }
+    }
+}
+
+impl Host {
+    fn agy_usage_targets(&self) -> Vec<Target> {
+        self.inner.lock().unwrap().machines.iter().filter_map(|(mid, m)| Target::new(mid, m)).collect()
+    }
+
+    pub(crate) async fn refresh_agy_usage(&self, refresh: bool) -> Vec<AgyMachineUsage> {
+        let _refresh = self.agy_usage.refresh.lock().await;
+        let targets = self.agy_usage_targets();
+        let now = util::now_ms();
+        let reads: Vec<_> = {
+            let entries = self.agy_usage.entries.lock().unwrap();
+            targets
+                .iter()
+                .filter(|t| t.supported && t.conn.is_some() && t.entry(&entries).is_none_or(|e| due(e, now, refresh)))
+                .collect()
+        };
+        let finished = futures_util::future::join_all(reads.into_iter().map(|target| async move {
+            let conn = target.conn.as_ref().expect("조회 대상은 연결되어 있다");
+            (target, conn.generation, read(target, conn).await)
+        }))
+        .await;
+        let targets = self.agy_usage_targets();
+        let now = util::now_ms();
+        let (mut report, changed) = {
+            let mut entries = self.agy_usage.entries.lock().unwrap();
+            entries.retain(|mid, entry| targets.iter().any(|t| &t.mid == mid && t.subscription == entry.subscription));
+            let mut changed = Vec::new();
+            for (target, generation, result) in finished {
+                let current = targets.iter().any(|t| {
+                    t.mid == target.mid
+                        && t.subscription == target.subscription
+                        && t.conn.as_ref().is_some_and(|c| c.generation == generation)
+                });
+                if !current {
+                    continue;
+                }
+                let previous = entries
+                    .remove(&target.mid)
+                    .filter(|e| e.subscription == target.subscription && e.generation == generation);
+                let (windows, checked_at, problem) = match result {
+                    Ok(windows) => (windows, Some(now), None),
+                    Err(problem) => {
+                        let (old, checked_at) = previous.map(|e| (e.windows, e.checked_at)).unwrap_or_default();
+                        (old, checked_at, Some(problem))
+                    }
+                };
+                entries.insert(
+                    target.mid.clone(),
+                    Entry {
+                        generation,
+                        subscription: target.subscription.clone(),
+                        attempted_at: now,
+                        checked_at,
+                        windows,
+                        problem,
+                    },
+                );
+                changed.push(target.mid.clone());
+            }
+            (targets.iter().map(|t| t.report(&entries, now)).collect::<Vec<_>>(), changed)
+        };
+        if !changed.is_empty() {
+            let panes: Vec<_> = self
+                .inner
+                .lock()
+                .unwrap()
+                .panes
+                .iter()
+                .filter(|(_, p)| p.info.harness.as_deref() == Some("agy") && changed.contains(&p.machine_id))
+                .map(|(id, _)| id.clone())
+                .collect();
+            for pane in panes {
+                self.thread_changed(&pane);
+            }
+        }
+        report.sort_by(|a, b| (a.problem.is_some(), &a.machine).cmp(&(b.problem.is_some(), &b.machine)));
+        report
+    }
+
+    pub(crate) fn thread_agy_account_selection(&self, r: &crate::orch::ThreadRec) -> Option<String> {
+        let pane = r.pane.as_deref()?;
+        r.launch.as_ref().filter(|p| p.harness == "agy")?;
+        let target = Target::new(&r.machine_id, self.inner.lock().unwrap().machines.get(&r.machine_id)?)?;
+        let subscription = self.db.agy_slot_subscription(&r.machine_id, pane).ok()??;
+        if subscription != target.subscription {
+            return None;
+        }
+        let usage = target.report(&self.agy_usage.entries.lock().unwrap(), util::now_ms());
+        Some(selection(&usage))
+    }
+}
+
+fn selection(usage: &AgyMachineUsage) -> String {
+    let mut parts = vec![format!("{} · 로컬 로그인", usage.subscription)];
+    if !usage.windows.is_empty() {
+        let latest = usage.windows.iter().any(|w| w.problem.is_none());
+        let label = if latest { "최신 관측 잔량" } else { "마지막 관측 잔량" };
+        let windows = usage
+            .windows
+            .iter()
+            .map(|w| {
+                let name = if w.kind == UsageWindowKind::Session { "5시간" } else { "주간" };
+                let reset = w
+                    .resets_at
+                    .as_deref()
+                    .and_then(util::parse_iso)
+                    .map(|ms| format!(" ({} 초기화)", util::utc_text(ms)))
+                    .unwrap_or_default();
+                let last = if latest && w.problem.is_some() { " (마지막 관측)" } else { "" };
+                format!("{name} {:.1}%{reset}{last}", 100.0 - w.used_percent)
+            })
+            .collect::<Vec<_>>()
+            .join(" · ");
+        parts.push(format!("{label} {windows}"));
+    }
+    if let Some(problem) = usage.problem {
+        let status = match problem {
+            UsageProblem::Expired => "로그인 필요",
+            UsageProblem::Disconnected => "연결 끊김",
+            UsageProblem::Unsupported => "수집 미지원",
+            UsageProblem::Unobserved => "관측 대기",
+            _ => "조회 실패",
+        };
+        parts.push(status.into());
+    }
+    parts.join(" · ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aaa_common::conn::{FrameOut, frame_channel};
+    use aaa_proto::{AGENT_LINK, AgentHello, LinkMsg, Outcome};
+
+    struct Temp(std::path::PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn connect(host: &std::sync::Arc<Host>, mid: &str, name: &str, supported: bool) -> (AgentConn, FrameOut) {
+        let (tx, frames) = frame_channel();
+        let conn = AgentConn::new(tx, host.next_gen());
+        let mut features = vec![format!("{AGY_SUBSCRIPTION_PREFIX}personal")];
+        if supported {
+            features.push(AGY_USAGE_FEATURE.into());
+        }
+        host.agent_connected(
+            &AgentHello {
+                proto: AGENT_LINK,
+                machine_id: mid.into(),
+                machine_name: name.into(),
+                boot_id: "boot".into(),
+                os: "test".into(),
+                arch: "test".into(),
+                software: "test".into(),
+                features,
+                dev_mode: true,
+                sha256: None,
+                selfcheck: None,
+                sessions: vec![],
+                identity: None,
+                harness: vec![],
+            },
+            false,
+            conn.clone(),
+        );
+        (conn, frames)
+    }
+
+    async fn reply(frames: &mut FrameOut, conn: &AgentConn, used: Option<f64>) {
+        let (_, frame) = frames.recv().await.unwrap();
+        let LinkMsg::Req { id, body: AgentRequest::AgyUsage { subscription }, .. } =
+            serde_json::from_slice(&frame).unwrap()
+        else {
+            panic!("Gemini 한도 조회를 기대했다");
+        };
+        assert_eq!(subscription, "personal");
+        let now = util::now_ms();
+        let windows = used
+            .into_iter()
+            .map(|used_percent| QuotaWindow {
+                limit_id: "gemini".into(),
+                window_id: "weekly".into(),
+                scope: None,
+                duration_mins: Some(10080),
+                used_percent,
+                observed_at_ms: now,
+                resets_at_ms: Some(now + 600_000),
+            })
+            .collect();
+        let response = AgentResponse::AgyUsage { windows, problem: used.is_none().then_some(UsageProblem::Expired) };
+        conn.pending.lock().unwrap().remove(&id).unwrap().send(Outcome::Ok(response)).unwrap();
+    }
+
+    #[tokio::test]
+    async fn caches_each_machine_and_keeps_the_previous_window_after_expired_login() {
+        let temp = Temp(std::env::temp_dir().join(format!("aaa-agy-usage-{}", util::new_id())));
+        let mut cfg = aaa_config::HostConfig::default();
+        cfg.projects.root = temp.0.join("projects").to_string_lossy().into();
+        cfg.notify.web_push = false;
+        let host = Host::open(cfg, temp.0.join("host")).unwrap();
+        let (a, mut a_frames) = connect(&host, "machine-a", "mac-a", true);
+        let (b, mut b_frames) = connect(&host, "machine-b", "mac-b", true);
+        let (_old, _old_frames) = connect(&host, "old", "mac-c", false);
+        let (report, (), ()) = tokio::join!(
+            host.refresh_agy_usage(false),
+            reply(&mut a_frames, &a, Some(18.0)),
+            reply(&mut b_frames, &b, Some(57.0)),
+        );
+        assert_eq!(report.len(), 3);
+        assert_eq!(report[0].windows[0].used_percent, 18.0);
+        assert_eq!(report[1].windows[0].used_percent, 57.0);
+        assert_eq!(report[2].problem, Some(UsageProblem::Unsupported));
+        assert_eq!(host.refresh_agy_usage(false).await, report);
+        host.agy_usage.entries.lock().unwrap().get_mut("machine-a").unwrap().attempted_at = 0;
+        let (after, ()) = tokio::join!(host.refresh_agy_usage(false), reply(&mut a_frames, &a, None));
+        let previous = after.iter().find(|u| u.machine == "mac-a").unwrap();
+        assert_eq!(previous.windows[0].used_percent, 18.0);
+        assert_eq!(previous.windows[0].observed_at, report[0].windows[0].observed_at);
+        assert_eq!(previous.problem, Some(UsageProblem::Expired));
+        let reason = selection(previous);
+        assert!(reason.contains("마지막 관측 잔량 주간 82.0%"), "{reason}");
+        assert!(reason.contains("초기화") && reason.ends_with("로그인 필요"), "{reason}");
+        assert_eq!(after.iter().find(|u| u.machine == "mac-b"), Some(&report[1]));
+    }
+}

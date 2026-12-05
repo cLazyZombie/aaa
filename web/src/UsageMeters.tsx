@@ -1,7 +1,7 @@
 // 목록 아래 설정 옆의 구독 사용량 막대. herdr-web-ui `src/components/UsageMeters.tsx`(aa624cb)를 옮겼다(문구 한국어).
 // 구독 표시는 참고와 같은 AgentMark(herdr/AgentMark.tsx)와 PROVIDER_MARK다.
 import { useEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent } from "react";
-import type { AgySubscriptionUsage, ProviderUsage, UsageWindow } from "./gen/proto";
+import type { AgySubscriptionUsage, UsageWindow } from "./gen/proto";
 import { Icon } from "./icons";
 import { AgentMark } from "./herdr/AgentMark.tsx";
 import { useUsageSettings, type UsageCount, type UsageGlance } from "./settings";
@@ -20,7 +20,9 @@ import {
   orderProviders,
   PROVIDER_MARK,
   PROVIDER_NAME,
+  usageEntries,
   usageName,
+  type UsageEntry,
   useUsage,
   windowLabel,
 } from "./usage";
@@ -33,11 +35,11 @@ function level(window: UsageWindow | null): string {
 }
 
 /** 끝난 로그인·닿지 못함은 오류다. 늦추라고 했거나 잠겼으면 마지막 숫자가 그대로다 */
-function isError(usage: ProviderUsage): boolean {
+function isError(usage: UsageEntry): boolean {
   return usage.problem === "expired" || usage.problem === "failed";
 }
 
-function Chip({ usage, now, count, glance }: { usage: ProviderUsage; now: number; count: UsageCount; glance: UsageGlance }) {
+function Chip({ usage, now, count, glance }: { usage: UsageEntry; now: number; count: UsageCount; glance: UsageGlance }) {
   const window = glanceWindow(usage, glance);
   const problem = window?.problem ?? usage.problem;
   const observedAt = window?.observed_at ?? usage.checked_at;
@@ -50,7 +52,7 @@ function Chip({ usage, now, count, glance }: { usage: ProviderUsage; now: number
   );
 }
 
-function Provider({ usage, now, count }: { usage: ProviderUsage; now: number; count: UsageCount }) {
+function Provider({ usage, now, count }: { usage: UsageEntry; now: number; count: UsageCount }) {
   const perWindow = usage.windows.some(window => window.observed_at);
   const problem = usage.problem === "stale" && perWindow ? null : usageProblemText(usage);
   return (
@@ -194,24 +196,29 @@ export function UsageMeters() {
   const count = settings.usageCount;
   // 설정에서 숨긴 계정은 줄과 펼친 창 모두에서 뺀다
   const shown = report
-    ? orderProviders(report.providers, settings.usageOrder).filter((usage) => !settings.usageHidden.includes(usage.key))
+    ? orderProviders(usageEntries(report), settings.usageOrder).filter((usage) => !settings.usageHidden.includes(usage.key))
     : [];
   const agy = report?.agy ?? [];
-  const length = shown.length + agy.length;
+  const legacyChips = agy.filter(usage => !report?.agy_machines?.some(machine => machine.subscription === usage.subscription));
+  const length = shown.length + legacyChips.length;
   if (!settings.showUsage || length === 0) return null;
-  const folded = length > MAX_CHIPS ? length - (MAX_CHIPS - 1) : 0;
+  const gemini = shown.find(usage => usage.id === "agy");
+  const limit = length > MAX_CHIPS && !gemini ? MAX_CHIPS - 1 : MAX_CHIPS;
+  const visible = shown.slice(0, limit);
+  if (gemini && !visible.some(usage => usage.id === "agy")) visible[limit - 1] = gemini;
   const chips = [
-    ...shown.map(usage => <Chip key={usage.key} usage={usage} now={now} count={count} glance={settings.usageGlance} />),
-    ...agy.map(usage => <span key={`agy:${usage.subscription}`} className="usage-chip" data-provider="agy" title={usage.subscription}>
+    ...visible.map(usage => <Chip key={usage.key} usage={usage} now={now} count={count} glance={settings.usageGlance} />),
+    ...legacyChips.map(usage => <span key={`agy:${usage.subscription}`} className="usage-chip" data-provider="agy" title={usage.subscription}>
       <AgentMark agent="agy" size={14} /><span className="usage-chip-value">{usage.subscription}</span>
     </span>),
-  ].slice(0, folded > 0 ? MAX_CHIPS - 1 : MAX_CHIPS);
+  ].slice(0, limit);
+  const folded = length - chips.length;
   const summary = [
     ...shown.map((usage) => {
       const window = glanceWindow(usage, settings.usageGlance);
       return `${usageName(usage)} ${window ? meterText(window, count) : usageProblemLabel(usage)}${usage.problem ? ` (${usageProblemText(usage)})` : ""}`;
     }),
-    ...agy.map(usage => `${AGY_LABEL} ${usage.subscription}`),
+    ...legacyChips.map(usage => `${AGY_LABEL} ${usage.subscription}`),
   ].join(", ");
 
   return (

@@ -4,7 +4,6 @@ import { onAccountsChanged } from "./api";
 // 구독 사용량(plan 한도) 화면 쪽. herdr-web-ui `src/lib/usage.ts`(aa624cb)를 옮겼다.
 // 그대로 복사하지 못한 까닭: 참고는 api.ts·settings.ts·i18n·visibility를 부른다. aaa에 맞춰 그 import만 바꾸고
 // 문구를 한국어로 옮겼다(함수와 규칙은 같다). chat 입력칸의 `composerUsage`는 aaa에 chat 입력칸이 없어 뺐다.
-// 구독은 Claude·Codex 둘이다(사용자 요청 10-17, plan §8.49): PROVIDER_NAME·PROVIDER_MARK도 그 둘만 남았다.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { usePageVisible } from "./pageVisible";
 import type { Outcome, ProviderUsage, UsageProviderId, UsageReport, UsageWindow, UsageWindowKind } from "./gen/proto";
@@ -15,14 +14,17 @@ const POLL_MS = 60_000;
 /** 이만큼 썼으면 막힘 색으로 보일 만큼 가깝다 */
 export const HIGH_PERCENT = 80;
 
-export const PROVIDER_NAME: Readonly<Record<UsageProviderId, string>> = {
+export type UsageEntry = Omit<ProviderUsage, "id"> & { id: UsageProviderId | "agy" };
+
+export const PROVIDER_NAME: Readonly<Record<UsageEntry["id"], string>> = {
   claude: "Claude",
   codex: "Codex",
+  agy: "Gemini",
 };
 
 /** AgentMark's name for each provider's logo */
-export const PROVIDER_MARK: Readonly<Record<UsageProviderId, string>> = {
-  claude: "claude", codex: "codex",
+export const PROVIDER_MARK: Readonly<Record<UsageEntry["id"], string>> = {
+  claude: "claude", codex: "codex", agy: "gemini",
 };
 
 export const WINDOW_LABEL: Readonly<Record<UsageWindowKind, string>> = {
@@ -36,14 +38,14 @@ export const WINDOW_LABEL: Readonly<Record<UsageWindowKind, string>> = {
 const SCOPE_LABEL: Readonly<Record<string, string>> = { "Other models": "다른 모델" };
 
 /** 5시간 세션 다음 주간, plan 전체 한도만. 모델 몫은 그 둘을 대신하지 않는다. */
-export function statusWindows(usage: ProviderUsage): UsageWindow[] {
+export function statusWindows(usage: UsageEntry): UsageWindow[] {
   return (["session", "week"] as const)
     .map((kind) => usage.windows.find((window) => window.kind === kind && window.scope === null))
     .filter((window): window is UsageWindow => window !== undefined);
 }
 
 /** 가장 바닥에 가까운 한도: plan에 고른 종류의 한도가 없을 때 칩이 보인다. */
-export function tightestWindow(usage: ProviderUsage): UsageWindow | null {
+export function tightestWindow(usage: UsageEntry): UsageWindow | null {
   return usage.windows.reduce<UsageWindow | null>(
     (tightest, window) => (tightest === null || window.used_percent > tightest.used_percent ? window : tightest),
     null,
@@ -51,7 +53,7 @@ export function tightestWindow(usage: ProviderUsage): UsageWindow | null {
 }
 
 /** 칩이 보이는 한도: 설정에서 고른 종류(주간·세션)의 plan 전체 한도. 없으면 바닥에 가장 가까운 것. */
-export function glanceWindow(usage: ProviderUsage, glance: UsageGlance): UsageWindow | null {
+export function glanceWindow(usage: UsageEntry, glance: UsageGlance): UsageWindow | null {
   const current = { ...usage, windows: usage.windows.filter(w => !usage.input_missing?.includes(w.kind)
     && !(w.kind === "session" && (usage.session_limit === false || w.problem))) };
   return current.windows.find((window) => window.kind === glance && window.scope === null) ?? tightestWindow(current);
@@ -64,7 +66,7 @@ export function windowLabel(window: UsageWindow): string {
 }
 
 /** 구독과, 알면 누구 계정인지: 「Codex · me@example.com」 */
-export function usageName(usage: ProviderUsage): string {
+export function usageName(usage: UsageEntry): string {
   return usage.account ? `${PROVIDER_NAME[usage.id]} · ${usage.account}` : PROVIDER_NAME[usage.id];
 }
 
@@ -95,8 +97,23 @@ export function formatPercent(value: number): string {
   return value > 0 && value < 1 ? `${value.toFixed(1)}%` : `${Math.round(value)}%`;
 }
 
+export function usageEntries(report: UsageReport): UsageEntry[] {
+  return [
+    ...report.providers,
+    ...(report.agy_machines ?? []).map((usage): UsageEntry => ({
+      id: "agy",
+      key: usage.key,
+      account: `${usage.subscription} · ${usage.machine}`,
+      plan: null,
+      windows: usage.windows,
+      problem: usage.problem,
+      checked_at: usage.checked_at,
+    })),
+  ];
+}
+
 /** 사용자가 정한 순서(`order`, key)의 계정, 그다음 나머지는 host가 늘어놓은 대로 */
-export function orderProviders(providers: readonly ProviderUsage[], order: readonly string[] = []): ProviderUsage[] {
+export function orderProviders(providers: readonly UsageEntry[], order: readonly string[] = []): UsageEntry[] {
   const rank = new Map(order.map((key, index) => [key, index]));
   return [...providers].sort((a, b) => {
     const ranked = [rank.get(a.key), rank.get(b.key)];

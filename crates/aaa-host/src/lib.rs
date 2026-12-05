@@ -28,6 +28,7 @@ mod account_rename;
 mod accounts;
 mod agent_conn;
 mod agy_quota;
+mod agy_usage;
 mod auto_start;
 mod automation;
 mod automation_thread;
@@ -519,6 +520,7 @@ pub struct Host {
     /// thread의 사용량 한도가 풀리는 때(usage_limit.rs): ticker가 채우고 thread 보기가 읽는다
     usage_limits: usage_limit::LimitMap,
     agy_quota: agy_quota::AgyQuota,
+    agy_usage: agy_usage::AgyUsage,
     /// 지금 도는 routine 명령(`<project>/<name>`)
     automation_sources: tokio::sync::Mutex<()>,
     automation_dispatch: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -788,6 +790,7 @@ impl Host {
             summary_marks: Mutex::new(HashMap::new()),
             usage_limits: Mutex::new(HashMap::new()),
             agy_quota: agy_quota::AgyQuota::default(),
+            agy_usage: agy_usage::AgyUsage::default(),
             automation_sources: tokio::sync::Mutex::new(()),
             automation_dispatch: Mutex::new(HashMap::new()),
             watch: Mutex::new(watch::Memory::default()),
