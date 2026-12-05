@@ -1232,7 +1232,7 @@ async fn automation_reports_reach_my_reports_only_with_an_alert() {
 async fn empty_report_snapshots_preserve_state_until_one_nonempty_revision_arrives() {
     const QUESTION: &str =
         "[결정 필요] 선택\n\n## Questions\n### 1. 선택\n- A 진행\n- B 보류\n\n## Next\n선택한 일을 한다\n";
-    const NEXT: &str = "[진행 중] 새 본문\n\n## Next\n검증한다\n";
+    const NEXT: &str = "[진행 중] 새 본문\n\n## Next\n검증한다\n\n## 질문 철회\n- q-1000\n";
     for transfer in [false, true] {
         for previous in [false, true] {
             let lab = Lab::with_report(0, b"old", "good.txt", b"old", "");
@@ -1305,9 +1305,96 @@ const PENDING_QUESTIONS: &str =
     "[결정 필요] 질문\n## Questions\n### 1. 자리\n- A 아래\n- B 위\n### 2. 색\n- A 파랑\n- B 회색\n";
 
 #[tokio::test]
+async fn reports_without_unanswered_questions_keep_the_card_and_its_materials() {
+    let original = "[검수 대기] 시안\n## Questions\n### 1. 시안\n![시안](library/a.png)\n- A 적용\n- B 보류\n";
+    let lab = Lab::with_report(0, b"original", "a.png", b"original", original);
+    let h = &lab.h;
+    h.collect("p", "t-0001", false).await.unwrap();
+    let previous = h.thread_show("p", "t-0001").unwrap().questions.unwrap();
+    assert_eq!(previous.items[0].id.as_deref(), Some("q-1000"));
+    let versions = h.report_version_names("p", "t-0001");
+    *lab.file.lock().unwrap() = (b"replacement", b"replacement");
+    for (i, report) in [
+        "[병합 준비됨] 앞 작업 검증 끝\n## Next\n다른 묶음 검수 답변을 기다린다\n",
+        "[착지] 앞 작업 통합 중\n## 진행\n- [~] q-1000 대기\n## Next\nq-1000 답을 기다린다\n",
+        "[진행 중] 질문 대기\n## Questions\n### 1. 시안\n![시안](library/a.png)\n- A 적용\n- B 보류\n",
+        "[검수 대기] q-1000 답 대기\n",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        *lab.report.lock().unwrap() = report;
+        h.collect_if_changed("p", "t-0001").await;
+        h.collect_if_changed("p", "t-0001").await;
+        assert_eq!(h.collect("p", "t-0001", true).await.unwrap_err().code, ErrorCode::Conflict);
+        let rec = h.load("p", "t-0001").unwrap();
+        assert_eq!(rec.copy.as_deref(), Some("complete"));
+        assert_eq!(rec.question_revision().as_deref(), Some(previous.report_hash.as_str()));
+        assert_eq!(h.question_catalog(false).unwrap()[0].id, "q-1000");
+        assert_eq!(h.report_version_names("p", "t-0001"), versions);
+        let dir = h.project_dir("p").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("threads/t-0001.md")).unwrap(), original);
+        assert_eq!(std::fs::read(dir.join("library/t-0001/a.png")).unwrap(), b"original");
+        let notices: Vec<_> =
+            h.db.inbox_list(Some("p"), false)
+                .unwrap()
+                .into_iter()
+                .filter(|item| item.event == "report drops an unanswered question")
+                .collect();
+        assert_eq!(notices.len(), i + 1);
+        assert!(notices.iter().all(|item| item.subject == "t-0001" && item.body.contains("q-1000")));
+    }
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn report_replacement_and_explicit_withdrawal_close_only_the_intended_questions() {
+    let lab = Lab::with_report(0, b"", "unused", b"", PENDING_QUESTIONS);
+    let h = &lab.h;
+    h.collect("p", "t-0001", false).await.unwrap();
+    let old = h.thread_show("p", "t-0001").unwrap().questions.unwrap();
+    assert_eq!(old.items[1].id.as_deref(), Some("q-1001"));
+
+    for report in [
+        "[결정 필요] 자리\n## Questions\n### 1. 자리\n- A 아래\n- B 위\n",
+        "[결정 필요] 새 모양과 이전 색\n## Report\nq-1001 답을 기다린다\n## Questions\n### 1. 모양\n- A 원\n- B 사각형\n",
+    ] {
+        *lab.report.lock().unwrap() = report;
+        h.collect("p", "t-0001", false).await.unwrap();
+        assert_eq!(h.thread_show("p", "t-0001").unwrap().questions.unwrap().items, old.items);
+    }
+
+    *lab.report.lock().unwrap() =
+        "[결정 필요] 자리만 묻는다\n## Questions\n### 1. 자리\n- A 아래\n- B 위\n\n## 질문 철회\n- q-1001\n";
+    h.collect("p", "t-0001", false).await.unwrap();
+    assert_eq!(h.question_catalog(false).unwrap()[0].id, "q-1000");
+
+    *lab.report.lock().unwrap() =
+        "[결정 필요] 새 배치\n## Report\n옛 번호: q-1000\n\n## Questions\n### 1. 새 배치\n- A 중앙\n- B 양끝\n";
+    h.collect("p", "t-0001", false).await.unwrap();
+    let open = h.question_catalog(false).unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].id, "q-1002");
+
+    *lab.report.lock().unwrap() = "[진행 중] 배치 변경 취소\n## 질문 철회\n- q-1002\n";
+    h.collect("p", "t-0001", false).await.unwrap();
+    assert!(h.question_catalog(false).unwrap().is_empty());
+    let gone: std::collections::BTreeSet<_> = h
+        .question_catalog(true)
+        .unwrap()
+        .into_iter()
+        .filter(|q| q.state == aaa_proto::QuestionState::Gone)
+        .map(|q| q.id)
+        .collect();
+    assert_eq!(gone, ["q-1000".to_owned(), "q-1001".to_owned(), "q-1002".to_owned()].into());
+    assert!(h.load("p", "t-0001").unwrap().rejected_question_report_hash.is_none());
+    lab.close().await;
+}
+
+#[tokio::test]
 async fn landing_reports_keep_only_identical_open_questions_and_the_landing_stage() {
     const ORIGINAL: &str = "[결정 필요] 질문\n## Questions\n### 1. 자리\n- A 아래\n- B 위\n### 2. 시안\n![시안](library/a.png)\n- A 적용\n- B 보류\n### 3. 색\n- A 파랑\n- B 회색\n### 4. 크기\n- A 작게\n- B 크게\n";
-    const LANDING: &str = "[착지] 검증 중\n## Questions\n### 1. 자리\n- A 아래\n- B 가운데\n### 2. 시안\n![시안](library/a.png)\n- A 적용\n- B 보류\n### 3. 크기\n- A 작게\n- B 크게\n### 4. 모양\n- A 네모\n- B 원\n";
+    const LANDING: &str = "[착지] 검증 중\n## Questions\n### 1. 자리\n- A 아래\n- B 가운데\n### 2. 시안\n![시안](library/a.png)\n- A 적용\n- B 보류\n### 3. 크기\n- A 작게\n- B 크게\n### 4. 모양\n- A 네모\n- B 원\n\n## 질문 철회\n- q-1000\n- q-1002\n";
     let lab = Lab::with_report(0, b"image", "a.png", b"image", LANDING);
     let h = &lab.h;
     h.collect("p", "t-0001", false).await.unwrap();
@@ -1349,7 +1436,8 @@ async fn landing_reports_keep_only_identical_open_questions_and_the_landing_stag
     let closed =
         h.db.ask_list("p").unwrap().into_iter().find(|r| r.report_id.as_deref() == Some(&before_report)).unwrap();
     assert_eq!(closed.items[0].id.as_deref(), Some(ids[1]));
-    *lab.report.lock().unwrap() = "[착지] 통합 끝\n";
+    assert_eq!(ids[3], "q-1003");
+    *lab.report.lock().unwrap() = "[착지] 통합 끝\n## 질문 철회\n- q-1003\n";
     h.collect("p", "t-0001", false).await.unwrap();
     assert!(h.thread_show("p", "t-0001").unwrap().questions.is_none());
     assert!(h.question_catalog(false).unwrap().is_empty());
@@ -1494,7 +1582,8 @@ async fn pending_questions_keep_ids_and_partial_comments_across_progress_reorder
     assert_ne!(reverted.items[0].id.as_ref(), Some(&ids[0]), "옛 보고 hash로 돌아가도 폐기한 번호를 열지 않는다");
     assert_eq!(reverted.items[1].id.as_ref(), Some(&ids[1]));
     assert!(reverted.draft.is_none());
-    *lab.report.lock().unwrap() = "[진행 중] 질문 닫음\n";
+    assert_eq!(reverted.items[0].id.as_deref(), Some("q-1003"));
+    *lab.report.lock().unwrap() = "[진행 중] 질문 닫음\n## 질문 철회\n- q-1001\n- q-1003\n";
     h.collect("p", "t-0001", false).await.unwrap();
     *lab.report.lock().unwrap() = PENDING_QUESTIONS;
     h.collect("p", "t-0001", false).await.unwrap();
