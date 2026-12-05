@@ -16,7 +16,7 @@ import { ArrowDown, ArrowUp, Brain, Check, ChevronDown, ChevronRight, Clock, Cop
 import { ApiError, call, watchChat } from "./api";
 import type { ChatMessage, ChatView, ContextCompaction } from "./gen/proto";
 import { compactionText } from "./contextUsage";
-import { useChatShared } from "./settings";
+import { useChatShared, useTerminalToggle } from "./settings";
 import { statusEdgeRead, type AgentStatus } from "./herdr/status.ts";
 import { linkFilePaths } from "./FilePathLink";
 import { Markdown, MarkdownMediaContext, OpenLinkContext } from "./Markdown";
@@ -373,10 +373,16 @@ function QuoteReturns({ text, onReturn }: { text: string; onReturn: (ref: QuoteR
   );
 }
 
+function isInboxNotice(text: string): boolean {
+  // host 알림은 첫 줄에 조회 명령까지 싣고, 추가 안내는 다음 줄에 붙인다.
+  const firstLine = text.trimStart().split("\n", 1)[0]!;
+  return /^\[aaa inbox\] .+ \(aaa inbox list [^)]+\)$/u.test(firstLine.trimEnd());
+}
+
 /** 사람 말: 카드와 그 복사(마우스면 카드 옆, 터치면 아래) */
 function UserTurn({ active, text, pane, onOpenFile, pending, onQuoteReturn }: { active: boolean; text: string; pane: string; onOpenFile?: (path: string) => void; pending?: Pending; onQuoteReturn?: (ref: QuoteRef) => void }) {
   const { note, onResult } = useCopyResult();
-  const inbox = text.trimStart().startsWith("[aaa inbox] ");
+  const inbox = isInboxNotice(text);
   return (
     <article className={`chat-turn chat-turn-user${inbox ? " is-inbox" : ""}`}>
       {inbox && <div className="chat-inbox-label" data-testid="chat-inbox-label">aaa inbox 안내</div>}
@@ -501,6 +507,8 @@ export function ChatPanel({
   const readingRef = useRef(reading);
   readingRef.current = reading;
   const [chat, setChat] = useState<ChatView | null>(null);
+  const showInboxNotices = useTerminalToggle("showInboxNotices");
+  const hideInboxNotices = coordinator && !showInboxNotices;
   // 기록을 그리는 commit에서 이미 수신된 낙관적 말을 뺀다. Composer의 상태 정리 effect까지
   // 기다리면 기록 말과 낙관적 말이 한 frame 함께 나타난다. 수신 추적·저장은 Composer가 계속 맡는다.
   const pending = useMemo(() => pendingSends.filter(p => !receiptSeen(p, chat?.messages ?? null)), [pendingSends, chat]);
@@ -701,13 +709,25 @@ export function ChatPanel({
     if (reading && el && el.scrollTop < 400 && (!atBottom.current || el.scrollHeight <= el.clientHeight) && olderState === "idle" && chat?.before) loadOlder();
   }, [reading, chat, olderState]);
 
+  const chatMessages = useMemo(() => chat?.messages ?? [], [chat]);
+  const messageRowIds = useMemo(() => chatRowIds(chatMessages), [chatMessages]);
+  const hiddenInbox = useMemo(() => {
+    const indices = new Set<number>();
+    if (hideInboxNotices) {
+      chatMessages.forEach((message, index) => {
+        if (message.role === "user" && isInboxNotice(unwrapPasted(message.text))) indices.add(index);
+      });
+    }
+    return indices;
+  }, [chatMessages, hideInboxNotices]);
   // 줄 id(chatScroll.ts): React key이자 읽던 자리의 기준이다. 차례 번호를 key로 쓰면 agent가 기록 앞을 자를 때마다 같은 DOM에
   // 다음 말이 들어가 보던 화면이 밀린다(사용자 10-19 16:5x 「위를 보고 있으면 거기에 멈춰 있게」)
   // 이어진 도구·생각 줄은 한 줄(묶음)이다(plan §8.304). 묶음 id는 첫 줄 id고, 찾을 때는 묶음 안 어느 줄 id로도 찾는다(`rowAt`)
   const displayRows = useMemo(() => {
-    const messages = chat?.messages ?? [];
-    return groupChatRows(messages, chatRowIds(messages));
-  }, [chat]);
+    const rows = groupChatRows(chatMessages, messageRowIds);
+    // 안내 양쪽의 도구 줄은 원본 기록에서 다른 묶음이다.
+    return hiddenInbox.size === 0 ? rows : rows.filter(row => row.kind !== "message" || !hiddenInbox.has(row.index));
+  }, [chatMessages, messageRowIds, hiddenInbox]);
   const rowIds = useMemo(
     () => [...displayRows.map((row) => row.id), ...pending.map((p) => `pending:${p.id}`)],
     [displayRows, pending],
@@ -731,14 +751,17 @@ export function ChatPanel({
   // 대기 말이 온다. 기록에 없는(stale) 말은 대기열에 있는지 모르므로 세지 않는다
   const steerTarget = useMemo(() => {
     const fresh = pending.filter(delivered);
-    const messages = chat?.messages ?? [];
     let lastQueued = -1;
-    messages.forEach((m, i) => { if (m.pending) lastQueued = i; });
-    const count = messages.filter((m) => m.pending).length + fresh.length;
-    if (count === 0) return null;
+    let count = fresh.length;
+    chatMessages.forEach((m, i) => {
+      if (!m.pending) return;
+      count++;
+      if (!hiddenInbox.has(i)) lastQueued = i;
+    });
+    if (lastQueued === -1 && fresh.length === 0) return null;
     const last = fresh.at(-1);
     return { count, row: last ? `pending-${last.id}` : `message-${lastQueued}` };
-  }, [active, chat, pending]);
+  }, [chatMessages, hiddenInbox, pending]);
   const steerFor = (row: string): SteerView | undefined =>
     steer && steerTarget?.row === row ? { ...steer, count: steerTarget.count } : undefined;
   const rowIdsRef = useRef(rowIds);
@@ -747,9 +770,11 @@ export function ChatPanel({
   const virtual = displayRows.length > 300;
   // 대화 안 찾기(plan §8.308): 받아 둔 기록을 센다. 가상화로 화면 밖인 줄은 그 자리로 굴려 꺼낸다. 사람 말·답은 묶이지 않아
   // 그 말의 id가 곧 화면 줄 id다(도구 묶음은 찾지 않는다)
-  const chatMessages = useMemo(() => chat?.messages ?? [], [chat]);
-  const messageRowIds = useMemo(() => chatRowIds(chatMessages), [chatMessages]);
-  const find = useChatFind({ enabled: active, container: list, messages: chatMessages, rowIds: messageRowIds, canOpen: onOpenFile !== undefined, openRequest: findRequest,
+  const searchable = useMemo(() => hiddenInbox.size === 0 ? { messages: chatMessages, rowIds: messageRowIds } : {
+    messages: chatMessages.filter((_, index) => !hiddenInbox.has(index)),
+    rowIds: messageRowIds.filter((_, index) => !hiddenInbox.has(index)),
+  }, [chatMessages, messageRowIds, hiddenInbox]);
+  const find = useChatFind({ enabled: active, container: list, ...searchable, canOpen: onOpenFile !== undefined, openRequest: findRequest,
     more: Boolean(chat?.before || chat?.truncated), loadEarlier: chat?.history && chat.before ? () => pageOlder(true) : null });
   // 대화 인용의 자리(t-1222): 그 인용을 보낸 말 앞에서 가장 가까운, 인용 첫 줄이 든 말을 찾기 칸으로 고른다. 받아 둔 기록에 없으면
   // (앞 기록) 찾기 칸만 그 말로 연다(「앞 기록도 찾기」로 이어 간다)
@@ -761,6 +786,7 @@ export function ChatPanel({
     const query = (ref.text.split("\n").find((line) => line.trim() !== "") ?? "").trim().slice(0, 120);
     const canOpen = onOpenFile !== undefined;
     for (let i = Math.min(index, chatMessages.length) - 1; i >= 0; i--) {
+      if (hiddenInbox.has(i)) continue;
       const m = chatMessages[i]!;
       const text = findText(m);
       // 화자를 밝힌 인용은 그 화자의 말에서만(같은 글을 앞서 인용한 사람 말로 가지 않는다)
@@ -981,7 +1007,7 @@ export function ChatPanel({
       lastScrollTop.current = el.scrollTop;
     }
     else holdAnchor(el);
-  }, [active, chat, pending]);
+  }, [active, chat, hideInboxNotices, pending]);
   // 입력창이 커지거나(여러 줄·보내기 상태·알림) 키보드가 오르거나 창이 좁아지면 보기가 굴림 사건 없이 줄어든다. 폭·글자가 바뀌어
   // 대화가 다시 접혀도 그렇다. 맨 아래를 보던 사람은 바로 맨 아래에 남는다. 높이만 는 것(접힌 말 펼침)은 손이 한 일이라 따라가지 않는다
   // (참고 herdr-web-ui `aa624cb` ChatView.tsx ResizeObserver, plan §8.250)
@@ -1075,10 +1101,10 @@ export function ChatPanel({
           </p>
           {error && <div className="banner warn">{error}</div>}
           {chat && displayRows.map((row, n) => {
-            let lastCompact = chat.messages.length - 1;
-            while (lastCompact >= 0 && chat.messages[lastCompact]!.role !== "compact") lastCompact--;
+            let lastCompact = chatMessages.length - 1;
+            while (lastCompact >= 0 && chatMessages[lastCompact]!.role !== "compact") lastCompact--;
             const message = (i: number, key: string) => {
-              const m = chat.messages[i]!;
+              const m = chatMessages[i]!;
               return m.role === "thinking" ? (
                 <ThinkingRow key={key} text={m.text} />
               ) : m.role === "compact" ? (
@@ -1098,9 +1124,9 @@ export function ChatPanel({
               );
             };
             return (
-              <ChatRow active={active} key={row.id} id={row.id} role={row.kind === "tools" ? "tools" : chat.messages[row.index]!.role} virtual={virtual} observeSize={observeRowSize}>
+              <ChatRow active={active} key={row.id} id={row.id} role={row.kind === "tools" ? "tools" : chatMessages[row.index]!.role} virtual={virtual} observeSize={observeRowSize}>
                 {row.kind === "tools" ? (
-                  <ToolGroup messages={row.indices.map((i) => chat.messages[i]!)} expanded={groupExpanded(row, expandedGroups)}
+                  <ToolGroup messages={row.indices.map((i) => chatMessages[i]!)} expanded={groupExpanded(row, expandedGroups)}
                     live={status === "working" && n === displayRows.length - 1} onToggle={() => toggleGroup(row)}>
                     {row.indices.map((i, k) => message(i, row.memberIds[k]!))}
                   </ToolGroup>
@@ -1113,7 +1139,7 @@ export function ChatPanel({
             <UserTurn key={`pending-${p.id}`} active={active} text={p.text} pane={pane} onOpenFile={onOpenFile} onQuoteReturn={onQuoteReturn && ((ref) => quoteReturn(ref, chatMessages.length))}
               pending={{ harness, stage: p.stage, working: status === "working", stale: p.stale, onDismiss: onDismissPending && (() => onDismissPending(p.id)), steer: steerFor(`pending-${p.id}`) }} />
           ))}
-          {chat && chat.messages.length === 0 && pending.length === 0 && !error && !compacting && <p className="chat-note">아직 대화가 없다.</p>}
+          {chat && displayRows.length === 0 && pending.length === 0 && !error && !compacting && <p className="chat-note">아직 대화가 없다.</p>}
           {compacting && <CompactingRow />}
         </div>
         {/* 「맨 아래로」(참고 ChatView.tsx:8074 「Scroll to end」): 대화 아래 가운데에 뜬다. 입력창 focus를 뺏지 않는다 */}
