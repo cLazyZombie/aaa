@@ -19,6 +19,7 @@ fn coordinator_host() -> (Arc<Host>, Lab) {
     let reply_conn = conn.clone();
     tokio::spawn(async move {
         let mut rx = aaa_common::conn::FrameRx::new(reader, aaa_proto::MAX_FRAME);
+        let mut screen = "ready> ";
         while let Ok(aaa_proto::LinkMsg::Req { id, body, .. }) = rx.control::<aaa_proto::LinkMsg>().await {
             let reply = match body {
                 aaa_proto::AgentRequest::Screen { session } => {
@@ -26,11 +27,16 @@ fn coordinator_host() -> (Arc<Host>, Lab) {
                         session,
                         cols: 80,
                         rows: 24,
-                        lines: vec!["ready> ".into()],
-                        ansi: "ready> ".into(),
+                        lines: screen.lines().map(str::to_owned).collect(),
+                        ansi: screen.into(),
                         cursor_row: 0,
                         cursor_col: 0,
                     }))
+                }
+                aaa_proto::AgentRequest::Input { data, .. } => {
+                    // Enter 뒤의 화면 변화가 수락 증거다. 앞서 붙여넣은 화면과 구별한다.
+                    screen = if data.0 == b"\r" { "받음\nready> " } else { "ready> 붙여넣은 글" };
+                    aaa_proto::Outcome::Ok(aaa_proto::AgentResponse::Done)
                 }
                 _ => aaa_proto::Outcome::Ok(aaa_proto::AgentResponse::Done),
             };
@@ -209,6 +215,10 @@ async fn automatic_reply_keeps_the_source_letter_on_reordered_choices() {
     assert_eq!(records[0].choice, "B");
     assert_eq!(records[0].question.choices[0].letter.as_deref(), Some("B"));
     assert_eq!(records[0].outcome, "answered");
+    let sent = h.db.rec_list("messages", Some("accepted")).unwrap();
+    assert_eq!(sent.len(), 1);
+    let message: aaa_proto::MessageView = serde_json::from_str(&sent[0]).unwrap();
+    assert_eq!(message.text.lines().next(), Some("보고의 질문에 대한 사용자 답(1B)"));
 }
 
 /// 답 전달은 끝났는데 이력을 응답에 붙여 1MiB frame에서 실패하던 경계를 실제 직렬화로 본다.
