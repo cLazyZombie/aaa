@@ -477,7 +477,9 @@ host는 작업 의도가 남은 idle thread가 새 보고·진행 보고·질문
 ## 말·키 보내기
 - 다음 지시: `aaa thread next <id>`로 Next 목록을 보고 `--line N`으로 그 줄을 보낸다. thread가 자기 도구로 한다. 줄을 더할
   때는 `--add "…"`. Next 줄을 coordinator가 직접 하지 않는다.
-- 그 밖의 메시지: `aaa thread message <id> --text …`. 작업 중이어도 바로 입력한다(harness가 다음 턴으로 줄 세운다).
+- 그 밖의 메시지: `aaa thread message <id> --text …`. Claude·Codex는 작업 중에도 바로 입력하고 harness가 다음 턴으로 줄 세운다.
+  agy가 작업 중이면 아직 쓰지 않은 메시지와 카드 답은 전달 대기에 둔다. 같은 실행의 빈 입력창이 열리면 한 번 보낸다.
+  대기 중 pane에 직접 입력했거나 연결·pane이 바뀌면 보류한다. 카드 답은 보고 판도 대조한다. 웹 알림함과 CLI에서 전달 상태를 확인한다.
   보낸 글은 task 기록에 남아 다시 시작한 thread도 본다. 확인창이 떠 있으면 거부한다: 먼저 답한다(`aaa guide prompts`).
   받았는지 모른다고 나오면 다시 보내지 말고 `aaa thread read`로 입력창을 본다. 남아 있으면 `aaa thread keys <id> enter`.
   확인창 질문은 `aaa question list`·`aaa question answer`.

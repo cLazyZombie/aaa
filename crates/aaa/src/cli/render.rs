@@ -133,6 +133,13 @@ pub(super) fn render_thread(s: &mut String, t: &aaa_proto::ThreadView) {
     if let Some(id) = &t.report_id {
         let _ = writeln!(s, "보고: {id}");
     }
+    if let Some(delivery) = t.questions.as_ref().and_then(|q| q.answer.as_ref()).and_then(|a| a.delivery) {
+        let label = match delivery {
+            aaa_proto::AnswerDelivery::Waiting => "카드 답 전달 대기",
+            aaa_proto::AnswerDelivery::Held => "카드 답 전달 보류",
+        };
+        let _ = writeln!(s, "{label}");
+    }
     if t.auto_mode {
         let _ = writeln!(s, "auto mode: on (일반 질문 자동 판단 · 병합 준비되면 묻지 않고 착지 창)");
     }
@@ -957,7 +964,9 @@ pub(super) fn render_front(r: &FrontResponse) -> String {
         FrontResponse::Question(q) => render_question(&mut s, q),
         FrontResponse::Message(m) => {
             let _ = write!(s, "{}/{} 메시지 {}: {:?} ({:?})", m.project, m.thread, m.id, m.state, m.mode);
-            if let Some(input) = m.input {
+            if m.state == aaa_proto::DeliveryState::Queued {
+                s.push_str(" · 전달 대기");
+            } else if let Some(input) = m.input {
                 let _ = write!(s, " · {}", input.label());
             }
             s.push('\n');
@@ -1386,7 +1395,9 @@ pub(super) fn render_front(r: &FrontResponse) -> String {
         FrontResponse::Next { lines, message } => {
             if let Some(m) = message {
                 let _ = write!(s, "메시지 {} ({:?})", m.id, m.state);
-                if let Some(input) = m.input {
+                if m.state == aaa_proto::DeliveryState::Queued {
+                    s.push_str(" · 전달 대기");
+                } else if let Some(input) = m.input {
                     let _ = write!(s, " · {}", input.label());
                 }
                 let _ = writeln!(s, ": {}", m.text);

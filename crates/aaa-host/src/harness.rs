@@ -21,7 +21,7 @@ use aaa_proto::{
 };
 use tokio::sync::oneshot;
 
-use crate::answer_delivery::{CardSend, PendingAnswer};
+use crate::answer_delivery::{CardSend, DeliveryPane, PendingAnswer, PendingMessage};
 use crate::orch::ThreadRec;
 use crate::prompt_receipt::{PreviousMessage, ReceiptProbe};
 use crate::{Host, err};
@@ -36,6 +36,8 @@ struct Submission<'a> {
     late: Option<LateReceipt>,
     card: Option<CardSend<'a>>,
     limit_wait: bool,
+    agy_busy: Option<(DeliveryPane, String)>,
+    pending_message: Option<&'a PendingMessage>,
     resume_claimed: bool,
 }
 
@@ -57,6 +59,8 @@ impl<'a> Submission<'a> {
             late: None,
             card: None,
             limit_wait: false,
+            agy_busy: None,
+            pending_message: None,
             resume_claimed: false,
         }
     }

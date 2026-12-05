@@ -183,33 +183,7 @@ fn input_box(kind: &str, lines: &[Line]) -> Option<(usize, Vec<Line>)> {
             Some((at, rows))
         }
         "codex" => last(&|_, l| trimmed_starts(l, "›")).and_then(|at| Some((at, vec![after(&lines[at], '›')?]))),
-        // agy 1.5.13. 슬래시 목록·사용량 창은 상자 바로 아래에 별도 줄을 그린다.
-        "agy" => {
-            let footer = last(&|_, l| !text(l).trim().is_empty())?;
-            let shortcuts = trimmed_starts(&lines[footer], "? for shortcuts");
-            let hint = text(&lines[footer]);
-            // 1.5.13은 글이 입력되면 단축키 표지를 숨기고 우측 모델·effort만 그린다.
-            let model_hint = hint.starts_with("  ") && hint.contains(" · ") && !hint.contains("esc");
-            if !shortcuts && !model_hint {
-                return None;
-            }
-            let bottom = (0..footer).rev().find(|&i| !text(&lines[i]).trim().is_empty())?;
-            if !is_rule(&lines[bottom]) {
-                return None;
-            }
-            let at = (0..bottom).rev().find(|&i| is_rule(&lines[i]))? + 1;
-            if at >= bottom
-                || !matches!(text(&lines[at]).trim_start().strip_prefix('>'), Some(rest) if rest.is_empty() || rest.starts_with(' '))
-            {
-                return None;
-            }
-            let mut rows = vec![after(&lines[at], '>')?];
-            rows.extend(lines[at + 1..bottom].iter().cloned());
-            if !shortcuts && rows.iter().all(|row| typed(row).trim().is_empty()) {
-                return None;
-            }
-            Some((at, rows))
-        }
+        "agy" => agy_box(lines),
         "cursor" => last(&|_, l| trimmed_starts(l, "→")).and_then(|at| Some((at, vec![after(&lines[at], '→')?]))),
         // `│ > ` (or `!` shell mode, `*` yolo mode) in a bordered box.
         "gemini" => {
@@ -260,6 +234,108 @@ fn input_box(kind: &str, lines: &[Line]) -> Option<(usize, Vec<Line>)> {
         }
         _ => None,
     }
+}
+
+// 슬래시 목록·사용량 창은 상자 아래에 별도 줄을 그린다. 글이 있으면 단축키 대신 모델을 표시한다.
+fn agy_box(lines: &[Line]) -> Option<(usize, Vec<Line>)> {
+    let filled = || (0..lines.len()).rev().filter(|&i| !text(&lines[i]).trim().is_empty());
+    let footer = filled().next()?;
+    let model_hint = |hint: &str| hint.starts_with("  ") && hint.contains(" · ") && !hint.contains("esc");
+    let hint = text(&lines[footer]);
+    let before_footer = filled().find(|&i| i < footer)?;
+    let (bottom, shortcuts) = if is_rule(&lines[before_footer]) {
+        (before_footer, hint.trim_start().starts_with("? for shortcuts"))
+    } else {
+        // agy 1.5.25는 다시 그리는 동안 우측 모델을 끝 칸에서 다음 줄로 감기도 한다.
+        // 상자 바로 뒤에서 실제 너비를 채운 두 줄만 한 상태줄로 읽는다.
+        let bottom = before_footer.checked_sub(1)?;
+        let first = text(&lines[before_footer]);
+        if footer != before_footer + 1
+            || !is_rule(&lines[bottom])
+            || first.chars().count() != lines[bottom].len()
+            || !model_hint(&format!("{first}{hint}"))
+        {
+            return None;
+        }
+        (bottom, false)
+    };
+    if bottom == before_footer && !shortcuts && !model_hint(&hint) {
+        return None;
+    }
+    // 본문 안의 가로줄을 윗 테두리로 읽지 않는다.
+    let at = (1..bottom).rev().find(|&i| {
+        is_rule(&lines[i - 1])
+            && matches!(text(&lines[i]).strip_prefix('>'), Some(rest) if rest.is_empty() || rest.starts_with(' '))
+    })?;
+    let mut rows = vec![after(&lines[at], '>')?];
+    rows.extend(lines[at + 1..bottom].iter().cloned());
+    if !shortcuts && rows.iter().all(|row| typed(row).trim().is_empty()) {
+        return None;
+    }
+    Some((at, rows))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct AgyDraft {
+    pub(crate) above: usize,
+    pub(crate) below: usize,
+    pub(crate) rows: Vec<String>,
+}
+
+impl AgyDraft {
+    pub(crate) fn read(screen: &aaa_proto::ScreenText) -> Option<Self> {
+        // ANSI 사본은 빈 칸을 커서 이동으로 인코딩한다. 화면 사본의 줄에는 편집기 들여쓰기와 칸 위치가 남는다.
+        let lines = screen.lines.join("\n");
+        let (_, rows) = agy_box(&parse(&lines))?;
+        let mut rows: Vec<_> = rows.iter().map(|row| typed(row)).collect();
+        let above = rows.first().and_then(|row| agy_hidden_rows(row, '↑')).unwrap_or(0);
+        let below = rows.last().and_then(|row| agy_hidden_rows(row, '↓')).unwrap_or(0);
+        if above > 0 {
+            rows.remove(0);
+        }
+        if below > 0 {
+            rows.pop();
+        }
+        // 한 칸은 프롬프트 기호 뒤, 나머지 행은 그 아래 두 칸을 상자가 들여 쓴다.
+        let rows = rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| {
+                let indent = if i == 0 && above == 0 { " " } else { "  " };
+                row.strip_prefix(indent).unwrap_or(row).trim_end().to_owned()
+            })
+            .collect();
+        Some(Self { above, below, rows })
+    }
+
+    pub(crate) fn empty(&self) -> bool {
+        self.above == 0 && self.below == 0 && self.rows.iter().all(String::is_empty)
+    }
+
+    pub(crate) fn end(&self) -> usize {
+        self.above + self.rows.len()
+    }
+
+    /// 줄 끝 공백과 화면 줄바꿈은 터미널이 숨긴다. 각 행 내부의 공백과 모든 문자는 그대로 대조한다.
+    pub(crate) fn matches_rows<'a>(rows: impl IntoIterator<Item = &'a String>, text: &str) -> bool {
+        let mut rest = text.trim_end();
+        for row in rows {
+            let Some(left) = rest.strip_prefix(row.as_str()) else { return false };
+            rest = left.trim_start_matches([' ', '\r']);
+            if let Some(next) = rest.strip_prefix('\n') {
+                rest = next;
+            } else if row.is_empty() {
+                return false;
+            }
+        }
+        rest.is_empty()
+    }
+}
+
+fn agy_hidden_rows(row: &str, arrow: char) -> Option<usize> {
+    let (count, label) = row.trim().strip_prefix(arrow)?.trim_start().split_once(' ')?;
+    let count = count.parse::<u16>().ok()?;
+    (matches!(label, "more line" | "more lines") && count > 0).then_some(usize::from(count))
 }
 
 /// Reads the input box of an agent of `kind` from its screen, as `agent read
@@ -356,6 +432,26 @@ mod tests {
             Draft::Unknown
         );
         assert_eq!(check("agy", &screen("").replace("? for shortcuts", "esc to cancel")), Draft::Unknown);
+    }
+
+    #[test]
+    fn agy_reads_wrapped_model_status_and_distinguishes_hidden_draft_rows() {
+        let rule = "─".repeat(20);
+        let screen = format!("{rule}\n> ↑ 2 more lines\n  third line\n{rule}\n              Gemini\n 4 Neon · high");
+        let draft = AgyDraft::read(&aaa_proto::ScreenText {
+            session: "s".into(),
+            cols: 20,
+            rows: 24,
+            lines: screen.lines().map(str::to_owned).collect(),
+            cursor_row: 0,
+            cursor_col: 0,
+            ansi: screen,
+        })
+        .unwrap();
+        assert_eq!(draft.above, 2);
+        assert_eq!(draft.below, 0);
+        assert_eq!(draft.rows, ["third line"]);
+        assert!(!AgyDraft::matches_rows(&draft.rows, "first\nsecond\nthird line"));
     }
 
     fn fixture(name: &str) -> String {
