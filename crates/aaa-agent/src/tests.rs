@@ -1,5 +1,62 @@
 use super::*;
 
+#[tokio::test]
+async fn agy_visible_prompt_recovers_only_a_verified_and_ready_status() {
+    let state = std::env::temp_dir().join(format!("aaa-agy-ready-{}", util::new_id()));
+    let agent = Agent::new(state.clone(), "m".into(), "mac-a".into(), true, None).unwrap();
+    let login = "operator@example.com";
+    agent.configure_threads(threads::ThreadsConfig {
+        agy: Some(aaa_config::AgyAccount {
+            subscription: "test-personal".into(),
+            login_sha256: aaa_config::AgyAccount::hash_login(login),
+        }),
+        ..Default::default()
+    });
+    let session = "s";
+    let report = |kind, rule: Option<&str>| detect::Report {
+        kind,
+        message: None,
+        question_kind: None,
+        rule: rule.map(str::to_owned),
+    };
+    let activity = || {
+        agent
+            .harness_events()
+            .into_iter()
+            .find(|e| e.session == session && !matches!(e.kind.as_str(), "session" | "session_start"))
+            .unwrap()
+    };
+    let status = |email, sandbox| {
+        serde_json::json!({
+            "product": "antigravity", "agent_state": "error", "email": email, "sandbox": {"enabled": sandbox}
+        })
+    };
+    let empty_prompt = || report("idle", Some("idle_prompt"));
+
+    let mismatch = status("different@example.com", true);
+    agent.on_agy_status(session, &[], &mismatch, 1).await;
+    agent.detected(session, detect::Harness::Agy, empty_prompt()).await;
+    assert_eq!(activity().message.as_deref(), Some("agy 로그인이 등록한 개인 구독과 다르다"));
+    agent.on_agy_status(session, &[], &status(login, false), 2).await;
+    assert_eq!(activity().kind, "error");
+
+    // 두 출처의 사건은 어느 쪽이 먼저 오더라도 같은 준비 상태가 된다.
+    let ready_error = status(login, true);
+    agent.on_agy_status(session, &[], &ready_error, 3).await;
+    assert_eq!(activity().kind, "idle");
+    agent.detected(session, detect::Harness::Agy, report("unknown", None)).await;
+    agent.on_agy_status(session, &[], &ready_error, 4).await;
+    assert_eq!(activity().kind, "error");
+    agent.detected(session, detect::Harness::Agy, empty_prompt()).await;
+    assert_eq!(activity().kind, "idle");
+    agent.on_agy_status(session, &[], &mismatch, 5).await;
+    assert_eq!(activity().kind, "error");
+    assert_eq!(activity().message.as_deref(), Some("agy 로그인이 등록한 개인 구독과 다르다"));
+
+    drop(agent);
+    std::fs::remove_dir_all(state).unwrap();
+}
+
 /// tab create와 저장된 resume 모두 session host에 넘기는 spec에서 daemon을 막는다.
 /// 없는 실행 파일에서 멈추므로 실제 harness·서비스·프로세스 신호는 쓰지 않는다.
 #[tokio::test]

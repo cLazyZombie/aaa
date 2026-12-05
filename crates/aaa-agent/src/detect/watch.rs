@@ -16,7 +16,7 @@ use super::{DetectionInput, Detector, Harness, Published, State, Tick, question_
 /// 알릴 사건(`HarnessEvent`의 kind·본문·질문 종류)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
-    /// working·compacting(대화 정리 중인 작업 중, plan §8.309)·idle·question
+    /// working·compacting·idle·question. agy의 unknown은 agent 내부에서 입력창 관측을 지운다.
     pub kind: &'static str,
     pub message: Option<String>,
     pub question_kind: Option<&'static str>,
@@ -125,7 +125,8 @@ impl Watch {
             State::Working => ("working", None),
             State::Idle => ("idle", None),
             State::Blocked => ("question", Some(question_of(p.rule.as_deref(), text))),
-            // 처음 상태뿐이다(기록 보기 화면은 상태를 바꾸지 않는다). host에는 「모름」이 없다: 알리지 않는다.
+            State::Unknown if self.harness() == Harness::Agy => ("unknown", None),
+            // host에는 「모름」이 없다.
             State::Unknown => return None,
         };
         let message = question.as_ref().map(|(_, m)| m.clone());

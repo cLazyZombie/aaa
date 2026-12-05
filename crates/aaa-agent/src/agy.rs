@@ -280,6 +280,14 @@ pub(crate) fn status_conversation(payload: &Value) -> Option<&str> {
     if payload.get("product")?.as_str()? == "antigravity" { conversation_id(payload, "conversation_id") } else { None }
 }
 
+pub(crate) fn ready_context(payload: &Value) -> bool {
+    payload.get("email").and_then(Value::as_str).is_some_and(|s| !s.is_empty())
+        && payload.pointer("/sandbox/enabled").and_then(Value::as_bool) == Some(true)
+        && payload.get("tool_confirmation_pending").and_then(Value::as_bool) != Some(true)
+        && payload.get("cycle_mode").and_then(Value::as_str).is_none_or(str::is_empty)
+        && payload.get("pending_input_count").and_then(Value::as_u64).unwrap_or(0) == 0
+}
+
 pub(crate) fn status_activity(payload: &Value) -> Option<(&'static str, Option<&'static str>)> {
     if payload.get("product")?.as_str()? != "antigravity" {
         return None;
@@ -291,14 +299,7 @@ pub(crate) fn status_activity(payload: &Value) -> Option<(&'static str, Option<&
         "error" => Some(("error", Some("agy 실행 오류"))),
         _ if payload.get("tool_confirmation_pending").and_then(Value::as_bool) == Some(true) => None,
         "working" | "tool_use" | "reviewing" => Some(("working", None)),
-        "idle"
-            if payload.get("email").and_then(Value::as_str).is_some_and(|s| !s.is_empty())
-                && payload.pointer("/sandbox/enabled").and_then(Value::as_bool) == Some(true)
-                && payload.get("cycle_mode").and_then(Value::as_str).is_none_or(str::is_empty)
-                && payload.get("pending_input_count").and_then(Value::as_u64).unwrap_or(0) == 0 =>
-        {
-            Some(("idle", None))
-        }
+        "idle" if ready_context(payload) => Some(("idle", None)),
         _ => Some(("agy_starting", Some("agy 입력 준비 상태 확인 필요"))),
     }
 }

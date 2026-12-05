@@ -172,6 +172,8 @@ pub struct Progress {
     /// agy PostToolUse 뒤 다음 PreInvocation에서 진행 안내 필요 여부를 본다.
     pub(crate) agy_tool_pending: bool,
     pub(crate) agy_initial_receipt: Option<Box<HarnessEvent>>,
+    pub(crate) agy_prompt_visible: bool,
+    pub(crate) agy_error_with_ready_context: bool,
     #[cfg(target_os = "macos")]
     pub(crate) agy_report_seen: Option<String>,
 }

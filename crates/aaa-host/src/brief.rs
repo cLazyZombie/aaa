@@ -463,7 +463,8 @@ impl Host {
         }
         let pane = rec.pane.clone().ok_or_else(|| bad("thread 세션이 없다".into()))?;
         self.check_running(&pane)?;
-        let activity = self.pane_agent(&pane).map(|a| a.activity);
+        let agent = self.pane_agent(&pane);
+        let activity = agent.as_ref().map(|a| a.activity);
         if activity == Some(AgentActivity::Question) {
             return Err(bad(format!(
                 "{id}의 pane에 확인창이 떠 있다. `aaa thread read {project} {id}`로 보고 답한 뒤 다시 `aaa thread brief`"
@@ -471,6 +472,11 @@ impl Host {
         }
         let ready = activity.is_none_or(|a| matches!(a, AgentActivity::Started | AgentActivity::Idle));
         if !ready && rec.brief_attempts == 0 {
+            if let Some(a) = agent.filter(|a| a.harness == "agy" && a.activity == AgentActivity::Error)
+                && let Some(reason) = a.message
+            {
+                return Err(bad(format!("{id}의 brief를 받을 수 없다. {reason}")));
+            }
             return Err(bad(format!(
                 "{id}의 agent가 {}라 아직 brief를 받을 수 없다. 잠시 뒤 다시 한다",
                 state_name(activity)
