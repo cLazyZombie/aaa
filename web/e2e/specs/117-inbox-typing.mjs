@@ -218,6 +218,7 @@ async function inboxVisibility() {
   const command = chat.getByTestId("chat-command").filter({ hasText: "/context" });
   const output = chat.getByTestId("chat-command-output").filter({ hasText: "Context Usage" });
   const group = chat.getByRole("button", { name: "명령 2개 실행", exact: true });
+  const toolRows = chat.locator(".chat-row-tool, .chat-row-tools");
   try {
     await openChat(p, main, 20);
     const transcript = `${records}/main.jsonl`;
@@ -242,7 +243,7 @@ async function inboxVisibility() {
     await chat.getByText(question, { exact: true }).waitFor();
     await chat.getByText(reply, { exact: true }).waitFor();
     assert.equal(await notices.count(), 0, "새 대화 기록에서도 안내가 숨겨진다");
-    assert.equal(await group.count(), 0, "새 도구 묶음도 숨겨진다");
+    assert.equal(await toolRows.count(), 0, "새 도구 실행도 숨겨진다");
     await p.getByTestId("chat-find-open").click();
     const find = p.getByTestId("chat-find");
     const query = find.getByRole("searchbox", { name: "대화에서 찾기" });
@@ -256,7 +257,7 @@ async function inboxVisibility() {
     await openChat(p, main, 21);
     await chat.getByText(reply, { exact: true }).waitFor();
     assert.equal(await notices.count(), 0, "같은 브라우저에서 새로 고쳐도 숨김을 유지한다");
-    assert.equal(await group.count(), 0);
+    assert.equal(await toolRows.count(), 0);
     const other = await typingClient(browser, 1280);
     try {
       await openChat(other.page, main, 21);

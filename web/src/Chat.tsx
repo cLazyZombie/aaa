@@ -927,7 +927,7 @@ export function ChatPanel({
     el.addEventListener("pointerdown", finish, { passive: true });
     el.ownerDocument.addEventListener("keydown", onKey);
     cancelRestore.current = finish;
-    const index = rowAtRef.current.get(restoreFrom.rowId) ?? -1;
+    const index = rowAt.get(restoreFrom.rowId) ?? -1;
     const target = () => {
       if (anchorRows.current?.ids !== rowIdsRef.current || anchorRows.current.el !== el)
         anchorRows.current = { ids: rowIdsRef.current, el, rows: chatRows(el) };
@@ -965,7 +965,7 @@ export function ChatPanel({
       if (cancelRestore.current === finish) cancelRestore.current = null;
       detach();
     };
-  }, [active, chat, restoreFrom]);
+  }, [active, chat, restoreFrom, rowAt]);
   /** 끝으로 가서 따라간다(참고 scrollToEnd). 단추는 부드럽게, 보낸 뒤는 바로 */
   const scrollToEnd = (animated: boolean) => {
     cancelRestore.current?.();
