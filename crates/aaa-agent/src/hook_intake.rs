@@ -311,17 +311,8 @@ impl Agent {
                 self.harness_event(*ev).await;
             }
         }
-        let already = self.harness_last.lock().unwrap().get(session).is_some_and(|list| {
-            list.iter().any(|e| {
-                Slot::of(e) == Some(Slot::State)
-                    && e.harness == "agy"
-                    && e.kind == kind
-                    && e.message.as_deref() == message
-            })
-        });
-        if !already {
-            self.harness_event(agy::event(session, kind, None, message.map(str::to_owned), now)).await;
-        }
+        let recoverable = kind == "error" && matches_account && agy::ready_context(payload);
+        self.agy_status_event(agy::event(session, kind, None, message.map(str::to_owned), now), recoverable).await;
     }
 
     #[cfg(target_os = "macos")]

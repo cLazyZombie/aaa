@@ -94,7 +94,7 @@ pub struct Detection {
 /// 한 번 평가한다(herdr `detect_with_osc`)
 pub fn detect(harness: Harness, input: DetectionInput<'_>) -> Detection {
     let mut result = manifest::evaluate(manifest::bundled(harness), input);
-    // agy 화면 규칙은 승인·동작 중의 근거를 준다. 메뉴와 로그인 화면도 일치하는 규칙이 없을 수 있다.
+    // agy는 승인창·작업 중·빈 입력창의 표지가 있어야 상태를 안다.
     if harness == Harness::Agy && result.rule.is_none() {
         result.state = State::Unknown;
     }
@@ -191,6 +191,24 @@ mod tests {
         assert_eq!(question_of(sample(trust).rule.as_deref(), trust).0, "trust");
         assert_eq!(sample("─── esc to cancel").state, State::Working);
         assert_eq!(sample("“Allow”\n↑/↓ Navigate · enter Select · tab Complete").state, State::Unknown);
+    }
+
+    #[test]
+    fn agy_trust_history_and_banner_leave_a_visible_idle_prompt() {
+        let sample = |screen: &str| detect(Harness::Agy, DetectionInput { screen, osc_title: "", osc_progress: "" });
+        let trust = "Do you trust the contents of this project?\n> Yes, I trust this folder\n  No, exit\n↑/↓ Navigate · enter Confirm";
+        let prompt = "────────────────────\n>\n────────────────────\n? for shortcuts    Gemini 4 Neon · high";
+        let ready = format!("{trust}\nAuto is now the default agent mode\n{prompt}\n");
+        let found = sample(&ready);
+        assert_eq!((found.state, found.visible_idle, found.rule.as_deref()), (State::Idle, true, Some("idle_prompt")));
+        for screen in [
+            "Auto is now the default agent mode".to_string(),
+            format!("{prompt}\n↑/↓ Navigate · enter Select · tab Complete"),
+            prompt.replace("\n>\n", "\n> someone is typing\n"),
+            format!("⣷ Signing in...\n{prompt}"),
+        ] {
+            assert_ne!(sample(&screen).state, State::Idle, "{screen}");
+        }
     }
 
     /// 실제 화면 fixture가 herdr 원본 엔진과 같은 상태·규칙·보이는 표지로 판정된다(`fixtures/expected.txt`)

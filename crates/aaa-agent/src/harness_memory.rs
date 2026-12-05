@@ -48,8 +48,13 @@ pub(super) fn for_host(mut ev: aaa_proto::HarnessEvent, host_compacting: bool) -
 
 impl Agent {
     /// harness 사건을 기억하고(다시 알릴 것이면) host에 보낸다
-    pub(super) async fn harness_event(self: &Arc<Self>, mut ev: aaa_proto::HarnessEvent) {
+    pub(super) async fn harness_event(self: &Arc<Self>, ev: aaa_proto::HarnessEvent) {
         let _delivery = self.harness_delivery.lock().await;
+        self.deliver_harness(ev).await;
+    }
+
+    /// 호출한 쪽이 harness_delivery를 잡고 사건의 판정과 전송 순서를 지킨다.
+    async fn deliver_harness(self: &Arc<Self>, mut ev: aaa_proto::HarnessEvent) {
         if matches!(ev.kind.as_str(), "session_start" | "session") {
             let pane_started = self.sessions.lock().unwrap().get(&ev.session).map(|e| e.info.started_at_ms);
             let generation =
@@ -88,10 +93,45 @@ impl Agent {
         self.send_host(&LinkMsg::Event(AgentEvent::Harness(ev))).await;
     }
 
+    /// agy는 신뢰 창 전후에 상태줄과 화면을 따로 갱신한다. 로그인·sandbox가 확인된
+    /// 상태줄 오류는 화면에 빈 입력창이 나타났을 때만 입력 준비로 읽는다.
+    pub(super) async fn agy_status_event(self: &Arc<Self>, mut ev: aaa_proto::HarnessEvent, recoverable: bool) {
+        let _delivery = self.harness_delivery.lock().await;
+        {
+            let mut progress = self.progress.lock().unwrap();
+            let state = progress.entry(ev.session.clone()).or_default();
+            state.agy_error_with_ready_context = recoverable;
+            if recoverable && state.agy_prompt_visible {
+                ev.kind = "idle".into();
+                ev.message = None;
+            }
+        }
+        let already = self.harness_last.lock().unwrap().get(&ev.session).is_some_and(|list| {
+            list.iter().any(|old| {
+                Slot::of(old) == Some(Slot::State)
+                    && old.harness == ev.harness
+                    && old.kind == ev.kind
+                    && old.message == ev.message
+            })
+        });
+        if !already {
+            self.deliver_harness(ev).await;
+        }
+    }
+
     /// 화면 감지가 알린 상태(pump에서)
     pub(super) async fn detected(self: &Arc<Self>, session: &str, harness: detect::Harness, r: detect::Report) {
+        let _delivery = self.harness_delivery.lock().await;
+        if harness == detect::Harness::Agy {
+            let mut progress = self.progress.lock().unwrap();
+            let state = progress.entry(session.into()).or_default();
+            state.agy_prompt_visible = r.rule.as_deref() == Some("idle_prompt");
+            if r.kind == "unknown" || (state.agy_prompt_visible && !state.agy_error_with_ready_context) {
+                return;
+            }
+        }
         tracing::info!(%session, kind = r.kind, rule = ?r.rule, "harness 상태(화면 감지)");
-        self.harness_event(aaa_proto::HarnessEvent {
+        self.deliver_harness(aaa_proto::HarnessEvent {
             session: session.to_string(),
             harness: harness.label().to_string(),
             kind: r.kind.to_string(),

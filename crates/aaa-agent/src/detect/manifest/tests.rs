@@ -259,7 +259,7 @@ fn screen_regions_preserve_mixed_line_endings_and_unicode_boundaries() {
 fn bundled_manifests_parse_and_validate() {
     // Claude는 herdr 0.9.5 정본, Codex는 run-state 제목을 읽는 운영 회귀 보완판이다.
     for (h, version) in
-        [(Harness::Claude, "2026.10.11.1"), (Harness::Codex, "2026.10.19.1"), (Harness::Agy, "2026.10.05.1")]
+        [(Harness::Claude, "2026.10.11.1"), (Harness::Codex, "2026.10.19.1"), (Harness::Agy, "2026.12.05.1")]
     {
         let loaded = bundled(h);
         assert_eq!(loaded.version(), Some(version), "{}", h.label());
