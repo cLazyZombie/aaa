@@ -278,9 +278,15 @@ impl Host {
                     false,
                 )?;
                 self.db.audit(actor, "account_import", &name);
-                Ok(FrontResponse::Accounts { accounts: self.account_views(shows_email)? })
+                Ok(FrontResponse::Accounts {
+                    accounts: self.account_views(shows_email)?,
+                    gemini: self.agy_accounts(shows_email),
+                })
             }
-            FrontRequest::AccountList => Ok(FrontResponse::Accounts { accounts: self.account_views(shows_email)? }),
+            FrontRequest::AccountList => Ok(FrontResponse::Accounts {
+                accounts: self.account_views(shows_email)?,
+                gemini: self.agy_accounts(shows_email),
+            }),
             FrontRequest::AccountPlans => Ok(FrontResponse::AccountPlans { plans: account_plan::options() }),
             FrontRequest::AccountPlan { name, plan } => self.account_plan(&name, plan.as_deref(), actor),
             FrontRequest::AccountDefaults => Ok(FrontResponse::AccountDefaults { defaults: self.account_defaults()? }),
@@ -1350,10 +1356,14 @@ impl Host {
                 }
                 let id = self.db.revoke_machine(&name).map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
                 let Some(id) = id else { return Err(err(ErrorCode::NotFound, format!("머신이 없다: {name}"))) };
-                let conn = {
+                let (conn, agy_registered) = {
                     let mut i = self.inner.lock().unwrap();
                     i.panes.retain(|_, p| p.machine_id != id);
-                    i.machines.remove(&id).and_then(|m| m.conn)
+                    i.machines.remove(&id).map_or((None, false), |m| {
+                        let agy_registered =
+                            m.features.iter().any(|f| f.starts_with(aaa_proto::AGY_SUBSCRIPTION_PREFIX));
+                        (m.conn, agy_registered)
+                    })
                 };
                 if let Some(c) = conn {
                     aaa_common::diagnostic::ignored(
@@ -1363,6 +1373,9 @@ impl Host {
                     c.fail_all();
                 }
                 self.db.audit(actor, "machine_revoke", &name);
+                if agy_registered {
+                    self.accounts_bump();
+                }
                 self.bump();
                 Ok(FrontResponse::Done)
             }

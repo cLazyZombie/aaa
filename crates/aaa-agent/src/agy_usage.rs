@@ -22,20 +22,46 @@ impl crate::Agent {
                 windows: Vec::new(),
                 problem: Some(UsageProblem::Failed),
                 account_tag: None,
+                login_matches: None,
             };
         };
-        let registered = cfg.agy.as_ref().filter(|account| account.subscription == subscription);
-        let account_tag = registered
-            .zip(match_key)
-            .and_then(|(account, key)| aaa_common::quota::agy_account_tag(&key.0, subscription, &account.login_sha256));
-        let (windows, problem) = match registered {
-            Some(_) => match read_usage(&cfg, wait).await {
-                Ok(windows) => (windows, None),
-                Err(problem) => (Vec::new(), Some(problem)),
-            },
-            None => (Vec::new(), Some(UsageProblem::Unsupported)),
+        let Some(registered) = cfg.agy.as_ref().filter(|account| account.subscription == subscription) else {
+            return AgentResponse::AgyUsage {
+                windows: Vec::new(),
+                problem: Some(UsageProblem::Unsupported),
+                account_tag: None,
+                login_matches: None,
+            };
         };
-        AgentResponse::AgyUsage { windows, problem, account_tag }
+        let account_tag = match_key
+            .and_then(|key| aaa_common::quota::agy_account_tag(&key.0, subscription, &registered.login_sha256));
+        let started_at = util::now_ms();
+        let observation = &self.agy_login_observation;
+        let (generation, _) = observation.snapshot(registered, started_at);
+        let read = if self.agy_login_active() { Err(UsageProblem::Unobserved) } else { read_usage(&cfg, wait).await };
+        let (current, login_matches) = observation.snapshot(registered, util::now_ms());
+        if generation != current || self.agy_login_active() {
+            return AgentResponse::AgyUsage {
+                windows: Vec::new(),
+                problem: Some(UsageProblem::Unobserved),
+                account_tag,
+                login_matches: None,
+            };
+        }
+        match read {
+            Ok(windows) => AgentResponse::AgyUsage { windows, problem: None, account_tag, login_matches },
+            Err(problem) => {
+                if problem == UsageProblem::Expired {
+                    observation.expire(generation, started_at);
+                }
+                AgentResponse::AgyUsage {
+                    windows: Vec::new(),
+                    problem: Some(problem),
+                    account_tag,
+                    login_matches: login_matches.filter(|_| problem != UsageProblem::Expired),
+                }
+            }
+        }
     }
 }
 

@@ -1,6 +1,6 @@
 //! 로그인 요청은 한 로컬 Front 연결과 그때 선택한 agent 연결에 묶인다.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use aaa_proto::{AgentRequest, AgentResponse, AgyLoginAction, AgyLoginState, ErrorBody, ErrorCode, FrontResponse};
 
@@ -11,6 +11,7 @@ pub(super) struct Login(Option<Target>);
 
 struct Target {
     id: String,
+    machine: String,
     conn: AgentConn,
 }
 
@@ -23,7 +24,7 @@ impl Target {
 impl Login {
     pub(super) async fn call(
         &mut self,
-        host: &Host,
+        host: &Arc<Host>,
         actor: &str,
         machine: Option<&str>,
         action: AgyLoginAction,
@@ -49,8 +50,8 @@ impl Login {
                 }
                 target.conn.clone().expect("connected machine")
             };
-            self.0 = Some(Target { id: util::new_id(), conn });
             host.db.audit(actor, "agy_login_start", &machine);
+            self.0 = Some(Target { id: util::new_id(), machine, conn });
         } else if machine.is_some() {
             return Err(err(ErrorCode::BadRequest, "실행 머신은 agy 로그인을 시작할 때 고른다"));
         }
@@ -60,7 +61,9 @@ impl Login {
             return Err(err(ErrorCode::Internal, "agy 로그인 응답 종류가 다르다"));
         };
         if matches!(login, AgyLoginState::SignedIn | AgyLoginState::Cancelled | AgyLoginState::Failed { .. }) {
-            self.0 = None;
+            let target = self.0.take().expect("로그인을 시작한 머신");
+            let host = host.clone();
+            tokio::spawn(async move { host.refresh_agy_after_login(&target.machine, target.conn.generation).await });
         }
         Ok(FrontResponse::AgyLogin { login })
     }

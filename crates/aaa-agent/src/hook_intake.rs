@@ -268,6 +268,7 @@ impl Agent {
         }
         let email = agy::status_email(payload);
         let account_error = email.and_then(|email| {
+            self.agy_login_observation.observe(email, now);
             let cfg = self.threads_cfg.lock().unwrap().clone();
             agy::verify_login(&cfg, email).err()
         });

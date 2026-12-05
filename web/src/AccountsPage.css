@@ -12,6 +12,9 @@
 .acct-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 12px; margin: 6px 0 0; font-size: var(--fs-sm); }
 .acct-facts dt { color: var(--text-dim); }
 .acct-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.acct-agy-facts { grid-template-columns: fit-content(35%) minmax(0, 1fr); }
+.acct-agy-facts dt { overflow-wrap: anywhere; }
+.acct-agy-command { margin-bottom: 6px; font-size: var(--fs-xs); color: var(--text-dim); }
 .acct-actions { margin-top: 8px; }
 .acct-actions .btn { min-height: 32px; }
 .acct-new { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) max-content max-content; align-items: end; gap: 8px; }

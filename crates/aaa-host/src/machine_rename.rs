@@ -385,12 +385,13 @@ impl Host {
             }));
         }
         // DB가 정본이다. 연결·generation·pane·lease를 건드리지 않고 화면 상태만 갱신한다.
-        {
+        let agy_registered = {
             let mut inner = self.inner.lock().unwrap();
-            if let Some(m) = inner.machines.get_mut(&machine.id) {
+            inner.machines.get_mut(&machine.id).is_some_and(|m| {
                 m.name = to.into();
-            }
-        }
+                m.features.iter().any(|f| f.starts_with(aaa_proto::AGY_SUBSCRIPTION_PREFIX))
+            })
+        };
         if let Err(e) = self.db.del_meta(JOURNAL) {
             tracing::error!(error = %e, "머신 이름은 확정됐으나 journal 정리 실패; 다음 시작에서 정리");
         }
@@ -411,6 +412,9 @@ impl Host {
             }
         }
         drop(enrollment);
+        if agy_registered {
+            self.accounts_bump();
+        }
         self.bump();
         self.enroll_changed.send_modify(|n| *n += 1);
         self.inbox_changed.send_modify(|n| *n += 1);

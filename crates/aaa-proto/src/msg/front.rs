@@ -2193,7 +2193,7 @@ impl FrontRequest {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum FrontResponse {
     WorkspaceDashboard(crate::WorkspaceDashboard),
@@ -2205,6 +2205,9 @@ pub enum FrontResponse {
     },
     Accounts {
         accounts: Vec<crate::AccountView>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(optional, as = "Option<Vec<crate::AgyAccountView>>")]
+        gemini: Vec<crate::AgyAccountView>,
     },
     AccountImageJobs {
         jobs: Vec<crate::AccountImageJob>,

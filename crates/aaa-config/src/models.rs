@@ -11,7 +11,7 @@ use toml_edit::{Array, DocumentMut, Item, Table};
 use crate::HostConfig;
 
 /// 모델을 켜고 끄는 harness
-pub const HARNESSES: [&str; 2] = ["claude", "codex"];
+pub const HARNESSES: [&str; 3] = ["claude", "codex", "agy"];
 
 /// Claude Code `/model` 기본 목록의 별칭과 보이는 이름. Codex처럼 머신에 목록 파일이 없어 host가 둔다
 pub const CLAUDE_ALIASES: [(&str, &str); 4] =
@@ -30,7 +30,7 @@ pub fn validate_harness(harness: &str) -> Result<(), String> {
     if HARNESSES.contains(&harness) {
         Ok(())
     } else {
-        Err(format!("모델 켜기·끄기는 claude·codex만 한다: {harness}"))
+        Err(format!("모델 켜기·끄기는 claude·codex·agy만 한다: {harness}"))
     }
 }
 
@@ -86,9 +86,12 @@ pub fn check_profile_model(
 ) -> Result<(), String> {
     let disabled = models.get(harness).map(|m| m.disabled.as_slice()).unwrap_or(&[]);
     match blocked(disabled, harness, model) {
-        Some(d) => Err(format!(
-            "{harness} 모델 `{model}`는 꺼져 있다(`{d}`): 설정 「모델」이나 `aaa model on {harness} {d}`로 켠 뒤 쓴다"
-        )),
+        Some(d) => {
+            let arg = if d.contains([' ', '(', ')', '[', ']']) { format!("\"{d}\"") } else { d.to_string() };
+            Err(format!(
+                "{harness} 모델 `{model}`는 꺼져 있다(`{d}`): 설정 「모델」이나 `aaa model on {harness} {arg}`로 켠 뒤 쓴다"
+            ))
+        }
         None => Ok(()),
     }
 }
@@ -97,8 +100,9 @@ pub fn check_profile_model(
 /// 새 글과 실제로 바뀐 ID를 돌려준다. 빈 파일이면 `schema = 1`부터 쓴다
 pub fn set_in(text: &str, harness: &str, ids: &[String], enabled: bool) -> Result<(String, Vec<String>), String> {
     validate_harness(harness)?;
+    let valid = if harness == "agy" { crate::profile_edit::agy_model_name } else { crate::profile_edit::is_model_name };
     for id in ids {
-        if !crate::profile_edit::is_model_name(id) {
+        if !valid(id) {
             return Err(format!("`{id}`는 model 이름으로 보이지 않는다"));
         }
     }

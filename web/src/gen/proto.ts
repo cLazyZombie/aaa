@@ -91,6 +91,14 @@ refreshed_ms?: number,
  */
 refresh_failure?: AccountRefreshFailure, };
 
+export type AgyAccountView = { subscription: string, machines: Array<AgyAccountMachine>, usage_machine: string | null, windows: Array<UsageWindow>, };
+
+export type AgyAccountMachine = { machine: string,
+/**
+ * 공식 로그인 또는 상태줄에서 마지막으로 대조한 결과.
+ */
+login_matches: boolean | null, problem: UsageProblem | null, can_login: boolean, };
+
 export type AccountImageJob = { id: string, project: string, owner: string, state: string, reason: string, selected_at_ms: number | null, };
 
 export type AccountRefreshFailure = {
@@ -1982,7 +1990,7 @@ error: string | null,
  */
 web: boolean, created_ms: number, updated_ms: number, };
 
-export type FrontResponse = { "kind": "workspace_dashboard" } & WorkspaceDashboard | { "kind": "install_published", publication: InstallPublication, } | { "kind": "install_approval", approval: InstallApprovalView, } | { "kind": "accounts", accounts: Array<AccountView>, } | { "kind": "account_image_jobs", jobs: Array<AccountImageJob>, } | { "kind": "account_defaults", defaults: Array<AccountDefault>, } | { "kind": "account_plans", plans: Array<AccountPlanOption>, } | { "kind": "account_pool", pool: AccountPoolView, } | { "kind": "account_starts", starts: Array<AccountStartView>, } | { "kind": "account_start", start: AccountStartView, } | { "kind": "account_login_interaction", login: AccountLoginView | null, prompt: AccountLoginPrompt | null, expires_ms: number, } | { "kind": "account_login", login: AccountLoginView, } | { "kind": "agy_login", login: AgyLoginState, } | { "kind": "input_events", events: Array<InputEvent>, } | { "kind": "deploy_context", project: string | null, session: boolean, allowed: boolean, } | { "kind": "rollout", rollout: RolloutView, } | { "kind": "rollout_cards", cards: Array<RolloutCard>, } | { "kind": "rollout_plan", plan: RolloutPlanView, } | { "kind": "deploy_jobs", jobs: Array<DeployJobCard>, } | { "kind": "deployment", machine: string, job: DeployJob, running_software: string, running_sha256: string, } | { "kind": "missions", missions: Array<MissionView>, } | { "kind": "mission", mission: MissionView, } | { "kind": "post", result: PostResult,
+export type FrontResponse = { "kind": "workspace_dashboard" } & WorkspaceDashboard | { "kind": "install_published", publication: InstallPublication, } | { "kind": "install_approval", approval: InstallApprovalView, } | { "kind": "accounts", accounts: Array<AccountView>, gemini?: Array<AgyAccountView>, } | { "kind": "account_image_jobs", jobs: Array<AccountImageJob>, } | { "kind": "account_defaults", defaults: Array<AccountDefault>, } | { "kind": "account_plans", plans: Array<AccountPlanOption>, } | { "kind": "account_pool", pool: AccountPoolView, } | { "kind": "account_starts", starts: Array<AccountStartView>, } | { "kind": "account_start", start: AccountStartView, } | { "kind": "account_login_interaction", login: AccountLoginView | null, prompt: AccountLoginPrompt | null, expires_ms: number, } | { "kind": "account_login", login: AccountLoginView, } | { "kind": "agy_login", login: AgyLoginState, } | { "kind": "input_events", events: Array<InputEvent>, } | { "kind": "deploy_context", project: string | null, session: boolean, allowed: boolean, } | { "kind": "rollout", rollout: RolloutView, } | { "kind": "rollout_cards", cards: Array<RolloutCard>, } | { "kind": "rollout_plan", plan: RolloutPlanView, } | { "kind": "deploy_jobs", jobs: Array<DeployJobCard>, } | { "kind": "deployment", machine: string, job: DeployJob, running_software: string, running_sha256: string, } | { "kind": "missions", missions: Array<MissionView>, } | { "kind": "mission", mission: MissionView, } | { "kind": "post", result: PostResult,
 /**
  * status 조회에서 확인한 inbox 처리 상태(FRONT_API 1.84). 옛 host는 생략한다.
  */

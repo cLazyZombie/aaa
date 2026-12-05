@@ -101,6 +101,7 @@ pub struct Agent {
     pub selfcheck: Mutex<Option<serde_json::Value>>,
     threads_cfg: Mutex<threads::ThreadsConfig>,
     agy_login: Mutex<Option<agy::login::Job>>,
+    agy_login_observation: Arc<agy::LoginObservation>,
     agy_start_gate: tokio::sync::Mutex<()>,
     /// 파일 보기가 여는 폴더(plan §8.125)
     file_roots: Mutex<files::Roots>,
@@ -196,6 +197,7 @@ impl Agent {
             selfcheck: Mutex::new(None),
             threads_cfg: Mutex::new(threads::ThreadsConfig::default()),
             agy_login: Mutex::new(None),
+            agy_login_observation: Arc::default(),
             agy_start_gate: tokio::sync::Mutex::new(()),
             file_roots: Mutex::new(files::Roots::default()),
             page_cache: Mutex::new(None),

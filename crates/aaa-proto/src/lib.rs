@@ -106,6 +106,8 @@ pub fn typescript_bindings() -> String {
         WorkspaceDashboard::decl(&cfg),
         SecretText::decl(&cfg),
         AccountView::decl(&cfg),
+        AgyAccountView::decl(&cfg),
+        AgyAccountMachine::decl(&cfg),
         AccountImageJob::decl(&cfg),
         AccountRefreshFailure::decl(&cfg),
         QuotaSource::decl(&cfg),

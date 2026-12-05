@@ -46,6 +46,24 @@ pub enum AgyLoginState {
     Failed { error: String },
 }
 
+/// 등록한 별칭과 실행 머신별 로그인 관측. 주소와 계정 대조 키는 싣지 않는다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct AgyAccountView {
+    pub subscription: String,
+    pub machines: Vec<AgyAccountMachine>,
+    pub usage_machine: Option<String>,
+    pub windows: Vec<crate::UsageWindow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct AgyAccountMachine {
+    pub machine: String,
+    /// 공식 로그인 또는 상태줄에서 마지막으로 대조한 결과.
+    pub login_matches: Option<bool>,
+    pub problem: Option<crate::UsageProblem>,
+    pub can_login: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct AccountView {
     pub name: String,

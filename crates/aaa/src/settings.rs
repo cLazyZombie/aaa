@@ -36,14 +36,14 @@ pub enum ModelCmd {
     List,
     /// host 머신의 host.toml에서 모델을 켠다(사람이 aaa 세션 밖 터미널에서만)
     On {
-        #[arg(value_parser = ["claude", "codex"])]
+        #[arg(value_parser = aaa_config::models::HARNESSES)]
         harness: String,
         #[arg(required = true)]
         models: Vec<String>,
     },
     /// host 머신의 host.toml에서 모델을 끈다: 끈 모델은 profile model 칸에 쓸 수 없다(사람이 터미널에서만)
     Off {
-        #[arg(value_parser = ["claude", "codex"])]
+        #[arg(value_parser = aaa_config::models::HARNESSES)]
         harness: String,
         #[arg(required = true)]
         models: Vec<String>,
