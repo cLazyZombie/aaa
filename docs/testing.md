@@ -1,4 +1,5 @@
 - t-2577 [agy yolo 실행 검증](testing-agy-yolo-t-2577.md)
+- t-2576 [머신별 Gemini 잔량 검증](testing-gemini-usage-t-2576.md)
 - t-2571 [질문 본문의 키 설명과 짧은 ID 검증](testing-question-body-t-2571.md)
 - t-2547 [macOS thread 임시 폴더의 디스크 판정 검증](testing-macos-thread-temp-t-2547.md)
 - t-2543 [thread 임시 디스크와 종료 정리 검증](testing-thread-temp-t-2543.md)

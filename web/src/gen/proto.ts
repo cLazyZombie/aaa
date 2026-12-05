@@ -2242,6 +2242,10 @@ design?: string,
  */
 responsibility?: Responsibility, account_selection?: AccountSelection,
 /**
+ * agy 실행 머신의 개인 로그인과 최근 조회한 잔량.
+ */
+agy_account_selection?: string,
+/**
  * 명시적으로 실행 한도를 무시한 시작의 출처. 옛 기록은 생략한다(FRONT_API 1.98).
  */
 over_limit?: ThreadLimitOverride, profile_changes?: Array<ThreadProfileChange>,
@@ -3642,7 +3646,9 @@ export type AgyQuotaBucket = { id: string, remaining_fraction: number | null, re
 
 export type AgySubscriptionUsage = { subscription: string, machine: string, plan: string | null, buckets: Array<AgyQuotaBucket>, received_at: string, stale: boolean, };
 
-export type UsageReport = { providers: Array<ProviderUsage>, agy?: Array<AgySubscriptionUsage>, };
+export type AgyMachineUsage = { key: string, machine: string, subscription: string, windows: Array<UsageWindow>, problem: UsageProblem | null, checked_at: string | null, };
+
+export type UsageReport = { providers: Array<ProviderUsage>, agy?: Array<AgySubscriptionUsage>, agy_machines?: Array<AgyMachineUsage>, };
 
 export type InstallRole = "host" | "agent";
 

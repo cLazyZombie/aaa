@@ -144,6 +144,10 @@ pub enum AgentRequest {
         session: String,
         generation: String,
     },
+    /// agy_usage.v1: 이 머신에 등록된 개인 agy 로그인의 Gemini 한도.
+    AgyUsage {
+        subscription: String,
+    },
     /// account_auth.v1. 비밀을 spec·journal에 넣지 않는 전용 spawn.
     SpawnAccount {
         spec: SpawnSpec,
@@ -709,6 +713,10 @@ pub enum AgentResponse {
     WorkspaceMetrics(crate::WorkspaceCollected),
     AccountQuota {
         snapshot: Option<crate::QuotaSnapshot>,
+    },
+    AgyUsage {
+        windows: Vec<crate::QuotaWindow>,
+        problem: Option<crate::UsageProblem>,
     },
     DeployGuard {
         guard: Box<crate::DeployGuardView>,

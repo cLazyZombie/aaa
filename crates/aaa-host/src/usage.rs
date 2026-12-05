@@ -970,7 +970,7 @@ impl UsageService {
             usage.session_limit =
                 crate::account_plan::resolve(harness, None, usage.plan.as_deref()).and_then(|p| p.session_limit);
         }
-        let report = UsageReport { providers: by_key, agy: None };
+        let report = UsageReport { providers: by_key, ..Default::default() };
         *self.snapshot.lock().unwrap() = report.clone();
         report
     }
@@ -1220,17 +1220,24 @@ impl crate::Host {
     /// 등록 계정은 그 계정에 결속된 관측을 쓴다. 기본 홈의 로그인과는 별도 인증이다.
     /// 로컬 사용량 캐시는 자동화의 기존 의미를 유지하고, 웹 응답에서만 자료원을 고른다.
     pub(crate) async fn sidebar_usage(self: &Arc<Self>, refresh: bool) -> UsageReport {
+        let (agy_machines, mut report) =
+            tokio::join!(self.refresh_agy_usage(refresh), self.sidebar_provider_usage(refresh));
+        report.agy_machines = agy_machines;
         let usage = self.agy_usage();
-        let agy = (!usage.is_empty()).then_some(usage);
+        report.agy = (!usage.is_empty()).then_some(usage);
+        report
+    }
+
+    async fn sidebar_provider_usage(self: &Arc<Self>, refresh: bool) -> UsageReport {
         let accounts = match self.account_views(true) {
             Ok(accounts) => accounts,
             Err(error) => {
                 tracing::warn!(?error, "하단 사용량의 등록 계정 목록을 읽지 못했다");
-                return UsageReport { agy, ..self.usage.report(refresh).await };
+                return self.usage.report(refresh).await;
             }
         };
         if accounts.is_empty() {
-            return UsageReport { agy, ..self.usage.report(refresh).await };
+            return self.usage.report(refresh).await;
         }
         let (mut report, quotas) = tokio::join!(self.usage.report(refresh), self.quota_report(refresh));
         if let Err(error) = &quotas {
@@ -1252,7 +1259,7 @@ impl crate::Host {
             })
             .collect::<Vec<_>>();
         registered.extend(report.providers);
-        UsageReport { providers: registered, agy }
+        UsageReport { providers: registered, ..Default::default() }
     }
 
     /// 웹이 없어도 캐시를 갱신한다. 서비스 자체의 TTL·429 backoff를 그대로 쓴다.
@@ -1263,7 +1270,7 @@ impl crate::Host {
         let host = self.clone();
         tokio::spawn(async move {
             let inner = host.clone();
-            let _ = host.quota_report(false).await;
+            let _ = tokio::join!(host.quota_report(false), host.refresh_agy_usage(false));
             let before = host.usage.cached().await;
             let changed = match tokio::spawn(async move { inner.usage.report(false).await }).await {
                 Ok(report) => report != before,

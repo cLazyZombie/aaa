@@ -239,6 +239,7 @@ export function ThreadPanel({
               {t.agent?.percent != null && <span>{t.agent.percent}%</span>}
             </div>
             {t.account_selection && <p className="muted" data-testid="thread-account-selection">{t.account_selection.reason} · 한도 그룹 {t.account_selection.group} · 예상 예약 {({ small: 5, medium: 15, large: 30 })[t.account_selection.size]}%p</p>}
+            {t.agy_account_selection && <p className="muted" data-testid="thread-account-selection">{t.agy_account_selection}</p>}
             {t.profile_changes?.map((change, index) => {
               const other = change.from_thread === t.id ? change.to_thread : change.from_thread;
               return <p className="muted" data-testid="thread-profile-change" key={index}>

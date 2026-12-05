@@ -13,6 +13,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 const MAX_SETTINGS_BYTES: u64 = 1 << 20;
+pub(crate) const QUERY_TIMEOUT: Duration = Duration::from_secs(15);
 pub(crate) const HOOK_GROUP: &str = "aaa-agy";
 
 /// macOS agy sandbox는 소켓과 작업 폴더 쓰기를 거부할 수 있다. 시스템 임시 폴더의 진행 값만 공식 hook이 회수한다.
@@ -249,7 +250,7 @@ pub(crate) async fn check_model(argv: &[String]) -> Result<()> {
 /// 1.5.13의 모델 목록은 인가된 계정의 ID와 보이는 이름을 탭으로 구분한다.
 pub async fn check_agy_model(exe: &str, model: &str, effort: &str) -> Result<()> {
     let output = tokio::time::timeout(
-        Duration::from_secs(15),
+        QUERY_TIMEOUT,
         tokio::process::Command::new(exe)
             .arg("models")
             .stdin(std::process::Stdio::null())

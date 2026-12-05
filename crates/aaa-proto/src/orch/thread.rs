@@ -276,6 +276,10 @@ pub struct ThreadView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub account_selection: Option<crate::AccountSelection>,
+    /// agy 실행 머신의 개인 로그인과 최근 조회한 잔량.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agy_account_selection: Option<String>,
     /// 명시적으로 실행 한도를 무시한 시작의 출처. 옛 기록은 생략한다(FRONT_API 1.98).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
