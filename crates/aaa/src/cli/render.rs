@@ -1638,6 +1638,9 @@ pub(super) fn render_front(r: &FrontResponse) -> String {
                 let _ = writeln!(s, "{}: {}", login.account, login.state);
             }
         }
+        FrontResponse::AgyLogin { .. } => {
+            let _ = writeln!(s, "agy 로그인은 대화형 명령에서 확인한다.");
+        }
         FrontResponse::AccountLogin { login } => {
             let _ = writeln!(s, "{}\t{}\t{}\t{}", login.id, login.account, login.harness, login.state);
             if login.state == "waiting" {

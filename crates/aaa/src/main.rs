@@ -4,6 +4,7 @@
 compile_error!("aaa는 macOS에서 Apple Silicon(arm64)만 지원합니다");
 
 mod agy_config;
+mod agy_login;
 mod cli;
 mod db_backup;
 mod deployment;

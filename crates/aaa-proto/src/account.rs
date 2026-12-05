@@ -24,6 +24,28 @@ impl std::fmt::Debug for SecretText {
     }
 }
 
+/// agy 실행 머신의 공식 로그인. 코드는 같은 CLI 연결이 한 번만 제출한다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AgyLoginAction {
+    Start,
+    Status,
+    Submit { code: SecretText },
+    Cancel,
+}
+
+/// 브라우저 링크는 인증 전용 직접 응답으로만 전달한다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum AgyLoginState {
+    Starting,
+    Authorize { url: SecretText },
+    Finishing,
+    SignedIn,
+    Cancelled,
+    Failed { error: String },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct AccountView {
     pub name: String,

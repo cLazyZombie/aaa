@@ -99,6 +99,8 @@ pub struct Agent {
     host: tokio::sync::watch::Sender<Option<FrameTx>>,
     pub selfcheck: Mutex<Option<serde_json::Value>>,
     threads_cfg: Mutex<threads::ThreadsConfig>,
+    agy_login: Mutex<Option<agy::login::Job>>,
+    agy_start_gate: tokio::sync::Mutex<()>,
     /// 파일 보기가 여는 폴더(plan §8.125)
     file_roots: Mutex<files::Roots>,
     /// 마지막으로 그린 HTML 페이지(경로·크기·고친 시각): host가 조각으로 읽는 동안 다시 그리지 않는다
@@ -192,6 +194,8 @@ impl Agent {
             host: tokio::sync::watch::channel(None).0,
             selfcheck: Mutex::new(None),
             threads_cfg: Mutex::new(threads::ThreadsConfig::default()),
+            agy_login: Mutex::new(None),
+            agy_start_gate: tokio::sync::Mutex::new(()),
             file_roots: Mutex::new(files::Roots::default()),
             page_cache: Mutex::new(None),
             watches: Mutex::new(HashMap::new()),

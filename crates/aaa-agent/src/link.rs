@@ -225,6 +225,7 @@ pub fn hello(agent: &Agent) -> AgentHello {
     };
     let cfg = agent.threads_cfg.lock().unwrap();
     if let Some(account) = &cfg.agy {
+        hello.features.push(aaa_proto::AGY_LOGIN_FEATURE.into());
         hello.features.push(aaa_proto::AGY_WORKER_FEATURE.into());
         hello.features.push(aaa_proto::AGY_YOLO_FEATURE.into());
         hello.features.push(aaa_proto::AGY_USAGE_FEATURE.into());

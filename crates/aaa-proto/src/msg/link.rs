@@ -148,6 +148,11 @@ pub enum AgentRequest {
     AgyUsage {
         subscription: String,
     },
+    /// agy_login.v1: 같은 Front CLI 연결이 열고 끝내는 공식 agy 로그인.
+    AgyLogin {
+        id: String,
+        action: crate::AgyLoginAction,
+    },
     /// account_auth.v1. 비밀을 spec·journal에 넣지 않는 전용 spawn.
     SpawnAccount {
         spec: SpawnSpec,
@@ -717,6 +722,9 @@ pub enum AgentResponse {
     AgyUsage {
         windows: Vec<crate::QuotaWindow>,
         problem: Option<crate::UsageProblem>,
+    },
+    AgyLogin {
+        login: crate::AgyLoginState,
     },
     DeployGuard {
         guard: Box<crate::DeployGuardView>,

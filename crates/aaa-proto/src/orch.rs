@@ -26,6 +26,7 @@ pub const AGY_WORKER_FEATURE: &str = "agy_worker.v1";
 /// agy의 yolo 인자와 coordinator 실행을 지원하는 agent.
 pub const AGY_YOLO_FEATURE: &str = "agy_yolo.v1";
 pub const AGY_SUBSCRIPTION_PREFIX: &str = "agy_subscription.v1:";
+pub const AGY_LOGIN_FEATURE: &str = "agy_login.v1";
 
 /// agent 세션의 역할(§8.13). 새 역할을 더해도 이전 기록이 깨지지 않게 문자열로 저장한다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, Default)]
