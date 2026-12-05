@@ -100,8 +100,6 @@ pub(crate) fn omitted_questions<'a>(rec: &'a ThreadRec, report: &str, previous_d
     } else {
         Vec::new()
     };
-    let count = new.len();
-    let landing = carries_questions(report);
     let withdrawn = aaa_proto::section_lines(report, "질문 철회");
     let omitted: Vec<_> = rec
         .questions
@@ -115,7 +113,7 @@ pub(crate) fn omitted_questions<'a>(rec: &'a ThreadRec, report: &str, previous_d
         })
         .filter(|id| !withdrawn.iter().any(|value| value == id))
         .collect();
-    if !omitted.is_empty() && (count > new.len() || !landing && count > 0) {
+    if !omitted.is_empty() && !carries_questions(report) && !new.is_empty() {
         let refs = crate::question_guard::report_answer_ids(report);
         return omitted.into_iter().filter(|id| refs.iter().any(|value| value == id)).collect();
     }

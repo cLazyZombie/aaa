@@ -29,10 +29,6 @@ export default async function ({ page }) {
     fs.writeFileSync(`${t.work_dir}/report.md`, report);
     const original = await until("시안 질문", () => aaa("thread", "show", t.id).questions);
     const id = original.items[0].id;
-    await page.evaluate((id) => { location.hash = `question=${id}`; }, id);
-    const card = page.getByTestId(`thread-ask-${t.id}`);
-    const pick = card.getByTestId("thread-ask-pick-1A");
-    await pick.waitFor();
     fs.unlinkSync(image);
     fs.writeFileSync(`${t.work_dir}/report.md`, `[착지] 다른 묶음 통합 중\n\n## Next\n${id} 답을 기다린다\n`);
     const warning = await until("미답 질문 누락 알림", () =>
@@ -40,15 +36,17 @@ export default async function ({ page }) {
         i.subject === t.id && i.event === "report drops an unanswered question"));
     assert.match(warning.body, new RegExp(id));
     assert.equal(aaa("thread", "show", t.id).questions.report_hash, original.report_hash);
+    await page.evaluate((id) => { location.hash = `question=${id}`; }, id);
+    const card = page.getByTestId(`thread-ask-${t.id}`);
     const picture = card.locator("img").first();
     await picture.scrollIntoViewIfNeeded();
     await picture.evaluate(image => image.decode());
-    await pick.click();
+    await card.getByTestId("thread-ask-pick-1A").click();
     const answerDone = page.waitForResponse(response => response.url().endsWith("/api/v1/call")
       && response.request().postDataJSON()?.op === "thread_answer"
       && response.request().postDataJSON()?.thread === t.id).then(response => response.json());
     const [reply] = await Promise.all([answerDone, card.getByTestId("thread-ask-send").click()]);
-    assert.equal(reply.ok, true, JSON.stringify(reply));
+    assert.equal(reply.ok?.questions?.answer?.summary, "1A");
     await waitOutput(t.pane, "보고의 질문에 대한 사용자 답(1A)");
     fs.writeFileSync(`${t.work_dir}/report.md`, "[완료] 시안 적용 답을 받았다\n");
     await until("답을 받은 새 보고 회수", () => !aaa("thread", "show", t.id).questions);

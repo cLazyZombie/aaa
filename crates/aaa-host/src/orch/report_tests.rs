@@ -1317,6 +1317,7 @@ async fn reports_without_unanswered_questions_keep_the_card_and_its_materials() 
     for (i, report) in [
         "[병합 준비됨] 앞 작업 검증 끝\n## Next\n다른 묶음 검수 답변을 기다린다\n",
         "[착지] 앞 작업 통합 중\n## 진행\n- [~] q-1000 대기\n## Next\nq-1000 답을 기다린다\n",
+        "[진행 중] 질문 대기\n## Questions\n### 1. 시안\n![시안](library/a.png)\n- A 적용\n- B 보류\n",
         "[검수 대기] q-1000 답 대기\n",
     ]
     .into_iter()
@@ -1354,10 +1355,14 @@ async fn report_replacement_and_explicit_withdrawal_close_only_the_intended_ques
     let old = h.thread_show("p", "t-0001").unwrap().questions.unwrap();
     assert_eq!(old.items[1].id.as_deref(), Some("q-1001"));
 
-    *lab.report.lock().unwrap() = "[결정 필요] 색 질문에 답을 기다린다\n## Report\nq-1001 답을 기다린다\n## Questions\n### 1. 자리\n- A 아래\n- B 위\n";
-    h.collect("p", "t-0001", false).await.unwrap();
-    let held = h.thread_show("p", "t-0001").unwrap().questions.unwrap();
-    assert_eq!(held.items, old.items);
+    for report in [
+        "[결정 필요] 자리\n## Questions\n### 1. 자리\n- A 아래\n- B 위\n",
+        "[결정 필요] 새 모양과 이전 색\n## Report\nq-1001 답을 기다린다\n## Questions\n### 1. 모양\n- A 원\n- B 사각형\n",
+    ] {
+        *lab.report.lock().unwrap() = report;
+        h.collect("p", "t-0001", false).await.unwrap();
+        assert_eq!(h.thread_show("p", "t-0001").unwrap().questions.unwrap().items, old.items);
+    }
 
     *lab.report.lock().unwrap() =
         "[결정 필요] 자리만 묻는다\n## Questions\n### 1. 자리\n- A 아래\n- B 위\n\n## 질문 철회\n- q-1001\n";
@@ -1389,7 +1394,7 @@ async fn report_replacement_and_explicit_withdrawal_close_only_the_intended_ques
 #[tokio::test]
 async fn landing_reports_keep_only_identical_open_questions_and_the_landing_stage() {
     const ORIGINAL: &str = "[결정 필요] 질문\n## Questions\n### 1. 자리\n- A 아래\n- B 위\n### 2. 시안\n![시안](library/a.png)\n- A 적용\n- B 보류\n### 3. 색\n- A 파랑\n- B 회색\n### 4. 크기\n- A 작게\n- B 크게\n";
-    const LANDING: &str = "[착지] 검증 중\n## Questions\n### 1. 자리\n- A 아래\n- B 가운데\n### 2. 시안\n![시안](library/a.png)\n- A 적용\n- B 보류\n### 3. 크기\n- A 작게\n- B 크게\n### 4. 모양\n- A 네모\n- B 원\n";
+    const LANDING: &str = "[착지] 검증 중\n## Questions\n### 1. 자리\n- A 아래\n- B 가운데\n### 2. 시안\n![시안](library/a.png)\n- A 적용\n- B 보류\n### 3. 크기\n- A 작게\n- B 크게\n### 4. 모양\n- A 네모\n- B 원\n\n## 질문 철회\n- q-1000\n- q-1002\n";
     let lab = Lab::with_report(0, b"image", "a.png", b"image", LANDING);
     let h = &lab.h;
     h.collect("p", "t-0001", false).await.unwrap();
