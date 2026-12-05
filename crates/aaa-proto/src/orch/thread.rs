@@ -301,10 +301,10 @@ pub struct ThreadView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub park: Option<Box<ThreadPark>>,
-    /// 이어진 할 일의 자동 병합(FRONT_API 1.143). off·할 일 없는 thread·옛 host는 생략한다
+    /// 할 일·thread별 auto mode(FRONT_API 1.201). off·옛 host는 생략한다
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(optional, as = "Option<bool>")]
-    pub auto_merge: bool,
+    pub auto_mode: bool,
     /// thread의 다음 검수 설정. 시작할 때 할 일에서 받는다(FRONT_API 1.194).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

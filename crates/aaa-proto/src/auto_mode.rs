@@ -1,24 +1,12 @@
-//! coordinator의 프로젝트 모드. harness 권한·safety 설정과 독립이다.
+//! 할 일·thread별 auto mode의 자동 결정 원장과 예외 기준. harness 권한·safety 설정과 독립이다.
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-pub struct AutoMode {
-    pub on: bool,
-    #[ts(type = "number")]
-    pub since_ms: u64,
-    #[ts(type = "number")]
-    pub ended_ms: u64,
-    pub by: String,
-    #[ts(type = "number")]
-    pub run: u64,
-    pub decisions: u32,
-}
 
 /// 질문 답 전달 전부터 보존한다. outcome=pending이면 전달 여부를 확인하고 자동 재전송하지 않는다.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct AutoDecision {
     pub id: String,
+    #[serde(default)]
     #[ts(type = "number")]
     pub run: u64,
     pub subject: String,
@@ -43,6 +31,8 @@ pub struct AutoDecision {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct AutoDecisionNote {
+    /// auto mode가 켜진 대상 thread ID(`t-NNNN`).
+    pub thread: String,
     pub question: String,
     pub answer: String,
     pub reason: String,

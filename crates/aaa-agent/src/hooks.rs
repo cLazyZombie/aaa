@@ -167,8 +167,6 @@ pub struct Progress {
     pub percent: Option<u8>,
     /// 마지막으로 넣은 안내(ms)
     pub reminded_at: u64,
-    /// 이 세션에 마지막으로 넣은 coordinator auto mode 상태. 같은 상태는 다시 넣지 않는다(SessionStart가 비운다)
-    pub auto_mode: Option<String>,
     /// agy PostToolUse 뒤 다음 PreInvocation에서 진행 안내 필요 여부를 본다.
     pub(crate) agy_tool_pending: bool,
     pub(crate) agy_initial_receipt: Option<Box<HarnessEvent>>,
@@ -255,20 +253,6 @@ pub fn respond(
             }
         }
         _ => None,
-    }
-}
-
-/// 진행 안내와 coordinator auto mode 안내(상태, 글)를 한 글로 묶는다. auto mode는 이 세션에 마지막으로 넣은 상태와 다를
-/// 때만 넣는다: SessionStart의 `respond`가 기록을 비우므로 compaction 뒤에는 다시 들어가고, 같은 상태는 대화에 이미 있다.
-pub fn with_auto_mode(rec: &mut Progress, progress: Option<String>, auto: Option<(&str, &str)>) -> Option<String> {
-    let auto = auto.filter(|(state, _)| rec.auto_mode.as_deref() != Some(*state)).map(|(state, text)| {
-        rec.auto_mode = Some(state.to_string());
-        text
-    });
-    match (progress, auto) {
-        (Some(progress), Some(auto)) => Some(format!("{progress}\n\n{auto}")),
-        (progress, None) => progress,
-        (None, Some(auto)) => Some(auto.to_string()),
     }
 }
 

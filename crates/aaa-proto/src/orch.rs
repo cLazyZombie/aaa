@@ -236,9 +236,6 @@ pub struct ThreadAdopted {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct ProjectView {
-    #[serde(default)]
-    #[ts(optional, as = "Option<crate::AutoMode>")]
-    pub auto_mode: crate::AutoMode,
     pub name: String,
     pub path: String,
     pub threads: u32,

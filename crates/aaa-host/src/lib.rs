@@ -11,10 +11,10 @@ mod app_badge;
 mod ask_correct;
 mod asks;
 mod attach;
-mod auto_merge;
 mod auto_mode;
 mod implementation_answer;
 mod question_ids;
+mod thread_auto_mode;
 /// 자동화 정본 타입의 편집기용 JSON Schema. host 상태를 읽지 않는다.
 pub fn automation_schema() -> String {
     serde_json::to_string_pretty(&automation::schema()).expect("schema serialize")

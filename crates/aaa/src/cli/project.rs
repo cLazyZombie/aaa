@@ -4,11 +4,6 @@ use super::*;
 
 #[derive(Subcommand)]
 pub(super) enum ProjectCmd {
-    /// coordinator auto mode를 켜거나 끈다(사람 전용, 생략하면 조회)
-    AutoMode {
-        #[arg(value_parser = ["on", "off"])]
-        mode: Option<String>,
-    },
     /// 프로젝트 목록(보관한 것은 `--all`일 때만)
     List {
         #[arg(long)]
@@ -102,16 +97,6 @@ pub(super) enum ProjectCmd {
 
 pub(super) fn project_cmd(json: bool, cmd: ProjectCmd) -> Result<ExitCode> {
     match cmd {
-        ProjectCmd::AutoMode { mode } => {
-            let project = project_or_here(None)?;
-            front(
-                json,
-                match mode {
-                    Some(mode) => FrontRequest::AutoModeSet { project, on: mode == "on" },
-                    None => FrontRequest::AutoModeGet { project },
-                },
-            )
-        }
         ProjectCmd::List { all } => front(json, FrontRequest::Projects { all }),
         ProjectCmd::Pause { project } => lifecycle(json, project_or_here(project)?, ProjectAction::Pause),
         ProjectCmd::Resume { project } => lifecycle(json, project_or_here(project)?, ProjectAction::Resume),

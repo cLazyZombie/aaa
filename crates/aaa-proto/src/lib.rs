@@ -90,7 +90,6 @@ pub fn typescript_bindings() -> String {
     let cfg = ts_rs::Config::default();
     let decls = [
         WebAnswerTiming::decl(&cfg),
-        AutoMode::decl(&cfg),
         AutoDecision::decl(&cfg),
         AutoDecisionNote::decl(&cfg),
         MetricCounts::decl(&cfg),

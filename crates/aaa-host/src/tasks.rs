@@ -400,7 +400,7 @@ pub(crate) fn parse_board(text: &str) -> (Vec<TaskListView>, Vec<TaskView>) {
             suggestion: None,
             attention: None,
             attention_evidence: None,
-            auto_merge: false,
+            auto_mode: false,
         });
         // 멈춘 줄(다음 task·제목, 들여쓴 하위 task 포함)부터 다시 본다
         i = j;

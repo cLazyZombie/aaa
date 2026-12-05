@@ -1,5 +1,5 @@
 use super::*;
-use aaa_proto::{DeviceRole, FrontRequest, PostInput, PostResult, PostType, Role};
+use aaa_proto::{DeviceRole, FrontRequest, PostInput, PostResult, PostType, Role, ThreadKind, ThreadStatus};
 struct Lab(std::path::PathBuf);
 impl Drop for Lab {
     fn drop(&mut self) {
@@ -14,6 +14,31 @@ fn coordinator_host() -> (Arc<Host>, Lab) {
     let h = Host::open(cfg, path.clone()).unwrap();
     let _lab = Lab(path);
     h.project_create("demo", Default::default(), "test").unwrap();
+    let (writer, reader) = tokio::io::duplex(65536);
+    let conn = crate::AgentConn::new(aaa_common::conn::spawn_writer(writer, aaa_proto::MAX_FRAME), 1);
+    let reply_conn = conn.clone();
+    tokio::spawn(async move {
+        let mut rx = aaa_common::conn::FrameRx::new(reader, aaa_proto::MAX_FRAME);
+        while let Ok(aaa_proto::LinkMsg::Req { id, body, .. }) = rx.control::<aaa_proto::LinkMsg>().await {
+            let reply = match body {
+                aaa_proto::AgentRequest::Screen { session } => {
+                    aaa_proto::Outcome::Ok(aaa_proto::AgentResponse::Screen(aaa_proto::ScreenText {
+                        session,
+                        cols: 80,
+                        rows: 24,
+                        lines: vec!["ready> ".into()],
+                        ansi: "ready> ".into(),
+                        cursor_row: 0,
+                        cursor_col: 0,
+                    }))
+                }
+                _ => aaa_proto::Outcome::Ok(aaa_proto::AgentResponse::Done),
+            };
+            if let Some(tx) = reply_conn.pending.lock().unwrap().remove(&id) {
+                let _ = tx.send(reply);
+            }
+        }
+    });
     h.agent_connected(
         &aaa_proto::AgentHello {
             proto: aaa_proto::AGENT_LINK,
@@ -32,7 +57,7 @@ fn coordinator_host() -> (Arc<Host>, Lab) {
             harness: vec![],
         },
         true,
-        crate::AgentConn::new(aaa_common::conn::spawn_writer(tokio::io::sink(), aaa_proto::MAX_FRAME), 1),
+        conn,
     );
     h.on_session(
         "m",
@@ -54,10 +79,50 @@ fn coordinator_host() -> (Arc<Host>, Lab) {
         },
         false,
     );
+    h.on_session(
+        "m",
+        aaa_proto::SessionInfo {
+            responsibility: None,
+            id: "worker-pane".into(),
+            name: "worker".into(),
+            argv: vec!["codex".into()],
+            cwd: Some(h.project_dir("demo").unwrap().to_string_lossy().into()),
+            pid: Some(std::process::id()),
+            started_at_ms: 0,
+            boot_id: "boot".into(),
+            cols: 80,
+            rows: 24,
+            state: aaa_proto::SessionState::Running,
+            role: Some(Role::Worker),
+            label: None,
+            harness: Some("codex".into()),
+        },
+        false,
+    );
     (h, _lab)
 }
 
 const COORD: &str = "local:cli@coord";
+
+fn make_thread(h: &Host, tid: &str, pane: Option<&str>, report_hash: &str, body: &str) -> Vec<String> {
+    let mut rec = crate::orch::ThreadRec::starting("demo", "시안", "m", "fake", Role::Worker, ThreadKind::Dir, 1);
+    rec.id = tid.into();
+    rec.status = ThreadStatus::Open;
+    rec.brief = aaa_proto::BriefState::Delivered;
+    rec.pane = pane.map(str::to_string);
+    rec.report_hash = Some(report_hash.into());
+    rec.questions = aaa_proto::report_questions(body);
+    let threads_dir = h.project_dir("demo").unwrap().join("threads");
+    std::fs::create_dir_all(&threads_dir).unwrap();
+    std::fs::write(threads_dir.join(format!("{tid}.md")), body).unwrap();
+    h.db.thread_import("demo", tid, "open", &serde_json::to_string(&rec).unwrap()).unwrap();
+    h.thread_show("demo", tid)
+        .unwrap()
+        .questions
+        .map(|q| q.items.into_iter().map(|q| q.id.unwrap()).collect())
+        .unwrap_or_default()
+}
+
 fn input(n: u32, body: &str) -> PostInput {
     PostInput {
         post_id: format!("{n:032x}"),
@@ -70,20 +135,7 @@ fn input(n: u32, body: &str) -> PostInput {
         refs: vec![],
     }
 }
-fn question(h: &Host, n: u32, body: &str) -> Vec<String> {
-    assert!(matches!(h.front_post("demo", input(n, body), COORD).unwrap(), PostResult::Accepted { .. }));
-    h.user_requests("demo")
-        .unwrap()
-        .into_iter()
-        .last()
-        .unwrap()
-        .questions
-        .unwrap()
-        .items
-        .into_iter()
-        .map(|q| q.id.unwrap())
-        .collect()
-}
+
 async fn answer(h: &Arc<Host>, id: &str, actor: &str) -> Result<FrontResponse, ErrorBody> {
     h.call(
         DeviceRole::Local,
@@ -98,51 +150,46 @@ async fn answer(h: &Arc<Host>, id: &str, actor: &str) -> Result<FrontResponse, E
     )
     .await
 }
+
 #[tokio::test]
-async fn only_humans_toggle_and_only_the_projects_coordinator_answers() {
+async fn only_auto_mode_threads_accept_coordinator_auto_answers() {
     let (h, _lab) = coordinator_host();
-    let id = question(&h, 1, "## Questions\n### 1. 배치\n- A 아래 (추천)\n- B 위\n").remove(0);
+    let id =
+        make_thread(&h, "t-0001", Some("worker-pane"), "h1", "## Questions\n### 1. 배치\n- A 아래 (추천)\n- B 위\n")
+            .remove(0);
+    let other_id =
+        make_thread(&h, "t-0002", Some("worker-pane"), "h2", "## Questions\n### 1. 색\n- A 파랑\n- B 빨강\n").remove(0);
+    // 꺼져 있으면 자동 답 거부
     assert!(answer(&h, &id, COORD).await.unwrap_err().message.contains("꺼져"));
-    for (role, actor) in [
-        (DeviceRole::Local, COORD),
-        (DeviceRole::Reader, "device:reader"),
-        (DeviceRole::Local, "worker:w"),
-        (DeviceRole::Local, "detached:w"),
-    ] {
-        assert!(h.call(role, actor, FrontRequest::AutoModeSet { project: "demo".into(), on: true }).await.is_err());
-    }
-    let mut events = h.asks_changed.subscribe();
-    h.call(DeviceRole::Controller, "device:phone", FrontRequest::AutoModeSet { project: "demo".into(), on: true })
-        .await
-        .unwrap();
-    assert!(events.has_changed().unwrap());
-    events.borrow_and_update();
+    // coordinator 자신의 post 질문은 thread가 아니므로 거부
+    assert!(matches!(
+        h.front_post("demo", input(1, "## Questions\n### 1. 확인\n- A 진행\n- B 보류\n"), COORD).unwrap(),
+        PostResult::Accepted { .. }
+    ));
+    let post_qid = h.user_requests("demo").unwrap()[0].questions.as_ref().unwrap().items[0].id.clone().unwrap();
+
+    let events = h.asks_changed.subscribe();
+    h.thread_auto_mode_set("demo", "t-0001", true, None, "device:phone").unwrap();
+    // post 질문과 auto mode 꺼진 t-0002는 여전히 거부
+    assert!(answer(&h, &post_qid, COORD).await.unwrap_err().message.contains("thread의 질문에만"));
+    assert!(answer(&h, &other_id, COORD).await.unwrap_err().message.contains("꺼져"));
+
     for actor in ["local:cli", "local:cli@other", "worker:w", "device:phone"] {
         assert!(answer(&h, &id, actor).await.is_err());
     }
     answer(&h, &id, COORD).await.unwrap();
     let records = h.auto_decisions("demo").unwrap();
     assert_eq!(records.len(), 1);
+    assert_eq!(records[0].subject, "t-0001");
     assert_eq!(records[0].decided_by, "coordinator(auto)");
     assert_eq!(records[0].pick, Some(1));
     assert!(records[0].question.choices[0].recommended);
     assert_eq!(records[0].outcome, "answered");
-    assert_eq!(h.auto_mode("demo").unwrap().decisions, 1);
     assert!(answer(&h, &id, COORD).await.is_err());
     assert_eq!(h.auto_decisions("demo").unwrap().len(), 1);
     assert!(events.has_changed().unwrap());
-    h.auto_mode_set("demo", false, "local:cli").unwrap();
-    let mode = h.auto_mode("demo").unwrap();
-    assert!(!mode.on);
-    assert!(mode.ended_ms >= mode.since_ms);
-    assert_eq!(mode.decisions, 1);
-    let db = crate::db::Db::open(&_lab.0.join("copy.sqlite")).unwrap();
-    db.set_meta(&key("demo"), &h.db.meta(&key("demo")).unwrap().unwrap()).unwrap();
-    drop(db);
-    let db = crate::db::Db::open(&_lab.0.join("copy.sqlite")).unwrap();
-    assert_eq!(decode(db.meta(&key("demo")).unwrap()).unwrap().mode, mode);
-    h.auto_mode_set("demo", true, "local:cli").unwrap();
-    assert_eq!(h.auto_mode("demo").unwrap().decisions, 0);
+    // 끄고 다시 켜도 이전 결정 기록은 남는다
+    h.thread_auto_mode_set("demo", "t-0001", false, None, "local:cli").unwrap();
     assert_eq!(h.auto_decisions("demo").unwrap().len(), 1);
     assert!(h.inbox("demo", true, true).unwrap().items.iter().any(|i| i.event == "auto-mode off"));
 }
@@ -151,8 +198,10 @@ async fn only_humans_toggle_and_only_the_projects_coordinator_answers() {
 #[tokio::test]
 async fn automatic_reply_keeps_the_source_letter_on_reordered_choices() {
     let (h, _lab) = coordinator_host();
-    h.auto_mode_set("demo", true, "local:cli").unwrap();
-    let id = question(&h, 1, "## Questions\n### 1. 배치\n- B 위 (추천)\n- A 아래\n").remove(0);
+    let id =
+        make_thread(&h, "t-0001", Some("worker-pane"), "h1", "## Questions\n### 1. 배치\n- B 위 (추천)\n- A 아래\n")
+            .remove(0);
+    h.thread_auto_mode_set("demo", "t-0001", true, None, "local:cli").unwrap();
     answer(&h, &id, COORD).await.unwrap();
     let records = h.auto_decisions("demo").unwrap();
     assert_eq!(records.len(), 1);
@@ -166,8 +215,9 @@ async fn automatic_reply_keeps_the_source_letter_on_reordered_choices() {
 #[tokio::test]
 async fn automatic_reply_returns_a_small_ack_with_large_answer_history() {
     let (h, _lab) = coordinator_host();
-    h.auto_mode_set("demo", true, "local:cli").unwrap();
-    let first = question(&h, 1, "## Questions\n### 1. 자리\n- A 아래\n- B 위\n").remove(0);
+    let first =
+        make_thread(&h, "t-0001", Some("worker-pane"), "h1", "## Questions\n### 1. 자리\n- A 아래\n- B 위\n").remove(0);
+    h.thread_auto_mode_set("demo", "t-0001", true, None, "local:cli").unwrap();
     answer(&h, &first, COORD).await.unwrap();
     let mut record = h.db.ask_list("demo").unwrap().remove(0);
     record.body = Some("지난 질문의 근거\n".repeat(2048));
@@ -176,7 +226,14 @@ async fn automatic_reply_returns_a_small_ack_with_large_answer_history() {
         h.db.ask_put("demo", &record).unwrap();
     }
     assert!(serde_json::to_vec(&h.asks_view_mode("demo", false).unwrap()).unwrap().len() > aaa_proto::MAX_FRAME);
-    let ids = question(&h, 2, "## Questions\n### 1. 자리\n- A 아래\n- B 위\n### 2. 색\n- A 파랑\n- B 회색\n");
+    let ids = make_thread(
+        &h,
+        "t-0002",
+        Some("worker-pane"),
+        "h2",
+        "## Questions\n### 1. 자리\n- A 아래\n- B 위\n### 2. 색\n- A 파랑\n- B 회색\n",
+    );
+    h.thread_auto_mode_set("demo", "t-0002", true, None, "local:cli").unwrap();
     for (n, id) in ids.iter().enumerate() {
         let result = answer(&h, id, COORD).await;
         let bytes = crate::front::res_frame(format!("reply-{n}"), result);
@@ -189,14 +246,10 @@ async fn automatic_reply_returns_a_small_ack_with_large_answer_history() {
                 "kind": "question_answered", "id": id, "complete": n == 1,
             })
         );
-        assert_eq!(h.user_requests("demo").unwrap().is_empty(), n == 1);
         assert_eq!(h.auto_decisions("demo").unwrap()[0].outcome, "answered");
         assert!(answer(&h, id, COORD).await.is_err(), "성공한 답을 다시 보내지 않는다");
     }
     assert_eq!(h.db.ask_list("demo").unwrap().len(), 42);
-    let notices = h.db.inbox_list(Some("demo"), true).unwrap();
-    assert_eq!(notices.iter().filter(|i| i.event == "question answered" && i.body.contains("1B 2B")).count(), 1);
-    // 사람이 웹에서 쓰는 목록·페이지 응답은 같은 형식을 유지한다.
     let FrontResponse::Asks { done_index, done_next, .. } = h.asks_view_mode("demo", true).unwrap() else { panic!() };
     assert_eq!(done_index.unwrap().len(), 42);
     assert!(done_next.is_some());
@@ -206,16 +259,8 @@ async fn automatic_reply_returns_a_small_ack_with_large_answer_history() {
 #[tokio::test]
 async fn automatic_reply_preserves_delivery_failure_and_releases_the_draft() {
     let (h, _lab) = coordinator_host();
-    h.auto_mode_set("demo", true, "local:cli").unwrap();
-    let mut rec =
-        crate::orch::ThreadRec::starting("demo", "시안", "m", "fake", Role::Worker, aaa_proto::ThreadKind::Dir, 1);
-    rec.id = "t-0001".into();
-    rec.status = aaa_proto::ThreadStatus::Open;
-    rec.brief = aaa_proto::BriefState::Delivered;
-    rec.report_hash = Some("hash".into());
-    rec.questions = aaa_proto::report_questions("## Questions\n### 1. 자리\n- A 아래\n- B 위\n");
-    h.db.thread_import("demo", &rec.id, "open", &serde_json::to_string(&rec).unwrap()).unwrap();
-    let id = h.thread_show("demo", &rec.id).unwrap().questions.unwrap().items[0].id.clone().unwrap();
+    let id = make_thread(&h, "t-0001", None, "hash", "## Questions\n### 1. 자리\n- A 아래\n- B 위\n").remove(0);
+    h.thread_auto_mode_set("demo", "t-0001", true, None, "local:cli").unwrap();
     let bytes = crate::front::res_frame("failure".into(), answer(&h, &id, COORD).await);
     let aaa_proto::FrontMsg::Res { result, .. } = serde_json::from_slice(&bytes).unwrap() else { panic!() };
     let error = result.into_result().unwrap_err();
@@ -223,49 +268,52 @@ async fn automatic_reply_preserves_delivery_failure_and_releases_the_draft() {
     let decisions = h.auto_decisions("demo").unwrap();
     assert_eq!(decisions[0].outcome, "failed");
     assert_eq!(decisions[0].error.as_deref(), Some(error.message.as_str()));
-    assert_eq!(h.auto_mode("demo").unwrap().decisions, 0);
     assert!(h.db.question_target(Some("demo"), &id).unwrap().unwrap().draft.is_none());
-    assert!(h.load("demo", &rec.id).unwrap().question_answer.is_none());
+    assert!(h.load("demo", "t-0001").unwrap().question_answer.is_none());
     assert!(h.db.ask_list("demo").unwrap().is_empty());
     assert!(answer(&h, &id, COORD).await.unwrap_err().message.contains("이미 자동 답을 시도"));
 }
+
 #[tokio::test]
 async fn mixed_questions_keep_human_exceptions_open_and_harness_aliases_cannot_be_auto_answered() {
     let (h, _lab) = coordinator_host();
-    h.auto_mode_set("demo", true, "local:cli").unwrap();
-    let ids = question(
+    let ids = make_thread(
         &h,
-        2,
+        "t-0001",
+        Some("worker-pane"),
+        "h1",
         "## Questions\n### 1. 배치\n- A 아래 (추천)\n- B 위\n### 2. [사람] 권한 확인\n- A 허용\n- B 거부\n",
     );
+    h.thread_auto_mode_set("demo", "t-0001", true, None, "local:cli").unwrap();
     answer(&h, &ids[0], COORD).await.unwrap();
     assert!(answer(&h, &ids[1], COORD).await.unwrap_err().message.contains("사용자 전용"));
     assert_eq!(h.auto_exception_count("demo").unwrap(), 1);
-    let pending = h.user_requests("demo").unwrap();
-    assert_eq!(pending.len(), 1);
-    assert!(pending[0].questions.as_ref().unwrap().draft.is_some());
     let harness = h.db.question_id("demo", "harness", "permission", "", 0).unwrap();
     assert!(answer(&h, &harness, COORD).await.unwrap_err().message.contains("확인창"));
     assert!(h.db.question_target(Some("demo"), &harness).unwrap().unwrap().draft.is_none());
     h.reply_by_id("demo", &ids[1], Some("A"), None, "device:phone").await.unwrap();
-    assert!(h.user_requests("demo").unwrap().is_empty());
     assert_eq!(h.auto_decisions("demo").unwrap().len(), 1);
     let text = std::fs::read_to_string(h.ask_file("demo", &format!("auto-{}", ids[0]), "report.md").unwrap()).unwrap();
     assert!(text.contains("[사람]"));
 }
+
 #[tokio::test]
-async fn auto_post_is_durable_not_pushed_and_reconsideration_only_notifies_coordinator() {
+async fn auto_post_requires_auto_mode_thread_and_reconsideration_notifies_coordinator() {
     let (h, _lab) = coordinator_host();
-    h.auto_mode_set("demo", true, "local:cli").unwrap();
+    make_thread(&h, "t-0001", Some("worker-pane"), "h1", "# 보고\n");
     let (tx, mut queue) = tokio::sync::mpsc::unbounded_channel();
     *h.notify_tx.lock().unwrap() = Some(tx);
     let mut post = input(
         3,
-        r#"{"question":"색을 고르기","answer":"청록","reason":"시인성","action":"배치 지시함","reversible":true}"#,
+        r#"{"thread":"t-0001","question":"색을 고르기","answer":"청록","reason":"시인성","action":"배치 지시함","reversible":true}"#,
     );
     post.topic = "auto-decision".into();
     post.post_type = PostType::Data;
     post.needs_user = false;
+    // 꺼진 thread는 거부
+    assert!(matches!(h.front_post("demo", post.clone(), COORD).unwrap(), PostResult::Refused { .. }));
+    h.thread_auto_mode_set("demo", "t-0001", true, None, "local:cli").unwrap();
+    post.post_id = "3".repeat(32);
     assert!(matches!(h.front_post("demo", post.clone(), "local:cli").unwrap(), PostResult::Refused { .. }));
     post.post_id = "4".repeat(32);
     let first = h.front_post("demo", post.clone(), COORD).unwrap();
@@ -273,7 +321,7 @@ async fn auto_post_is_durable_not_pushed_and_reconsideration_only_notifies_coord
     assert_eq!(h.front_post("demo", post, COORD).unwrap(), first);
     assert!(queue.try_recv().is_err());
     assert_eq!(h.auto_decisions("demo").unwrap().len(), 1);
-    assert_eq!(h.auto_mode("demo").unwrap().decisions, 1);
+    assert_eq!(h.auto_decisions("demo").unwrap()[0].subject, "t-0001");
     h.call(
         DeviceRole::Controller,
         "device:phone",
@@ -299,30 +347,30 @@ async fn auto_post_is_durable_not_pushed_and_reconsideration_only_notifies_coord
         .is_err()
     );
 }
+
 #[tokio::test]
-async fn mode_survives_host_reopen_and_project_rename() {
+async fn thread_auto_mode_survives_host_reopen_and_project_rename() {
     let (h, lab) = coordinator_host();
-    h.auto_mode_set("demo", true, "local:cli").unwrap();
-    let mode = h.auto_mode("demo").unwrap();
+    make_thread(&h, "t-0001", Some("worker-pane"), "h1", "# 보고\n");
+    h.thread_auto_mode_set("demo", "t-0001", true, None, "local:cli").unwrap();
     let cfg = h.cfg.clone();
     drop(h);
     let h = Host::open(cfg, lab.0.clone()).unwrap();
-    assert_eq!(h.auto_mode("demo").unwrap(), mode);
+    assert!(h.thread_show("demo", "t-0001").unwrap().auto_mode);
     h.db.project_rename("demo", "next", |s| s.into()).unwrap();
-    assert_eq!(h.auto_mode("next").unwrap(), mode);
-    assert!(!h.auto_mode("demo").unwrap().on);
+    assert!(h.db.thread_auto_mode("next", "thread:t-0001").unwrap());
+    assert!(!h.db.thread_auto_mode("demo", "thread:t-0001").unwrap());
 }
 
 #[tokio::test]
 async fn long_running_mode_pages_records_and_can_review_an_older_decision() {
     let (h, _lab) = coordinator_host();
     let d = Document {
-        mode: AutoMode { on: true, run: 1, decisions: 75, ..Default::default() },
         decisions: (0..75)
             .map(|n| AutoDecision {
                 id: format!("auto-q-{n:04}"),
-                run: 1,
-                subject: "coordinator".into(),
+                run: 0,
+                subject: "t-0001".into(),
                 question: ThreadQuestion {
                     source_number: None,
                     id: Some(format!("q-{n:04}")),
@@ -367,16 +415,19 @@ async fn long_running_mode_pages_records_and_can_review_an_older_decision() {
     let FrontResponse::AutoDecisions { decisions, .. } = r else { panic!() };
     assert_eq!(decisions.len(), 1);
     assert_eq!(decisions[0].reconsideration.as_deref(), Some("B"));
-    assert_eq!(h.auto_mode("demo").unwrap().decisions, 75);
 }
 
 /// 지우기는 원장·질문 사본과 자동 답만으로 된 「답한 것」 기록을 함께 지운다. 전달을 모르는 기록은 지워도 다시 자동 답하지 않는다.
 #[tokio::test]
 async fn forgetting_decisions_clears_every_list_but_never_reopens_an_auto_resend() {
     let (h, _lab) = coordinator_host();
-    h.auto_mode_set("demo", true, "local:cli").unwrap();
-    let first = question(&h, 1, "## Questions\n### 1. 배치\n- A 아래 (추천)\n- B 위\n").remove(0);
-    let second = question(&h, 2, "## Questions\n### 1. 색\n- A 파랑\n- B 빨강\n").remove(0);
+    let first =
+        make_thread(&h, "t-0001", Some("worker-pane"), "h1", "## Questions\n### 1. 배치\n- A 아래 (추천)\n- B 위\n")
+            .remove(0);
+    let second =
+        make_thread(&h, "t-0002", Some("worker-pane"), "h2", "## Questions\n### 1. 색\n- A 파랑\n- B 빨강\n").remove(0);
+    h.thread_auto_mode_set("demo", "t-0001", true, None, "local:cli").unwrap();
+    h.thread_auto_mode_set("demo", "t-0002", true, None, "local:cli").unwrap();
     answer(&h, &first, COORD).await.unwrap();
     answer(&h, &second, COORD).await.unwrap();
     let dir = h.project_dir("demo").unwrap().join("asks");
@@ -407,13 +458,12 @@ async fn forgetting_decisions_clears_every_list_but_never_reopens_an_auto_resend
     assert!(events.has_changed().unwrap());
     assert!(!dir.join(format!("auto-{first}")).exists());
     assert_eq!(auto_only(&h), 0);
-    // 답한 질문은 지운 뒤에도 「이미 답한 질문」으로 막힌다.
     assert!(answer(&h, &first, COORD).await.is_err());
-    // 전달 여부를 모르는 기록을 지워도 같은 ID 예약은 계속 막힌다.
+    let rec = h.load("demo", "t-0001").unwrap();
     let pending = |id: &str| AutoDecision {
         id: id.into(),
         run: 0,
-        subject: "coordinator".into(),
+        subject: "t-0001".into(),
         question: ThreadQuestion {
             source_number: None,
             id: None,
@@ -435,10 +485,10 @@ async fn forgetting_decisions_clears_every_list_but_never_reopens_an_auto_resend
         reconsideration: None,
         files_base: None,
     };
-    h.auto_reserve("demo", pending("auto-q-9999")).unwrap();
+    h.auto_reserve("demo", &rec, pending("auto-q-9999")).unwrap();
     h.call(DeviceRole::Controller, "device:phone", forget(vec![], true)).await.unwrap();
     assert!(h.auto_decisions("demo").unwrap().is_empty());
-    assert!(h.auto_reserve("demo", pending("auto-q-9999")).is_err());
+    assert!(h.auto_reserve("demo", &rec, pending("auto-q-9999")).is_err());
     assert!(
         h.db.ask_list("demo").unwrap().iter().all(|a| a.items.iter().all(|q| q.id.as_deref() != Some(second.as_str())))
     );
@@ -448,10 +498,16 @@ async fn forgetting_decisions_clears_every_list_but_never_reopens_an_auto_resend
 #[tokio::test]
 async fn old_decisions_expire_like_answered_records_but_never_reopen_an_auto_resend() {
     let (h, _lab) = coordinator_host();
-    h.auto_mode_set("demo", true, "local:cli").unwrap();
-    let old = question(&h, 1, "## Questions\n### 1. 배치\n- A 아래 (추천)\n- B 위\n").remove(0);
-    let recent = question(&h, 2, "## Questions\n### 1. 색\n- A 파랑\n- B 빨강\n").remove(0);
-    let open = question(&h, 3, "## Questions\n### 1. 폭\n- A 좁게\n- B 넓게\n").remove(0);
+    let old =
+        make_thread(&h, "t-0001", Some("worker-pane"), "h1", "## Questions\n### 1. 배치\n- A 아래 (추천)\n- B 위\n")
+            .remove(0);
+    let recent =
+        make_thread(&h, "t-0002", Some("worker-pane"), "h2", "## Questions\n### 1. 색\n- A 파랑\n- B 빨강\n").remove(0);
+    let open =
+        make_thread(&h, "t-0003", Some("worker-pane"), "h3", "## Questions\n### 1. 폭\n- A 좁게\n- B 넓게\n").remove(0);
+    for tid in ["t-0001", "t-0002", "t-0003"] {
+        h.thread_auto_mode_set("demo", tid, true, None, "local:cli").unwrap();
+    }
     answer(&h, &old, COORD).await.unwrap();
     answer(&h, &recent, COORD).await.unwrap();
     let now = now_ms();
@@ -476,13 +532,11 @@ async fn old_decisions_expire_like_answered_records_but_never_reopen_an_auto_res
     h.auto_prune_pass(now);
     let d = h.auto_document("demo").unwrap();
     assert_eq!(d.decisions.iter().map(|r| r.id.clone()).collect::<Vec<_>>(), [format!("auto-{recent}")]);
-    // 닫힌 질문(q-9999)과 post 번호 ID는 빠지고, 열린 질문의 실패 기록만 남는다.
     assert_eq!(d.forgotten, [format!("auto-{open}")]);
     assert!(events.has_changed().unwrap());
     assert!(!dir.join(format!("auto-{old}")).exists() && dir.join(format!("auto-{recent}")).is_dir());
     assert_eq!((asked(&h, &old), asked(&h, &recent)), (0, 1));
     assert!(answer(&h, &open, COORD).await.unwrap_err().message.contains("이미 자동 답"));
-    // 사람이 답해 질문이 닫히면 다음 정리에서 빠진다.
     h.call(
         DeviceRole::Controller,
         "device:phone",

@@ -339,7 +339,7 @@ fn automation_reentry_is_session_start_context_only() {
 /// `reminders_are_throttled_to_once_a_minute_and_stop_at_done`(초를 ms로)
 #[test]
 fn session_start_guides_and_reminders_are_throttled_to_once_a_minute() {
-    let mut rec = Progress { percent: Some(50), reported_at: 5, auto_mode: Some("on".into()), ..Progress::default() };
+    let mut rec = Progress { percent: Some(50), reported_at: 5, ..Progress::default() };
     let thread = Reader { thread: true, reentry: None };
     let text = respond(&mut rec, "SessionStart", "/p/aaa", 1_000_000, thread, false).unwrap();
     assert!(text.contains("`/p/aaa report --percent 25"), "{text}");
@@ -383,23 +383,4 @@ fn guidance_follows_the_reader_and_skips_prompts_typed_by_aaa() {
     assert_eq!(rec, before, "알림을 넣지 않은 입력은 다음 알림 시각을 바꾸지 않는다");
     let prompt = respond(&mut rec, "UserPromptSubmit", "aaa", 120_000, Reader::default(), false).unwrap();
     assert!(prompt.contains("새 일을") && prompt.contains("Waiting for you") && prompt.len() < 200, "{prompt}");
-}
-
-/// coordinator auto mode 안내는 SessionStart(compaction 포함)와 상태가 바뀐 뒤 첫 입력에만 들어간다. 같은 상태의 inbox
-/// 알림에는 아무것도 넣지 않는다(E2E100은 compaction hook에 `auto_mode: on`이 있는지 본다)
-#[test]
-fn auto_mode_is_added_at_session_start_and_when_it_changes() {
-    let mut rec = Progress::default();
-    let reader = Reader::default();
-    let mut hook = |kind: &str, by_aaa: bool, state: &str| {
-        let progress = respond(&mut rec, kind, "aaa", 1, reader, by_aaa);
-        with_auto_mode(&mut rec, progress, Some((state, &format!("aaa coordinator auto_mode: {state}"))))
-    };
-    let start = hook("SessionStart", false, "off").unwrap();
-    assert!(start.contains("# 진행 보고(aaa)") && start.ends_with("aaa coordinator auto_mode: off"), "{start}");
-    assert_eq!(hook("UserPromptSubmit", true, "off"), None, "같은 상태의 inbox 알림");
-    assert!(!hook("UserPromptSubmit", false, "off").unwrap().contains("auto_mode"), "같은 상태의 사람 입력");
-    assert_eq!(hook("UserPromptSubmit", true, "on").as_deref(), Some("aaa coordinator auto_mode: on"));
-    assert_eq!(hook("UserPromptSubmit", true, "on"), None);
-    assert!(hook("SessionStart", false, "on").unwrap().ends_with("aaa coordinator auto_mode: on"), "compaction 뒤");
 }

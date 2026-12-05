@@ -10,8 +10,8 @@
 mod accounts;
 #[path = "m13/agy_trust.rs"]
 mod agy_trust;
-#[path = "m13/auto_merge.rs"]
-mod auto_merge;
+#[path = "m13/auto_mode.rs"]
+mod auto_mode;
 #[path = "m13/automation_completion.rs"]
 mod automation_completion;
 #[path = "m13/automation_start.rs"]

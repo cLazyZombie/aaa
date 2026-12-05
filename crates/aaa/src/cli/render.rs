@@ -133,8 +133,8 @@ pub(super) fn render_thread(s: &mut String, t: &aaa_proto::ThreadView) {
     if let Some(id) = &t.report_id {
         let _ = writeln!(s, "보고: {id}");
     }
-    if t.auto_merge {
-        let _ = writeln!(s, "자동 병합: on (병합 준비되면 사용자에게 묻지 않고 착지 창)");
+    if t.auto_mode {
+        let _ = writeln!(s, "auto mode: on (일반 질문 자동 판단 · 병합 준비되면 묻지 않고 착지 창)");
     }
     if let Some(o) = &t.over_limit {
         let _ = writeln!(
@@ -356,8 +356,8 @@ pub(super) fn render_task_board(s: &mut String, b: &aaa_proto::TaskBoard) {
             let thread = t.thread.as_ref().map(|x| format!(" · {x}")).unwrap_or_default();
             let pad = "  ".repeat(depth(t) + 1);
             let id = t.short_id.as_deref().map(|s| format!("{s} ")).unwrap_or_default();
-            let merge = if t.auto_merge { "  {자동 병합}" } else { "" };
-            let _ = writeln!(s, "{pad}{mark} {id}{}{owner}{repo}{thread}{merge}  [{}줄]", t.title, t.line);
+            let mode = if t.auto_mode { "  {auto mode}" } else { "" };
+            let _ = writeln!(s, "{pad}{mark} {id}{}{owner}{repo}{thread}{mode}  [{}줄]", t.title, t.line);
             if let Some(review) = &t.review {
                 let _ = writeln!(s, "{pad}    {}", render_task_review(review));
             }
@@ -409,7 +409,7 @@ pub(super) fn render_task_log(s: &mut String, entries: &[aaa_proto::TaskLogEntry
             _ => String::new(),
         };
         let value = match (e.action, &e.after) {
-            (aaa_proto::TaskAction::AutoMerge, Some(v)) => format!(" → {v}"),
+            (aaa_proto::TaskAction::AutoMerge | aaa_proto::TaskAction::AutoMode, Some(v)) => format!(" → {v}"),
             _ => String::new(),
         };
         let _ = writeln!(s, "#{} {when} {} {}{list} {}{value}{back}", e.id, e.by, e.action.as_str(), e.title);
@@ -425,14 +425,8 @@ pub(super) fn render_context(s: &mut String, c: &aaa_proto::ProjectContext) {
         let _ = writeln!(s, "⚠ {w}");
     }
     let _ = writeln!(s, "프로젝트 {} ({})", c.project, c.path);
-    let _ = writeln!(
-        s,
-        "auto_mode: {} · 자동 결정 {} · coordinator 전용(권한 모드와 무관)",
-        if c.auto_mode.on { "on" } else { "off" },
-        c.auto_mode.decisions
-    );
-    // 예외는 스스로 답할 때만 쓴다: 꺼져 있으면 매 턴 싣지 않는다(JSON에는 늘 있다)
-    if c.auto_mode.on {
+    // auto mode가 켜진 열린 thread가 있을 때만 예외 목록을 싣는다(JSON에는 늘 있다)
+    if c.threads.iter().any(|t| t.auto_mode) {
         let _ = writeln!(s, "auto 예외(늘 사용자): {}", c.auto_mode_exceptions);
     }
     let _ = writeln!(s, "thread 시작: start_threads={} (propose면 제안하고 승인을 기다린다)", c.start_threads);
@@ -455,8 +449,8 @@ pub(super) fn render_context(s: &mut String, c: &aaa_proto::ProjectContext) {
         let thread = t.thread.as_ref().map(|x| format!(" · {x}")).unwrap_or_default();
         let done = if t.done { " [x]" } else { "" };
         let id = t.short_id.as_deref().map(|id| format!("{id} ")).unwrap_or_default();
-        let merge = if t.auto_merge { " {자동 병합}" } else { "" };
-        let _ = writeln!(s, "  [{}] {id}{}{owner}{repo}{thread}{done}{merge}", t.list, t.title);
+        let mode = if t.auto_mode { " {auto mode}" } else { "" };
+        let _ = writeln!(s, "  [{}] {id}{}{owner}{repo}{thread}{done}{mode}", t.list, t.title);
         if !t.notes.is_empty() {
             let n: String = t.notes.join(" ").chars().take(60).collect();
             let _ = writeln!(s, "    notes: {n}");
@@ -474,10 +468,10 @@ pub(super) fn render_context(s: &mut String, c: &aaa_proto::ProjectContext) {
     }
     for t in &c.threads {
         let state = t.agent.as_ref().map(|a| format!(" · {:?}", a.activity)).unwrap_or_default();
-        let merge = if t.auto_merge { " · 자동 병합 on(착지 창은 묻지 않고)" } else { "" };
+        let mode = if t.auto_mode { " · auto mode on(자동 판단·착지 창)" } else { "" };
         let _ = writeln!(
             s,
-            "  {} {} {} {}@{}{state}{merge}",
+            "  {} {} {} {}@{}{state}{mode}",
             t.id,
             t.stage.map_or_else(|| t.group.label(), |s| s.label()),
             t.title,
@@ -575,14 +569,20 @@ pub(super) fn render_front(r: &FrontResponse) -> String {
                 publication.serve_port, publication.target_port, publication.mapping, publication.public_https
             );
         }
-        FrontResponse::AutoMerge { task_id, short_id, thread, on, changed } => {
+        FrontResponse::ThreadAutoMode { task_id, short_id, thread, on, changed } => {
+            let label = short_id.as_deref().or(task_id.as_deref()).or(thread.as_deref()).unwrap_or("unknown");
+            let suffix = if short_id.is_some() || task_id.is_some() {
+                thread.as_deref().map(|t| format!(" · {t}")).unwrap_or_default()
+            } else {
+                String::new()
+            };
             let _ = writeln!(
                 s,
-                "자동 병합 {}{}: {}{}",
+                "auto mode {}{}: {}{}",
                 if *on { "on" } else { "off" },
                 if *changed { "" } else { "(그대로)" },
-                short_id.as_deref().unwrap_or(task_id),
-                thread.as_deref().map(|t| format!(" · {t}")).unwrap_or_default()
+                label,
+                suffix
             );
         }
         FrontResponse::InstallApproval { approval } => {
@@ -1414,9 +1414,6 @@ pub(super) fn render_front(r: &FrontResponse) -> String {
                 let _ = writeln!(s, "이전 기록: {next}");
             }
         }
-        FrontResponse::AutoMode(m) => {
-            let _ = writeln!(s, "auto_mode: {} · 자동 결정 {}", if m.on { "on" } else { "off" }, m.decisions);
-        }
         FrontResponse::Context(c) => render_context(&mut s, c),
         FrontResponse::TaskQueue { entries } => {
             for q in entries {
@@ -1797,14 +1794,10 @@ pub(super) fn render_front(r: &FrontResponse) -> String {
                 let _ = writeln!(s, "다음: {next}");
             }
         }
-        FrontResponse::Asks { requests, done, keep_days, auto_mode, auto_decisions, auto_exceptions, .. } => {
-            let _ = writeln!(
-                s,
-                "auto_mode: {} · 자동 결정 {} · 예외 {} 기다림",
-                if auto_mode.on { "on" } else { "off" },
-                auto_mode.decisions,
-                auto_exceptions
-            );
+        FrontResponse::Asks { requests, done, keep_days, auto_decisions, auto_exceptions, .. } => {
+            if !auto_decisions.is_empty() || *auto_exceptions > 0 {
+                let _ = writeln!(s, "자동 결정 {} · 예외 {} 기다림", auto_decisions.len(), auto_exceptions);
+            }
             for d in auto_decisions {
                 let _ = writeln!(
                     s,

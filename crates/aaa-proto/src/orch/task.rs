@@ -74,11 +74,11 @@ pub struct TaskView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub attention_evidence: Option<TaskAttentionEvidence>,
-    /// 자동 병합(FRONT_API 1.143): on이면 `[병합 준비됨]` 뒤 coordinator가 사용자에게 묻지 않고 착지 창을 준다. host DB 값이며
-    /// 프로젝트 기본값 없이 off에서 시작한다. 옛 host는 생략한다
+    /// thread별 auto mode(FRONT_API 1.201): on이면 일반 질문은 스스로 정하거나 coordinator가 자동 답하고, `[병합 준비됨]` 뒤
+    /// 묻지 않고 착지 창을 준다. host DB 값이며 프로젝트 기본값 없이 off에서 시작한다. 옛 host는 생략한다.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(optional, as = "Option<bool>")]
-    pub auto_merge: bool,
+    pub auto_mode: bool,
 }
 
 /// 확인 필요 카드에서 고르는 처리(FRONT_API 1.160).
@@ -277,8 +277,10 @@ pub enum TaskAction {
     /// 끝난 thread의 task를 host가 지웠다(T3)
     AutoClean,
     Completed,
-    /// 자동 병합 on/off 변경(FRONT_API 1.143). before·after는 `off`·`on`이다
+    /// 옛 자동 병합 on/off 변경 기록(과거 DB 로그 읽기 호환용)
     AutoMerge,
+    /// 할 일·thread별 auto mode on/off 변경(FRONT_API 1.201). before·after는 `off`·`on`이다
+    AutoMode,
 }
 
 impl TaskAction {
@@ -298,6 +300,7 @@ impl TaskAction {
             TaskAction::AutoClean => "auto_clean",
             TaskAction::Completed => "completed",
             TaskAction::AutoMerge => "auto_merge",
+            TaskAction::AutoMode => "auto_mode",
         }
     }
 
@@ -317,6 +320,7 @@ impl TaskAction {
             TaskAction::AutoClean,
             TaskAction::Completed,
             TaskAction::AutoMerge,
+            TaskAction::AutoMode,
         ]
         .into_iter()
         .find(|a| a.as_str() == s)
@@ -471,8 +475,6 @@ pub struct OwnerChoice {
 /// coordinator가 매 턴 처음 보는 프로젝트 요약(0.2.35 `context`)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct ProjectContext {
-    #[serde(default)]
-    pub auto_mode: crate::AutoMode,
     #[serde(default)]
     pub auto_mode_exceptions: String,
     /// inbox를 끝내도 해제 전까지 남는 활성 post 음소거 경고

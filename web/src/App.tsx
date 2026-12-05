@@ -1,4 +1,4 @@
-import { AutoModeProvider, AutoModeMenu } from "./AutoMode";
+import { AutoModeProvider } from "./AutoMode";
 import { diagnosticReason, ignoredFailure, logIgnoredFailure } from "./errorDiagnostic.ts";
 import { MachineInfoPanel } from "./MachineInfoPanel";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
@@ -39,7 +39,7 @@ import { CHAT_IDLE_MS, chatExpiry, chatKey, hasChat, retainChats, type RetainedC
 import { QuestionReload } from "./questionReload";
 import { ThreadReload, readThreadPages, readSelectedThread } from "./threadReload";
 import { SummaryButton } from "./ThreadSummary";
-import { AutoMergeMenuItem, PaneAutoMerge } from "./AutoMerge";
+import { AutoModeMenuItem, PaneAutoMode } from "./ThreadAutoMode";
 import { summaryStale } from "./summaryCard";
 import { ThreadPanel } from "./ThreadPanel";
 import { PromptCard } from "./PromptCard";
@@ -1174,8 +1174,8 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
 
   // 머리 알림(참고 headerNote): 8초 뒤 거둔다(참고 App.tsx 281~284줄)
   const [headNote, setHeadNote] = useState<string | null>(null);
-  // 좁은 머리 줄의 「더 보기」 항목이 머리의 숨긴 요약·자동 병합 단추에 시키는 일(t-1987). 머리는 고른 pane 하나뿐이다
-  const [headAsk, setHeadAsk] = useState({ summary: 0, merge: 0 });
+  // 좁은 머리 줄의 「더 보기」 항목이 머리의 숨긴 요약·auto mode 단추에 시키는 일. 머리는 고른 pane 하나뿐이다
+  const [headAsk, setHeadAsk] = useState({ summary: 0, autoMode: 0 });
   useEffect(() => {
     if (headNote === null) return;
     const timer = window.setTimeout(() => setHeadNote(null), 8000);
@@ -1369,7 +1369,7 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
   const { data: asksData, put: putAsks, moreAuto, moreDone, loadDone, forgetAuto } = useAsksData();
   useEffect(() => {
     const id = sel?.startsWith("question:q-") ? `auto-${sel.slice("question:".length)}` : sel?.startsWith("ask:a:") ? sel.slice("ask:a:".length) : null;
-    if (!up || !id || !asksData?.autoMode) return;
+    if (!up || !id || !asksData) return;
     let active = true, seq = 0;
     const load = () => {
       const n = ++seq;
@@ -1378,7 +1378,7 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
     load();
     const unwatch = onAsksChanged(load);
     return () => { active = false; unwatch(); };
-  }, [sel, up, !!asksData?.autoMode, putAsks]);
+  }, [sel, up, asksData !== null, putAsks]);
   const asksDone = asksData?.done ?? [];
   const asksIndex = answerIndex(asksData);
   const askList = useMemo(() => openAsks(askThreads, asksData, taskBoard.board?.tasks ?? []), [threads, asksData, taskBoard.board]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1650,7 +1650,7 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
   return (
     <AutoModeProvider data={asksData} put={putAsks} forget={forgetAuto} canControl={canControl} onPick={k => goSel(`ask:${k}`)}>
     <DrawerContext.Provider value={drawer}>
-    <HeadContext.Provider value={{ more: <MoreMenu onThreads={chooseThreads} coordinator={!!current?.coordinator_project} />, note: headNote }}>
+    <HeadContext.Provider value={{ more: <MoreMenu onThreads={chooseThreads} />, note: headNote }}>
     <AppRefContext.Provider value={appRefs}>
     <DrawerDiagnostics />
     <div
@@ -1910,8 +1910,8 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
             account={threadOfPane.get(p.id)?.account ?? p.account}
             status={activePane === chatKey(p) ? (
               <>
-                {/* 자동 병합(t-1968): thread pane 머리줄의 상태 표시 왼쪽. 보고 화면에는 두지 않는다 */}
-                {threadOfPane.get(p.id) && <PaneAutoMerge t={threadOfPane.get(p.id)!} role={role} toggleRequest={headAsk.merge} />}
+                {/* thread auto mode: thread pane 머리줄의 상태 표시 왼쪽. 보고 화면에는 두지 않는다 */}
+                {threadOfPane.get(p.id) && <PaneAutoMode t={threadOfPane.get(p.id)!} role={role} toggleRequest={headAsk.autoMode} />}
                 <AgentChip p={p} />
                 {/* thread pane이면 그 보고서로(목록의 thread 줄은 pane을 연다, 차이 목록 L4) */}
                 {threadOfPane.get(p.id) && (
@@ -1938,7 +1938,7 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
                     <span className="more-label">작업 요약</span>
                     {summaryStale(t.summary) && <span className="more-hint">반영 안 된 지시 있음</span>}
                   </button>
-                  <AutoMergeMenuItem t={t} role={role} onToggle={pick(() => setHeadAsk((a) => ({ ...a, merge: a.merge + 1 })))} />
+                  <AutoModeMenuItem t={t} role={role} onToggle={pick(() => setHeadAsk((a) => ({ ...a, autoMode: a.autoMode + 1 })))} />
                 </>
               );
             } } : undefined}
@@ -2116,7 +2116,7 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
  * 머리의 「더 보기」 메뉴(참고 App.tsx moreItems·header-more): 링크 복사와 「알림」(이 기기 상태를 말하고 누르면 켜고 끈다).
  * 알림이 꺼져 있으면 메뉴 단추에 점을 단다. 찾기·파일 보기 항목은 그 기능을 옮길 때 넣는다.
  */
-function MoreMenu({ onThreads, coordinator }: { onThreads: () => void; coordinator: boolean }) {
+function MoreMenu({ onThreads }: { onThreads: () => void }) {
   const alerts = useAlerts();
   const extra = useContext(HeadMenuExtraContext);
   const [open, setOpen] = useState(false);
@@ -2201,7 +2201,6 @@ function MoreMenu({ onThreads, coordinator }: { onThreads: () => void; coordinat
       {open && (
         <div className="more-menu" role="menu" aria-label="더 보기" ref={menu} onKeyDown={onMenuKey} onBlur={onMenuBlur}>
           {extra && <>{extra.items(close)}<div className="more-sep" role="separator" /></>}
-          {coordinator && <AutoModeMenu close={close} />}
           <button
             role="menuitem"
             onClick={() => {

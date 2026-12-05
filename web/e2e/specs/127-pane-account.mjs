@@ -24,7 +24,7 @@ async function headFits(page, tight) {
       tight: h.hasAttribute("data-tight"),
       title: Math.round(h.querySelector(".term-title").getBoundingClientRect().width),
       over: [...h.children].filter((c) => c.getClientRects().length && c.getBoundingClientRect().right > Math.min(box.right, window.innerWidth) + 0.5).map((c) => c.className),
-      buttons: [shown("[data-testid='open-report']"), shown(".summary-btn"), shown(".pane-auto-merge [role=switch]")],
+      buttons: [shown("[data-testid='open-report']"), shown(".summary-btn"), shown(".pane-auto-mode [role=switch]")],
     };
   });
   assert.deepEqual({ tight: got.tight, over: got.over, buttons: got.buttons, titleShown: got.title >= 80 },
@@ -32,7 +32,7 @@ async function headFits(page, tight) {
   if (!tight) return;
   await head.getByTestId("more").click();
   const items = await page.locator(".more-menu").evaluate((m) => [...m.querySelectorAll("[role^=menuitem]")].slice(0, 3).map((b) => b.textContent.trim()));
-  assert.deepEqual(items, ["보고", "작업 요약", "자동 병합"]);
+  assert.deepEqual(items, ["보고", "작업 요약", "auto mode"]);
   await page.keyboard.press("Escape");
   await page.locator(".more-menu").waitFor({ state: "detached" });
 }
@@ -112,7 +112,7 @@ export default async function () {
       const { page, errors } = await pairPage(browser, aaa("web", "pair").code, { width, height: 800 }, { hash: `#pane=${thread.pane}` });
       try {
         const head = page.locator(`section.term[data-pane="${thread.pane}"] > .term-head`);
-        await head.locator(".pane-auto-merge[data-narrow]").waitFor({ state: "attached" });
+        await head.locator(".pane-auto-mode[data-narrow]").waitFor({ state: "attached" });
         assert.equal((await head.locator(".chip.agent").innerText()).trim(), "50%");
         await headFits(page, tight);
         await shot(page, `pane-head-chromium-${width}`);

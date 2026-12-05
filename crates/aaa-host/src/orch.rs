@@ -761,7 +761,7 @@ impl Host {
             profile_changes: r.profile_changes.clone(),
             review_changes: r.review_changes.clone(),
             park: r.park.clone().map(Box::new),
-            auto_merge: self.thread_auto_merge(r),
+            auto_mode: self.thread_auto_mode(r),
             project: r.project.clone(),
             id: r.id.clone(),
             title: r.title.clone(),

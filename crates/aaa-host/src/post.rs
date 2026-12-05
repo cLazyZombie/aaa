@@ -544,7 +544,7 @@ impl Host {
         };
         let auto_decision = if result.is_none() && input.topic == "auto-decision" {
             match self.auto_post_decision(project, &input, &id, actor) {
-                Ok(d) => Some(d),
+                Ok((rec, d)) => Some((rec, d)),
                 Err(e) => {
                     result = Some(refused(e.message));
                     None
@@ -553,8 +553,8 @@ impl Host {
         } else {
             None
         };
-        if let Some(d) = auto_decision
-            && let Err(e) = self.auto_reserve(project, d)
+        if let Some((rec, d)) = auto_decision
+            && let Err(e) = self.auto_reserve(project, &rec, d)
         {
             result = Some(refused(e.message));
         }

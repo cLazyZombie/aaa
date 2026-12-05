@@ -245,10 +245,12 @@ pub enum FrontRequest {
         #[serde(default)]
         id: Option<String>,
     },
+    /// FRONT_API 1.201에서 제거됨(거절). 옛 클라이언트 호환을 위해 요청 형태만 남긴다.
     AutoModeGet {
         #[serde(default)]
         project: String,
     },
+    /// FRONT_API 1.201에서 제거됨(거절).
     AutoModeSet {
         #[serde(default)]
         project: String,
@@ -1412,9 +1414,20 @@ pub enum FrontRequest {
         #[ts(optional, as = "Option<bool>")]
         cancel: bool,
     },
-    /// FRONT_API 1.143. 할 일(`d-0001`·ULID·제목) 또는 thread(`t-0001`, 이어진 할 일)의 자동 병합을 켜고 끈다. 값이 같으면 바꾸지 않는다.
-    /// 사용자(조작 기기·세션 밖 CLI)와, `user_request`를 인용한 그 프로젝트 coordinator만. 답은 `auto_merge`
+    /// FRONT_API 1.201에서 제거됨(거절). `thread_auto_mode_set`을 쓴다.
     AutoMergeSet {
+        #[serde(default)]
+        #[ts(optional, as = "Option<String>")]
+        project: String,
+        target: String,
+        on: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        user_request: Option<String>,
+    },
+    /// FRONT_API 1.201. 할 일(`d-0001`·ULID·제목) 또는 thread(`t-0001`)의 auto mode를 켜고 끈다. 값이 같으면 바꾸지 않는다.
+    /// 사용자(조작 기기·세션 밖 CLI)와, `user_request`를 인용한 그 프로젝트 coordinator만. 답은 `thread_auto_mode`
+    ThreadAutoModeSet {
         #[serde(default)]
         #[ts(optional, as = "Option<String>")]
         project: String,
@@ -2000,6 +2013,7 @@ impl FrontRequest {
             | FrontRequest::ThreadStop { project, .. }
             | FrontRequest::ThreadPark { project, .. }
             | FrontRequest::AutoMergeSet { project, .. }
+            | FrontRequest::ThreadAutoModeSet { project, .. }
             | FrontRequest::ThreadUnpark { project, .. }
             | FrontRequest::ThreadRestart { project, .. }
             | FrontRequest::ThreadReviewProfile { project, .. }
@@ -2288,11 +2302,11 @@ pub enum FrontResponse {
         #[ts(optional, as = "Option<Vec<String>>")]
         muted: Vec<String>,
     },
-    /// 「답할 것」(FRONT_API 1.78): 열린 확인 필요 post, 답한 것(최신부터), 자동 정리 기간
-    AutoMode(crate::AutoMode),
-    /// `auto_merge_set`의 답(FRONT_API 1.143): 할 일 표시 ID·ULID, 이어진 thread, 지금 값, 이번에 바꿨는가
-    AutoMerge {
-        task_id: String,
+    /// `thread_auto_mode_set`의 답(FRONT_API 1.201): 할 일 표시 ID·ULID(없으면 생략), 이어진 thread, 지금 값, 이번에 바꿨는가
+    ThreadAutoMode {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        task_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         short_id: Option<String>,
@@ -2312,8 +2326,6 @@ pub enum FrontResponse {
         complete: bool,
     },
     Asks {
-        #[serde(default)]
-        auto_mode: crate::AutoMode,
         #[serde(default)]
         auto_decisions: Vec<crate::AutoDecision>,
         #[serde(default)]
