@@ -236,8 +236,8 @@ impl Host {
         let mut claimed = false;
         self.update_rec(project, id, |r| {
             if !target.same_report(r)
-                || r.pane.as_deref() != Some(target.pane.as_str())
-                || r.machine_id != target.machine
+                || r.pane.as_deref() != Some(target.delivery_pane.pane.as_str())
+                || r.machine_id != target.delivery_pane.machine
             {
                 return;
             }

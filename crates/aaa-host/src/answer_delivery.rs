@@ -1,4 +1,4 @@
-//! 사용량 한도 화면에서 입력을 시작하지 못한 카드 답. 같은 보고·pane에서만 한 번 입력한다.
+//! 아직 쓰지 않은 카드 답과 agy 메시지를 같은 실행의 빈 입력창에 전달한다.
 
 use std::sync::Arc;
 
@@ -13,6 +13,33 @@ use crate::{Host, err};
 
 const WAITING: &str = "answer_waiting";
 pub(crate) const WAITING_EVENT: &str = "question answer waiting";
+pub(crate) const MESSAGE_WAITING_EVENT: &str = "message waiting";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct DeliveryPane {
+    pub(crate) machine: String,
+    pub(crate) pane: String,
+    pane_started_ms: u64,
+    pane_boot_id: String,
+    harness_session: Option<String>,
+}
+
+impl DeliveryPane {
+    pub(crate) fn thread_matches(&self, rec: &ThreadRec) -> bool {
+        rec.status == ThreadStatus::Open
+            && rec.brief == BriefState::Delivered
+            && rec.machine_id == self.machine
+            && rec.pane.as_deref() == Some(self.pane.as_str())
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct PendingMessage {
+    #[serde(flatten)]
+    pub(crate) message: MessageView,
+    pub(crate) target: DeliveryPane,
+    pub(crate) input_stamp: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct AnswerTarget {
@@ -20,11 +47,8 @@ pub(crate) struct AnswerTarget {
     project: String,
     thread: String,
     report_changed_ms: Option<u64>,
-    pub(crate) machine: String,
-    pub(crate) pane: String,
-    pane_started_ms: u64,
-    pane_boot_id: String,
-    harness_session: Option<String>,
+    #[serde(flatten)]
+    pub(crate) delivery_pane: DeliveryPane,
     answer_at_ms: u64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     require_idle_prompt: bool,
@@ -53,10 +77,7 @@ impl AnswerTarget {
     }
 
     fn thread_pane_matches(&self, rec: &ThreadRec) -> bool {
-        rec.status == ThreadStatus::Open
-            && rec.brief == BriefState::Delivered
-            && rec.machine_id == self.machine
-            && rec.pane.as_deref() == Some(self.pane.as_str())
+        self.delivery_pane.thread_matches(rec)
     }
 }
 
@@ -65,6 +86,8 @@ pub(crate) struct PendingAnswer {
     #[serde(flatten)]
     pub(crate) message: MessageView,
     pub(crate) answer_target: AnswerTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) input_stamp: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -95,20 +118,26 @@ impl Host {
     ) -> Result<AnswerTarget, ErrorBody> {
         let pane = rec.pane.as_ref().ok_or_else(|| err(ErrorCode::BadRequest, "thread 세션이 없다"))?;
         self.check_running(pane)?;
-        let inner = self.inner.lock().unwrap();
-        let record = inner.panes.get(pane).ok_or_else(|| err(ErrorCode::NotFound, "pane이 없다"))?;
         Ok(AnswerTarget {
             report: report.into(),
             project: rec.project.clone(),
             thread: rec.id.clone(),
             report_changed_ms: rec.report_changed_ms,
-            machine: rec.machine_id.clone(),
-            pane: pane.clone(),
+            delivery_pane: self.delivery_pane(&rec.machine_id, pane)?,
+            answer_at_ms,
+            require_idle_prompt: false,
+        })
+    }
+
+    pub(crate) fn delivery_pane(&self, machine: &str, pane: &str) -> Result<DeliveryPane, ErrorBody> {
+        let inner = self.inner.lock().unwrap();
+        let record = inner.panes.get(pane).ok_or_else(|| err(ErrorCode::NotFound, "pane이 없다"))?;
+        Ok(DeliveryPane {
+            machine: machine.into(),
+            pane: pane.into(),
             pane_started_ms: record.info.started_at_ms,
             pane_boot_id: record.info.boot_id.clone(),
             harness_session: record.agent.as_ref().and_then(|agent| agent.harness_session.clone()),
-            answer_at_ms,
-            require_idle_prompt: false,
         })
     }
 
@@ -119,21 +148,21 @@ impl Host {
         answer_at_ms: u64,
     ) -> Result<AnswerTarget, ErrorBody> {
         let first = self.answer_target(rec, report, answer_at_ms)?;
-        let mut events = self.pane_events(&first.pane)?;
+        let mut events = self.pane_events(&first.delivery_pane.pane)?;
         let wait = async {
             loop {
                 let current = self.load(&rec.project, &rec.id)?;
                 if !first.same_report(&current)
                     || !first.thread_pane_matches(&current)
                     || current.question_answer.is_some()
-                    || self.answer_pane_matches(&first) == Some(false)
+                    || self.delivery_pane_matches(&first.delivery_pane) == Some(false)
                 {
                     return Err(err(ErrorCode::Conflict, "재시작 뒤 질문이나 세션이 바뀌었다"));
                 }
                 if self
-                    .screen(&first.machine, &first.pane)
+                    .screen(&first.delivery_pane.machine, &first.delivery_pane.pane)
                     .await
-                    .is_some_and(|screen| self.implementation_prompt_ready(&first.pane, &screen))
+                    .is_some_and(|screen| self.implementation_prompt_ready(&first.delivery_pane.pane, &screen))
                 {
                     let mut target = self.answer_target(&current, report, answer_at_ms)?;
                     target.require_idle_prompt = true;
@@ -150,7 +179,7 @@ impl Host {
     }
 
     // 연결이 끊겼거나 재연결 뒤 아직 pane 목록을 못 받았으면 기다린다. 다른 실행이나 종료를 확인하면 보류한다.
-    fn answer_pane_matches(&self, target: &AnswerTarget) -> Option<bool> {
+    pub(crate) fn delivery_pane_matches(&self, target: &DeliveryPane) -> Option<bool> {
         let inner = self.inner.lock().unwrap();
         if inner.panes.values().any(|pane| pane.replaced.iter().any(|old| old == &target.pane)) {
             return Some(false);
@@ -174,10 +203,10 @@ impl Host {
 
     pub(crate) fn card_submission_current(&self, card: CardSend<'_>, machine: &str, pane: &str) -> bool {
         let target = card.target();
-        target.machine == machine
-            && target.pane == pane
+        target.delivery_pane.machine == machine
+            && target.delivery_pane.pane == pane
             && self.load(&target.project, &target.thread).is_ok_and(|r| target.thread_matches(&r))
-            && self.answer_pane_matches(target) == Some(true)
+            && self.delivery_pane_matches(&target.delivery_pane) == Some(true)
     }
 
     fn save_pending_answer(&self, pending: &PendingAnswer, state: &str) -> Result<(), ErrorBody> {
@@ -196,8 +225,9 @@ impl Host {
         m: &MessageView,
         target: &AnswerTarget,
         inbox_body: &str,
+        input_stamp: Option<String>,
     ) -> Result<(), ErrorBody> {
-        let pending = PendingAnswer { message: m.clone(), answer_target: target.clone() };
+        let pending = PendingAnswer { message: m.clone(), answer_target: target.clone(), input_stamp };
         self.save_pending_answer(&pending, WAITING)?;
         self.set_answer_delivery(&pending, Some(AnswerDelivery::Waiting));
         self.inbox_add_body(
@@ -243,7 +273,7 @@ impl Host {
 
     fn update_answer_notice(&self, pending: &PendingAnswer, event: &str, summary: &str) {
         let m = &pending.message;
-        self.revise_waiting_answer_notice(
+        self.revise_waiting_input_notice(
             &m.project,
             &m.thread,
             &m.id,
@@ -252,24 +282,28 @@ impl Host {
         );
     }
 
-    pub(crate) async fn pending_answer_pass(self: &Arc<Self>, project: &str) {
-        let rows = match self.db.pending_answers(project) {
+    pub(crate) async fn pending_delivery_pass(self: &Arc<Self>, project: &str) {
+        let rows = match self.db.pending_deliveries(project) {
             Ok(rows) => rows,
             Err(e) => {
-                tracing::warn!(project, "대기 중인 카드 답을 읽지 못했다: {e:#}");
+                tracing::warn!(project, "대기 중인 입력을 읽지 못했다: {e:#}");
                 return;
             }
         };
-        for row in rows {
-            let pending = match serde_json::from_str(&row) {
-                Ok(pending) => pending,
-                Err(e) => {
-                    tracing::warn!(project, "대기 중인 카드 답의 형식 오류: {e}");
-                    continue;
+        for (state, row) in rows {
+            let result = if state == WAITING {
+                match serde_json::from_str(&row) {
+                    Ok(pending) => self.resume_pending_answer(&pending).await,
+                    Err(e) => Err(internal(e)),
+                }
+            } else {
+                match serde_json::from_str(&row) {
+                    Ok(pending) => self.resume_pending_message(&pending).await,
+                    Err(e) => Err(internal(e)),
                 }
             };
-            if let Err(e) = self.resume_pending_answer(&pending).await {
-                tracing::warn!(project, message = %pending.message.id, "대기 중인 카드 답을 확인하지 못했다: {}", e.message);
+            if let Err(e) = result {
+                tracing::warn!(project, "대기 중인 입력을 확인하지 못했다: {}", e.message);
             }
         }
     }
@@ -282,17 +316,24 @@ impl Host {
             Err(e) if e.code == ErrorCode::NotFound => return self.hold_pending_answer(pending, "thread가 사라졌다"),
             Err(e) => return Err(e),
         };
-        let same_pane = self.answer_pane_matches(target);
+        let same_pane = self.delivery_pane_matches(&target.delivery_pane);
         if !target.thread_matches(&rec) || same_pane == Some(false) {
             return self.hold_pending_answer(pending, "보고나 실행 중인 pane이 바뀌었다");
         }
-        if same_pane != Some(true) || !self.card_prompt_ready(&target.machine, &target.pane).await {
+        let pane = &target.delivery_pane;
+        if same_pane != Some(true) {
+            return Ok(());
+        }
+        if self.pending_input_changed(pane, pending.input_stamp.as_deref()) {
+            return self.hold_pending_answer(pending, "대기 중 pane에 직접 입력했거나 연결이 바뀌었다");
+        }
+        if !self.delivery_prompt_ready(&pane.machine, &pane.pane).await {
             return Ok(());
         }
         let Ok(_guard) = self.deliver_lock.try_lock() else { return Ok(()) };
         let mut message = m.clone();
         // 대기 표지는 입력을 시작하기 직전에만 제거한다. 화면이 다시 막힌 경우 다음 tick에서 본다.
-        self.deliver(&mut message, &target.machine, &target.pane, Some(CardSend::Resume(pending))).await?;
+        self.deliver(&mut message, &pane.machine, &pane.pane, Some(CardSend::Resume(pending)), None).await?;
         if message.state != DeliveryState::Queued {
             if target.landing_changed_before_enter(&self.load(&m.project, &m.thread)?, message.input) {
                 return Ok(());
@@ -311,7 +352,7 @@ impl Host {
         let m = &pending.message;
         let target = &pending.answer_target;
         let rec = self.load(&m.project, &m.thread)?;
-        let conn = self.live_conn(&target.machine)?;
+        let conn = self.live_conn(&target.delivery_pane.machine)?;
         let hash = self.current_report_hash(&rec, &conn).await?;
         if hash == target.report
             || (target.same_report(&rec) && rec.rejected_question_report_hash.as_deref() == Some(&hash))
@@ -323,22 +364,88 @@ impl Host {
         Ok(false)
     }
 
-    async fn card_prompt_ready(&self, machine: &str, pane: &str) -> bool {
-        let Some(screen) = self.screen(machine, pane).await else { return false };
-        self.card_screen_ready(pane, &screen)
+    pub(crate) fn pending_input_changed(&self, pane: &DeliveryPane, stamp: Option<&str>) -> bool {
+        stamp.is_some_and(|stamp| {
+            self.conn_of(&pane.machine).is_some_and(|conn| !conn.input_stamp_current(&pane.pane, stamp))
+        })
     }
 
-    pub(crate) fn card_screen_ready(&self, pane: &str, screen: &aaa_proto::ScreenText) -> bool {
+    pub(crate) fn defer_message(
+        &self,
+        m: &MessageView,
+        target: DeliveryPane,
+        input_stamp: String,
+    ) -> Result<(), ErrorBody> {
+        let data =
+            serde_json::to_string(&PendingMessage { message: m.clone(), target, input_stamp }).map_err(internal)?;
+        self.db.rec_put("messages", &m.id, "message_waiting", &data, (&m.project, &m.thread)).map_err(internal)?;
+        self.inbox_add(
+            &m.project,
+            "thread-state",
+            &m.thread,
+            MESSAGE_WAITING_EVENT,
+            &format!("{}: {} · 메시지 전달 대기", m.thread, m.id),
+        );
+        Ok(())
+    }
+
+    async fn resume_pending_message(self: &Arc<Self>, pending: &PendingMessage) -> Result<(), ErrorBody> {
+        let m = &pending.message;
+        let target = &pending.target;
+        let same_pane = self.delivery_pane_matches(target);
+        let same_thread = match self.load(&m.project, &m.thread) {
+            Ok(rec) => target.thread_matches(&rec),
+            Err(e) if e.code == ErrorCode::NotFound => false,
+            Err(e) => return Err(e),
+        };
+        let hold = if !same_thread || same_pane == Some(false) {
+            Some("실행 중인 pane이 바뀌었다")
+        } else if self.pending_input_changed(target, Some(&pending.input_stamp)) {
+            Some("대기 중 pane에 직접 입력했거나 연결이 바뀌었다")
+        } else {
+            None
+        };
+        if let Some(reason) = hold {
+            if self.db.advance_waiting_message(&m.id, "message_held").map_err(internal)? {
+                self.revise_waiting_input_notice(
+                    &m.project,
+                    &m.thread,
+                    &m.id,
+                    "message held",
+                    &format!("{}: {} · 메시지 전달 보류 · {reason}", m.thread, m.id),
+                );
+            }
+        } else if same_pane == Some(true)
+            && self.delivery_prompt_ready(&target.machine, &target.pane).await
+            && let Ok(_guard) = self.deliver_lock.try_lock()
+        {
+            let mut message = m.clone();
+            self.deliver(&mut message, &target.machine, &target.pane, None, Some(pending)).await?;
+        }
+        Ok(())
+    }
+
+    async fn delivery_prompt_ready(&self, machine: &str, pane: &str) -> bool {
+        let Some(screen) = self.screen(machine, pane).await else { return false };
+        self.delivery_screen_ready(pane, &screen)
+    }
+
+    pub(crate) fn delivery_screen_ready(&self, pane: &str, screen: &aaa_proto::ScreenText) -> bool {
         self.pane_agent(pane).is_some_and(|agent| {
-            matches!(agent.activity, AgentActivity::Idle | AgentActivity::Working)
+            (agent.activity == AgentActivity::Idle
+                || (agent.harness != "agy" && agent.activity == AgentActivity::Working))
                 && crate::harness::modal_of(&screen.lines).is_none()
                 && !crate::harness::limit_wait_screen(&screen.lines)
-                && crate::prompt_box::check(&agent.harness, &screen.ansi) == crate::prompt_box::Draft::Empty
+                && if agent.harness == "agy" {
+                    crate::prompt_box::AgyDraft::read(screen).is_some_and(|draft| draft.empty())
+                } else {
+                    crate::prompt_box::check(&agent.harness, &screen.ansi) == crate::prompt_box::Draft::Empty
+                }
         })
     }
 
     pub(crate) fn implementation_prompt_ready(&self, pane: &str, screen: &aaa_proto::ScreenText) -> bool {
-        self.card_screen_ready(pane, screen)
+        self.delivery_screen_ready(pane, screen)
             && self.pane_agent(pane).is_some_and(|agent| agent.activity == AgentActivity::Idle)
     }
 }

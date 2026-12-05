@@ -34,16 +34,19 @@ status("error")
 
 rule = "─" * 30
 banner = "Auto is now the default agent mode"
+sys.stdout.write("\x1b[?2004h")
 draw(banner, rule, ">", rule, "? for shortcuts    Gemini 4 Neon · high")
-draft = b""
+paste = b""
 while True:
     chunk = os.read(0, 1024)
     if chunk == b"\r":
         break
     assert chunk and b"\r" not in chunk
-    draft += chunk
-    draw(banner, rule, "> " + draft.decode(), rule, "     Gemini 4 Neon · high")
-line = draft.decode()
+    paste += chunk
+    if paste.endswith(b"\x1b[201~"):
+        assert paste.startswith(b"\x1b[200~")
+        line = paste[6:-6].decode()
+        draw(banner, rule, "> " + line, rule, "     Gemini 4 Neon · high")
 brief = ".aaa/demo-" + os.environ["AAA_THREAD"] + "/brief.md"
 assert line == brief + "를 읽고 그대로 하라.", line
 assert Path(brief).read_text(encoding="utf-8")

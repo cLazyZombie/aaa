@@ -8,6 +8,22 @@ impl Db {
         Ok(c.execute("UPDATE messages SET state=?2 WHERE id=?1 AND state='answer_waiting'", params![id, state])? == 1)
     }
 
+    pub(crate) fn advance_waiting_message(&self, id: &str, state: &str) -> Result<bool> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.execute("UPDATE messages SET state=?2 WHERE id=?1 AND state='message_waiting'", params![id, state])? == 1)
+    }
+
+    pub(crate) fn pending_deliveries(&self, project: &str) -> Result<Vec<(String, String)>> {
+        let c = self.conn.lock().unwrap();
+        let mut st = c.prepare(
+            "SELECT state,data FROM messages WHERE project=?1 AND state IN ('answer_waiting','message_waiting')
+             ORDER BY created_at,rowid",
+        )?;
+        let rows = st.query_map([project], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    #[cfg(test)]
     pub(crate) fn pending_answers(&self, project: &str) -> Result<Vec<String>> {
         let c = self.conn.lock().unwrap();
         let mut st =
@@ -16,7 +32,7 @@ impl Db {
         Ok(rows)
     }
 
-    pub(crate) fn revise_waiting_answer_notice(
+    pub(crate) fn revise_waiting_input_notice(
         &self,
         project: &str,
         thread: &str,
@@ -28,7 +44,7 @@ impl Db {
         let data: Option<String> = c
             .query_row(
                 "UPDATE inbox SET event=?5, data=json_set(data,'$.event',?5,'$.summary',?6)
-                 WHERE project=?1 AND subject=?2 AND kind='thread-state' AND event=?3
+                 WHERE project=?1 AND subject=?2 AND kind='thread-state' AND event IN (?3,?7)
                    AND instr(json_extract(data,'$.summary'),?4)=1 RETURNING data",
                 params![
                     project,
@@ -36,7 +52,8 @@ impl Db {
                     crate::answer_delivery::WAITING_EVENT,
                     format!("{thread}: {message} · "),
                     event,
-                    summary
+                    summary,
+                    crate::answer_delivery::MESSAGE_WAITING_EVENT
                 ],
                 |r| r.get(0),
             )

@@ -575,7 +575,7 @@ async fn card_answers_wait_for_the_same_report_and_pane_and_start_input_once() {
         };
         if case == Case::Partial {
             assert_eq!(answer_delivery(view), None);
-            h.pending_answer_pass("demo").await;
+            h.pending_delivery_pass("demo").await;
             assert_eq!(writes.lock().unwrap().len(), 1);
             assert!(pending().is_empty());
             assert_eq!(messages()[0].input, Some(MessageInput::DraftWritten));
@@ -588,7 +588,7 @@ async fn card_answers_wait_for_the_same_report_and_pane_and_start_input_once() {
         assert!(answer().await.is_err(), "같은 카드의 두 번째 답");
         let notice = notices().into_iter().find(|i| i.event == "question answer waiting").unwrap();
         let waiting = messages().pop().unwrap();
-        h.pending_answer_pass("demo").await;
+        h.pending_delivery_pass("demo").await;
         h.forget_queued_messages();
         assert_eq!(pending().len(), 1, "대기는 host 재시작 정리 뒤에도 남아야 한다");
         assert!(writes.lock().unwrap().is_empty(), "{case:?}: 한도 대기 중 입력");
@@ -598,7 +598,7 @@ async fn card_answers_wait_for_the_same_report_and_pane_and_start_input_once() {
             assert!(!h.claim_pending_answer(&claimed).unwrap());
             h.forget_queued_messages();
             running.send_replace(true);
-            h.pending_answer_pass("demo").await;
+            h.pending_delivery_pass("demo").await;
             assert!(writes.lock().unwrap().is_empty());
             assert_eq!(messages()[0].state, DeliveryState::Unknown);
             assert_eq!(messages()[0].input, None);
@@ -627,8 +627,8 @@ async fn card_answers_wait_for_the_same_report_and_pane_and_start_input_once() {
         }
         running.send_replace(true);
         h.on_harness("m", HarnessEvent { harness: "claude".into(), ..codex_event("idle", 2) });
-        h.pending_answer_pass("demo").await;
-        h.pending_answer_pass("demo").await;
+        h.pending_delivery_pass("demo").await;
+        h.pending_delivery_pass("demo").await;
         assert!(pending().is_empty(), "{case:?}");
         let updated = notices().into_iter().find(|i| i.id == notice.id).unwrap();
         assert_eq!(updated.body, notice.body);
@@ -1855,4 +1855,259 @@ async fn chat_pages_relay_boundaries_without_reinterpreting_them_and_gate_old_ag
         assert_eq!(view.history.as_deref(), if index == 0 { None } else { Some("file") });
     }
     fake.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn agy_waits_for_the_complete_draft_and_sends_at_most_one_enter() {
+    use aaa_proto::{AgentResponse, LinkMsg, Outcome};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Case {
+        Scroll,
+        Confirm,
+        Manual,
+    }
+    let body = "첫 줄\n둘째 줄\n셋째 줄\n    끝";
+    for case in [Case::Scroll, Case::Confirm, Case::Manual] {
+        let (h, _lab) = host_with_pane();
+        agy_test_pane(&h, "idle");
+        let (outgoing, mut frames) = aaa_common::conn::frame_channel();
+        let conn = crate::AgentConn::new(outgoing, 1);
+        submission_machine(&h, conn.clone(), "macos", vec![]);
+        let agent = h.clone();
+        let fake = tokio::spawn(async move {
+            let mut writes = vec![];
+            let mut redraws = 0;
+            while let Some((_, bytes)) = frames.recv().await {
+                let LinkMsg::Req { id, body, .. } = serde_json::from_slice(&bytes).unwrap() else { panic!("요청") };
+                let reply = match body {
+                    AgentRequest::Screen { .. } => {
+                        let page = match writes.as_slice() {
+                            [] => agy_test_screen("", false),
+                            [_] if case == Case::Confirm => {
+                                "명령을 승인할까요?\n↑/↓ Navigate · enter Confirm".to_owned()
+                            }
+                            [_] if redraws == 0 => {
+                                redraws += 1;
+                                "agy가 화면을 다시 그리는 중".to_owned()
+                            }
+                            [_] if redraws == 1 => {
+                                redraws += 1;
+                                agy_test_screen("첫 줄", true)
+                            }
+                            [_] if redraws == 2 => {
+                                redraws += 1;
+                                agy_test_activity(&agent, "working", 2);
+                                agy_test_screen("첫 줄", true)
+                            }
+                            [_] if redraws == 3 => {
+                                redraws += 1;
+                                agy_test_activity(&agent, "idle", 3);
+                                agy_test_screen("↑ 1 more line\n  둘째 줄\n  셋째 줄\n      끝", true)
+                            }
+                            [_] => agy_test_screen("↑ 1 more line\n  둘째 줄\n  셋째 줄\n      끝", true),
+                            [_, key] if key == b"\x1b[1;5H" => {
+                                agy_test_screen("첫 줄\n  둘째 줄\n  셋째 줄\n  ↓ 1 more line", true)
+                            }
+                            _ => agy_test_screen("", false),
+                        };
+                        AgentResponse::Screen(agy_test_snapshot(page))
+                    }
+                    AgentRequest::Input { data, .. } => {
+                        if data.0 == b"\r" {
+                            assert!(case == Case::Scroll, "{case:?}에 Enter를 보냈다");
+                            agy_test_activity(&agent, "working", 4);
+                        }
+                        if case == Case::Manual && writes.is_empty() {
+                            let other = conn.clone();
+                            tokio::spawn(async move {
+                                other
+                                    .request(AgentRequest::Input {
+                                        session: "s".into(),
+                                        data: B64(b"manual\r".to_vec()),
+                                    })
+                                    .await
+                                    .unwrap();
+                            });
+                        }
+                        writes.push(data.0);
+                        AgentResponse::Done
+                    }
+                    _ => AgentResponse::Done,
+                };
+                if let Some(tx) = conn.pending.lock().unwrap().remove(&id) {
+                    tx.send(Outcome::Ok(reply)).unwrap();
+                }
+            }
+            writes
+        });
+        let mut sub = Submission::new("fixture");
+        let sent = h.submit_traced("m", "s", Some(body), None, &mut sub).await;
+        if case == Case::Scroll {
+            assert!(sent.as_ref().is_ok_and(|ok| *ok), "{}", sent.err().map_or(String::new(), |e| e.msg));
+            assert_eq!(sub.input, MessageInput::Submitted);
+            let events = h.db.input_events(Some("s"), None, 0).unwrap();
+            for reason in ["prompt_unreadable", "body_mismatch", "activity_changed"] {
+                assert!(events.iter().any(|e| e.event == "agy_draft_wait" && e.detail == reason), "{reason}");
+            }
+            assert_eq!(events.iter().filter(|e| e.event == "enter_written").count(), 1);
+        } else {
+            assert!(sent.is_err());
+            assert_eq!(sub.input, MessageInput::DraftWritten);
+        }
+        fake.abort();
+    }
+}
+
+fn agy_test_pane(h: &Arc<Host>, activity: &str) {
+    let mut info = h.inner.lock().unwrap().panes["s"].info.clone();
+    info.harness = Some("agy".into());
+    h.on_session("m", info, false);
+    agy_test_activity(h, activity, 1);
+    let mut vt = aaa_vt::Vt::new(24, 80);
+    vt.feed(b"\x1b[?2004h");
+    h.inner.lock().unwrap().panes.get_mut("s").unwrap().mirror =
+        Some(crate::Mirror { vt, offset: 0, synced: true, source_more: false });
+}
+
+fn agy_test_activity(h: &Arc<Host>, activity: &str, at_ms: u64) {
+    h.on_harness("m", HarnessEvent { harness: "agy".into(), ..codex_event(activity, at_ms) });
+}
+
+fn agy_test_screen(body: &str, typed: bool) -> String {
+    let footer = if typed { "     Gemini 4 Neon · high" } else { "? for shortcuts" };
+    format!("────────────────\n> {body}\n────────────────\n{footer}")
+}
+
+fn agy_test_snapshot(ansi: String) -> aaa_proto::ScreenText {
+    aaa_proto::ScreenText {
+        session: "s".into(),
+        cols: 80,
+        rows: 24,
+        lines: lines(&ansi),
+        cursor_row: 0,
+        cursor_col: 0,
+        ansi,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn agy_defers_unwritten_input_until_the_same_empty_pane() {
+    use aaa_proto::{AgentResponse, AnswerDelivery, LinkMsg, Outcome};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Case {
+        Message,
+        Answer,
+        ReportChanged,
+        PaneChanged,
+        ManualAnswer,
+    }
+    for case in [Case::Message, Case::Answer, Case::ReportChanged, Case::PaneChanged, Case::ManualAnswer] {
+        let (h, _lab) = host_with_pane();
+        agy_test_pane(&h, "working");
+        h.project_create("demo", Default::default(), "test").unwrap();
+        let mut rec = ThreadRec::starting(
+            "demo",
+            "agy 대기",
+            "m",
+            "gemini",
+            aaa_proto::Role::Worker,
+            aaa_proto::ThreadKind::Dir,
+            1,
+        );
+        rec.id = "t-0001".into();
+        rec.pane = Some("s".into());
+        rec.work_dir = Some("fixture".into());
+        rec.brief = BriefState::Delivered;
+        rec.status = ThreadStatus::Open;
+        rec.report_hash = Some("report-a".into());
+        rec.questions = aaa_proto::report_questions("## Questions\n### 1. 자리\n- A 유지\n- B 이동\n");
+        h.db.thread_import("demo", &rec.id, "open", &serde_json::to_string(&rec).unwrap()).unwrap();
+
+        let (outgoing, mut frames) = aaa_common::conn::frame_channel();
+        let conn = crate::AgentConn::new(outgoing, 1);
+        submission_machine(&h, conn.clone(), "macos", vec!["report_hash.v1".into()]);
+        let manual = conn.clone();
+        let writes = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+        let captured = writes.clone();
+        let current = h.clone();
+        let fake = tokio::spawn(async move {
+            let mut draft = None::<String>;
+            while let Some((_, bytes)) = frames.recv().await {
+                let LinkMsg::Req { id, body, .. } = serde_json::from_slice(&bytes).unwrap() else { panic!("요청") };
+                let reply = match body {
+                    AgentRequest::Screen { .. } => {
+                        let screen = if let Some(body) = &draft {
+                            agy_test_screen(&body.replace('\n', "\n  "), true)
+                        } else {
+                            agy_test_screen("", false)
+                        };
+                        AgentResponse::Screen(agy_test_snapshot(screen))
+                    }
+                    AgentRequest::ReportHash { .. } => AgentResponse::ReportHash {
+                        hash: if case == Case::ReportChanged { "report-b" } else { "report-a" }.into(),
+                    },
+                    AgentRequest::Input { data, .. } => {
+                        if let Some(text) = data.0.strip_prefix(b"\x1b[200~").and_then(|d| d.strip_suffix(b"\x1b[201~"))
+                        {
+                            draft = Some(std::str::from_utf8(text).unwrap().into());
+                        }
+                        if data.0 == b"\r" {
+                            draft = None;
+                            agy_test_activity(&current, "working", 4);
+                        }
+                        captured.lock().unwrap().push(data.0);
+                        AgentResponse::Done
+                    }
+                    _ => AgentResponse::Done,
+                };
+                if let Some(tx) = conn.pending.lock().unwrap().remove(&id) {
+                    tx.send(Outcome::Ok(reply)).unwrap();
+                }
+            }
+        });
+        if case == Case::Message {
+            let m = h.thread_message("demo", &rec.id, "메시지".into(), MessageMode::Queue, "test").await.unwrap();
+            assert_eq!(m.state, DeliveryState::Queued);
+            assert_eq!(m.input, Some(MessageInput::NotWritten));
+        } else {
+            let answer = h
+                .thread_answer("demo", &rec.id, "report-a", vec![Some(0)], None, vec![], "device:fixture")
+                .await
+                .unwrap();
+            assert_eq!(answer.questions.unwrap().answer.unwrap().delivery, Some(AnswerDelivery::Waiting));
+        }
+        h.pending_delivery_pass("demo").await;
+        assert_eq!(h.db.pending_deliveries("demo").unwrap().len(), 1);
+        assert!(writes.lock().unwrap().is_empty(), "{case:?}: 작업 중에는 PTY에 쓰지 않는다");
+
+        if case == Case::PaneChanged {
+            h.inner.lock().unwrap().panes.get_mut("s").unwrap().info.started_at_ms += 1;
+        }
+        if case == Case::ManualAnswer {
+            manual
+                .request(AgentRequest::Input {
+                    session: "s".into(),
+                    data: B64("보고의 질문에 대한 사용자 답(1A)\r".as_bytes().to_vec()),
+                })
+                .await
+                .unwrap();
+        }
+        agy_test_activity(&h, "idle", 3);
+        h.pending_delivery_pass("demo").await;
+        h.pending_delivery_pass("demo").await;
+        assert!(h.db.pending_deliveries("demo").unwrap().is_empty(), "{case:?}");
+        let writes = writes.lock().unwrap();
+        if matches!(case, Case::Message | Case::Answer) {
+            assert_eq!(writes.len(), 2, "{case:?}");
+            assert!(writes[0].starts_with(b"\x1b[200~"));
+            assert_eq!(writes[1], b"\r");
+        } else {
+            assert_eq!(writes.len(), usize::from(case == Case::ManualAnswer), "{case:?}");
+            let notice = h.inbox("demo", true, true).unwrap().items;
+            assert!(notice.iter().any(|n| n.event == "question answer held"), "{case:?}");
+        }
+        fake.abort();
+    }
 }

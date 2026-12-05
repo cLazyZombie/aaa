@@ -20,7 +20,12 @@ pub(crate) struct PendingResponse {
 
 pub(super) type InputWatch = Arc<tokio::sync::watch::Sender<bool>>;
 
-pub(super) type InputWatches = Arc<Mutex<HashMap<String, std::sync::Weak<tokio::sync::watch::Sender<bool>>>>>;
+#[derive(Default)]
+struct InputState {
+    watches: HashMap<String, std::sync::Weak<tokio::sync::watch::Sender<bool>>>,
+    /// 대기 등록 뒤 직접 입력이 들어오거나 연결이 바뀌면 이전 표지는 되살리지 않는다.
+    stamps: HashMap<String, String>,
+}
 
 impl PendingResponse {
     /// 작업 파일·OAuth 링크는 대응하는 직접 응답에서만 원본을 보존한다.
@@ -59,7 +64,7 @@ pub struct AgentConn {
     pub(super) seq: Arc<AtomicU64>,
     /// pending 잠금 아래에서 검사·변경한다. 종료 뒤에도 남는 clone은 새 요청을 받지 않는다.
     pub(super) closed: Arc<AtomicBool>,
-    pub(super) input_watches: InputWatches,
+    input_state: Arc<Mutex<InputState>>,
     pub(super) machine_id: String,
     pub(super) timeouts: aaa_config::HostSection,
     pub(super) health_host: std::sync::Weak<Host>,
@@ -73,7 +78,7 @@ impl AgentConn {
             generation,
             seq: Arc::new(AtomicU64::new(0)),
             closed: Default::default(),
-            input_watches: Default::default(),
+            input_state: Default::default(),
             machine_id: String::new(),
             timeouts: Default::default(),
             health_host: Default::default(),
@@ -110,7 +115,8 @@ impl AgentConn {
     /// 같은 pane의 다른 입력이 끼면 이 전송의 대화 영수증은 판정에 쓰지 않는다.
     pub(super) fn watch_input(&self, pane: &str, yield_to_pending: bool) -> InputWatch {
         let pending = self.pending.lock().unwrap();
-        let mut watches = self.input_watches.lock().unwrap();
+        let mut state = self.input_state.lock().unwrap();
+        let watches = &mut state.watches;
         watches.retain(|_, watch| watch.strong_count() > 0);
         let in_flight = pending.values().any(|r| r.input_pane.as_deref() == Some(pane));
         if yield_to_pending
@@ -123,6 +129,14 @@ impl AgentConn {
             old.send_replace(false);
         }
         watch
+    }
+
+    pub(super) fn input_stamp(&self, pane: &str) -> String {
+        self.input_state.lock().unwrap().stamps.entry(pane.into()).or_insert_with(aaa_common::util::new_id).clone()
+    }
+
+    pub(super) fn input_stamp_current(&self, pane: &str, stamp: &str) -> bool {
+        self.input_state.lock().unwrap().stamps.get(pane).is_some_and(|current| current == stamp)
     }
 
     pub(super) async fn request_watched(
@@ -160,7 +174,11 @@ impl AgentConn {
             }
             let input_pane = input.as_ref().map(|(pane, _, _)| pane.clone());
             if let Some(pane) = &input_pane {
-                let mut watches = self.input_watches.lock().unwrap();
+                let mut state = self.input_state.lock().unwrap();
+                if watch.is_none() {
+                    state.stamps.remove(pane);
+                }
+                let watches = &mut state.watches;
                 // 같은 pending 잠금 안에서 확인하고 등록해야, 사용자의 글이 끼어든 뒤 알림 Enter가 예약되지 않는다.
                 if require_current {
                     if watch.is_none_or(|w| !*w.borrow()) {
@@ -246,7 +264,9 @@ impl AgentConn {
         let drained: Vec<_> = {
             let mut pending = self.pending.lock().unwrap();
             self.closed.store(true, Ordering::Relaxed);
-            for watch in self.input_watches.lock().unwrap().drain().filter_map(|(_, w)| w.upgrade()) {
+            let mut state = self.input_state.lock().unwrap();
+            state.stamps.clear();
+            for watch in state.watches.drain().filter_map(|(_, w)| w.upgrade()) {
                 watch.send_replace(false);
             }
             pending.drain().collect()

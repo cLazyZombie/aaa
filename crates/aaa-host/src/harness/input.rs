@@ -95,6 +95,11 @@ impl Host {
         let accept_wait = Duration::from_millis(self.cfg.projects.accept_wait_ms);
         // 선택 창에 글을 치면 Enter가 엉뚱한 선택지를 고른다(Claude 폴더 신뢰 창의 기본은 「No, exit」)
         let nudge_watch = submission.nudge.then(|| conn.watch_input(pane, true));
+        let agy = self.pane_agent(pane).is_some_and(|a| a.harness == "agy")
+            || self.inner.lock().unwrap().panes.get(pane).is_some_and(|p| p.info.harness.as_deref() == Some("agy"));
+        let watch = nudge_watch.or_else(|| agy.then(|| conn.watch_input(pane, true)));
+        let agy_pane = if agy { Some(self.delivery_pane(mid, pane).map_err(|e| before(e.message))?) } else { None };
+        let input_stamp = (agy && submission.message).then(|| conn.input_stamp(pane));
         let screen = self.screen(mid, pane).await;
         if submission.nudge {
             let agent = self.pane_agent(pane);
@@ -105,13 +110,13 @@ impl Host {
                 return Err(before("알림을 보내기 전에 입력창이 바뀌었다".into()));
             }
         }
-        let shown = screen.map(|s| s.lines);
-        if shown.as_deref().is_some_and(limit_wait_screen) {
+        let shown = screen.as_ref().map(|s| s.lines.as_slice());
+        if shown.is_some_and(limit_wait_screen) {
             submission.limit_wait = true;
             submission.nudge_input.reason = Some("usage_limit");
             return Err(before("사용량 한도 대기 화면에 입력하지 않았다".into()));
         }
-        if let Some((_, q)) = shown.as_deref().and_then(modal_of) {
+        if let Some((_, q)) = shown.and_then(modal_of) {
             submission.nudge_input.reason = Some("modal");
             return Err(before(format!("선택 창이 떠 있어 입력하지 않았다: {q}")));
         }
@@ -121,15 +126,22 @@ impl Host {
             submission.nudge_input.reason = Some("agent_question");
             return Err(before("확인창이 떠 있어 입력하지 않았다".into()));
         }
-        let agy = agent.as_ref().is_some_and(|a| a.harness == "agy");
-        if agy
-            && (text.is_none()
-                || !agent.as_ref().is_some_and(|a| a.activity == AgentActivity::Idle)
-                || shown.as_ref().is_none_or(|lines| {
-                    crate::prompt_box::check("agy", &lines.join("\n")) != crate::prompt_box::Draft::Empty
-                }))
-        {
-            return Err(before("agy의 빈 입력창을 확인하지 못했다".into()));
+        if agy {
+            let draft = screen.as_ref().and_then(crate::prompt_box::AgyDraft::read);
+            let activity = agent.as_ref().map(|a| a.activity);
+            if let Some(stamp) = input_stamp
+                && let Some(target) = agy_pane.as_ref()
+                && activity == Some(AgentActivity::Working)
+                && watch.as_ref().is_some_and(|w| *w.borrow())
+                && screen.is_some()
+                && draft.as_ref().is_none_or(crate::prompt_box::AgyDraft::empty)
+            {
+                submission.agy_busy = Some((target.clone(), stamp));
+                return Err(before("agy가 작업 중이라 입력을 시작하지 않았다".into()));
+            }
+            if text.is_none() || activity != Some(AgentActivity::Idle) || !draft.is_some_and(|d| d.empty()) {
+                return Err(before("agy의 빈 입력창을 확인하지 못했다".into()));
+            }
         }
         let hooked = agent.as_ref().is_some_and(|a| a.harness != "report");
         // 이미 작업 중이면 새 본문의 대화·큐 영수증을 우선한다. 이전 Working 상태는 수락 증거가 아니다.
@@ -141,7 +153,7 @@ impl Host {
             .as_ref()
             .filter(|a| a.progress.as_deref() == Some(crate::orch::WAITING))
             .and_then(|a| a.progress_at_ms);
-        let watch = nudge_watch.or_else(|| submission.message.then(|| conn.watch_input(pane, false)));
+        let watch = watch.or_else(|| submission.message.then(|| conn.watch_input(pane, false)));
         let input_watch = watch.as_ref().map(Arc::downgrade);
         // unknown으로 끝난 대기자가 남아도 host 자체를 붙잡지 않는다.
         let me = Arc::downgrade(self);
@@ -163,6 +175,10 @@ impl Host {
         // 프로그램이 bracketed paste를 켰을 때만 감싸고 Enter도 그 터미널 모드대로 쓴다(herdr `encode_api_submission_parts`,
         // src/app/api_helpers.rs). 켜지 않은 프로그램에 감싸 보내면 `^[[200~`가 글로 남는다.
         let modes = self.key_modes(pane);
+        if agy && !modes.bracketed_paste {
+            return Err(before("agy 붙여넣기 모드를 확인하지 못했다".into()));
+        }
+        let guard_input = submission.nudge || agy;
         // 비동기 대기와 같은 시계다. 운영의 단조 시각은 그대로이며, 시험은
         // 실제 10초 받음 시한을 줄이지 않고 Tokio 시각으로 경계를 넘긴다.
         let deadline = tokio::time::Instant::now() + accept_wait;
@@ -196,6 +212,11 @@ impl Host {
             ),
         );
         if let Some(card) = submission.card {
+            if let CardSend::Resume(pending) = card
+                && !self.pending_report_current(pending).await.map_err(|e| before(e.message))?
+            {
+                return Err(before("새 보고가 와 카드 답을 보류했다".into()));
+            }
             let screen =
                 self.screen(mid, pane).await.ok_or_else(|| before("카드 답을 보낼 화면을 읽지 못했다".into()))?;
             if limit_wait_screen(&screen.lines) {
@@ -207,11 +228,6 @@ impl Host {
             {
                 return Err(before("카드 답을 보내기 전에 확인창이 열렸다".into()));
             }
-            if let CardSend::Resume(pending) = card
-                && !self.pending_report_current(pending).await.map_err(|e| before(e.message))?
-            {
-                return Err(before("새 보고가 와 카드 답을 보류했다".into()));
-            }
             if !self.card_submission_current(card, mid, pane) {
                 return Err(before("카드 답의 보고나 실행 중인 pane이 바뀌었다".into()));
             }
@@ -219,7 +235,10 @@ impl Host {
                 return Err(before("재시작한 모델의 빈 입력창이 바뀌어 카드 답을 보내지 않았다".into()));
             }
             if let CardSend::Resume(pending) = card {
-                if !self.card_screen_ready(pane, &screen) || watch.as_ref().is_some_and(|w| !*w.borrow()) {
+                if !self.delivery_screen_ready(pane, &screen)
+                    || watch.as_ref().is_some_and(|w| !*w.borrow())
+                    || pending.input_stamp.as_ref().is_some_and(|stamp| !conn.input_stamp_current(pane, stamp))
+                {
                     return Err(before("카드 답을 다시 보낼 입력창이 준비되지 않았다".into()));
                 }
                 if !self.claim_pending_answer(pending).map_err(|e| before(e.message))? {
@@ -228,17 +247,40 @@ impl Host {
                 submission.resume_claimed = true;
             }
         }
+        if let Some(target) = agy_pane.as_ref()
+            && self.delivery_pane_matches(target) != Some(true)
+        {
+            return Err(before("입력하기 전에 agy pane이 바뀌었다".into()));
+        }
+        if let Some(pending) = submission.pending_message {
+            if self.delivery_pane_matches(&pending.target) != Some(true)
+                || !conn.input_stamp_current(pane, &pending.input_stamp)
+                || watch.as_ref().is_none_or(|w| !*w.borrow())
+                || !self
+                    .load(&pending.message.project, &pending.message.thread)
+                    .is_ok_and(|r| pending.target.thread_matches(&r))
+            {
+                return Err(before("메시지를 대기시킨 agy 실행이 바뀌었다".into()));
+            }
+            if !self.db.advance_waiting_message(trace, "queued").map_err(|e| before(e.to_string()))? {
+                return Err(before("이미 처리한 메시지다".into()));
+            }
+            submission.resume_claimed = true;
+        }
         if let Some(text) = text {
             submission.input = MessageInput::PasteUnconfirmed;
             conn.request_watched(
                 AgentRequest::Input { session: pane.to_string(), data: B64(modes.paste(text.trim_end())) },
                 crate::REQUEST_TIMEOUT,
                 watch.as_ref(),
-                submission.nudge,
+                guard_input,
             )
             .await
             .map_err(|e| after(e.message))?
-            .ok_or_else(|| before("다른 입력이 와 알림을 쓰지 않았다".into()))?;
+            .ok_or_else(|| {
+                submission.input = MessageInput::NotWritten;
+                before("다른 입력이 와 붙여넣지 않았다".into())
+            })?;
             submission.input = MessageInput::DraftWritten;
             if submission.nudge {
                 submission.nudge_input.pasted = Some(Instant::now());
@@ -250,45 +292,53 @@ impl Host {
                 &crate::input_log::submit_meta(&String::from_utf8_lossy(&modes.paste(text.trim_end())), false),
             );
         }
-        crate::text::submission_gap().await;
-        // 치는 동안 뜬 확인창(t-0340 보안 감사): Enter가 사람이 보지 않은 선택지(권한 창의 기본은 「Yes」)를 고른다.
-        // Enter 바로 전에 화면과 harness 상태를 다시 본다. 친 글은 남으니 받았는지 모르는 것으로 둔다(다시 보내지 않는다).
-        // 입력 상자에 친 글을 보이는 harness(hook·화면 감지가 있는 Claude 등)는 그 검사를 프로그램이 친 글을 읽은 뒤(화면이
-        // 바뀐 뒤)에 한다: 부하 아래 300ms(참고 herdr) 안에 글을 읽지 못한 프로그램은 아직 친 글 앞 상태라, 검사 뒤에 그린
-        // 확인창이 Enter를 받았다(ci-local m13 race). 바뀌지 않으면 받음 시한까지 기다려 보낸다(시한은 친 때부터 센다).
-        // 그 밖의 프로그램(custom·보고만)은 Enter 전에 글을 보이지 않을 수 있어 참고처럼 300ms 뒤에 본다
-        let typed = loop {
-            let now = self.screen_lines(mid, pane).await;
-            if now.as_deref().is_some_and(limit_wait_screen) {
-                submission.nudge_input.reason = Some("usage_limit_after_paste");
-                return Err(after("치는 동안 사용량 한도 대기 화면이 떠 Enter를 보내지 않았다".into()));
-            }
-            if let Some((_, q)) = now.as_deref().and_then(modal_of) {
-                submission.nudge_input.reason = Some("modal_after_paste");
-                return Err(after(format!("치는 동안 선택 창이 떠 Enter를 보내지 않았다: {q}")));
-            }
-            if self.pane_agent(pane).is_some_and(|a| a.activity == AgentActivity::Question) {
-                submission.nudge_input.reason = Some("question_after_paste");
-                return Err(after("치는 동안 확인창이 떠 Enter를 보내지 않았다".into()));
-            }
-            if text.is_none() || !hooked || now != shown || tokio::time::Instant::now() >= deadline {
-                break now;
-            }
-            crate::text::pane_change(
-                &mut changes,
-                deadline.min(tokio::time::Instant::now() + Duration::from_millis(100)),
+        let typed = if agy {
+            Some(
+                Box::pin(self.wait_agy_draft(
+                    mid,
+                    pane,
+                    &conn,
+                    text.unwrap(),
+                    deadline,
+                    &mut changes,
+                    watch.as_ref().unwrap(),
+                    trace,
+                ))
+                .await
+                .map_err(after)?,
             )
-            .await;
-        };
-        if agy {
-            let normalized = |s: &str| s.chars().filter(|ch| !ch.is_whitespace()).collect::<String>();
-            let draft = typed.as_ref().and_then(|lines| crate::prompt_box::box_text("agy", &lines.join("\n")));
-            if draft.as_deref().map(normalized) != text.map(normalized)
-                || !self.pane_agent(pane).is_some_and(|a| a.activity == AgentActivity::Idle)
-            {
-                return Err(after("agy 입력창이 붙여넣은 본문과 일치하지 않아 Enter를 보내지 않았다".into()));
+        } else {
+            crate::text::submission_gap().await;
+            // 치는 동안 뜬 확인창(t-0340 보안 감사): Enter가 사람이 보지 않은 선택지(권한 창의 기본은 「Yes」)를 고른다.
+            // Enter 바로 전에 화면과 harness 상태를 다시 본다. 친 글은 남으니 받았는지 모르는 것으로 둔다(다시 보내지 않는다).
+            // 입력 상자에 친 글을 보이는 harness(hook·화면 감지가 있는 Claude 등)는 그 검사를 프로그램이 친 글을 읽은 뒤(화면이
+            // 바뀐 뒤)에 한다: 부하 아래 300ms(참고 herdr) 안에 글을 읽지 못한 프로그램은 아직 친 글 앞 상태라, 검사 뒤에 그린
+            // 확인창이 Enter를 받았다(ci-local m13 race). 바뀌지 않으면 받음 시한까지 기다려 보낸다(시한은 친 때부터 센다).
+            // 그 밖의 프로그램(custom·보고만)은 Enter 전에 글을 보이지 않을 수 있어 참고처럼 300ms 뒤에 본다
+            loop {
+                let now = self.screen_lines(mid, pane).await;
+                if now.as_deref().is_some_and(limit_wait_screen) {
+                    submission.nudge_input.reason = Some("usage_limit_after_paste");
+                    return Err(after("치는 동안 사용량 한도 대기 화면이 떠 Enter를 보내지 않았다".into()));
+                }
+                if let Some((_, q)) = now.as_deref().and_then(modal_of) {
+                    submission.nudge_input.reason = Some("modal_after_paste");
+                    return Err(after(format!("치는 동안 선택 창이 떠 Enter를 보내지 않았다: {q}")));
+                }
+                if self.pane_agent(pane).is_some_and(|a| a.activity == AgentActivity::Question) {
+                    submission.nudge_input.reason = Some("question_after_paste");
+                    return Err(after("치는 동안 확인창이 떠 Enter를 보내지 않았다".into()));
+                }
+                if text.is_none() || !hooked || now.as_deref() != shown || tokio::time::Instant::now() >= deadline {
+                    break now;
+                }
+                crate::text::pane_change(
+                    &mut changes,
+                    deadline.min(tokio::time::Instant::now() + Duration::from_millis(100)),
+                )
+                .await;
             }
-        }
+        };
         if windows_codex && text.is_some() {
             // ConPTY의 실제 Codex는 긴 입력을 key burst로 읽는다. 비문자 키가 버퍼와
             // Enter 억제 상태를 확정한다. 새 입력 끝의 Right는 본문을 바꾸지 않으며 제출하지 않는다.
@@ -310,10 +360,25 @@ impl Host {
                 return Err(after("붙여넣기 확정 중 확인창이 떠 Enter를 보내지 않았다".into()));
             }
         }
+        if agy && let Some(CardSend::Resume(pending)) = submission.card {
+            if !self.pending_report_current(pending).await.map_err(|e| after(e.message))? {
+                return Err(after("새 보고가 와 카드 답에 Enter를 보내지 않았다".into()));
+            }
+            if self.screen_lines(mid, pane).await != typed {
+                return Err(after("보고 판을 확인하는 동안 화면이 바뀌어 Enter를 보내지 않았다".into()));
+            }
+        }
         if let Some(card) = submission.card
             && !self.card_submission_current(card, mid, pane)
         {
             return Err(after("카드 답의 보고나 pane이 바뀌어 Enter를 보내지 않았다".into()));
+        }
+        if let Some(target) = agy_pane.as_ref()
+            && (self.delivery_pane_matches(target) != Some(true)
+                || !self.pane_agent(pane).is_some_and(|a| a.activity == AgentActivity::Idle))
+        {
+            self.input_event(pane, trace, "agy_draft_blocked", "activity_changed");
+            return Err(after("Enter를 보내기 전에 agy 상태나 pane이 바뀌었다".into()));
         }
         let left = || deadline.saturating_duration_since(tokio::time::Instant::now());
         // 받음은 Enter가 일으킨 사건으로만 센다: 보내기 바로 전에 기다린다. 치는 동안 뜬 확인창(질문)도 받음 사건이라
@@ -327,11 +392,14 @@ impl Host {
             AgentRequest::Input { session: pane.to_string(), data: B64(enter) },
             crate::REQUEST_TIMEOUT,
             watch.as_ref(),
-            submission.nudge,
+            guard_input,
         )
         .await
         .map_err(|e| after(e.message))?
-        .ok_or_else(|| after("알림을 쓰는 동안 다른 입력이 와 제출하지 않았다".into()))?;
+        .ok_or_else(|| {
+            submission.input = MessageInput::DraftWritten;
+            after("다른 입력이 와 Enter를 보내지 않았다".into())
+        })?;
         submission.input = MessageInput::Submitted;
         if submission.nudge {
             submission.nudge_input.entered = Some(Instant::now());
@@ -404,6 +472,85 @@ impl Host {
             submission.late = Some(LateReceipt { watch, probe, waiting_at });
         }
         Ok(false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn wait_agy_draft(
+        &self,
+        mid: &str,
+        pane: &str,
+        conn: &crate::AgentConn,
+        text: &str,
+        deadline: tokio::time::Instant,
+        changes: &mut Option<tokio::sync::broadcast::Receiver<crate::PaneEvent>>,
+        watch: &crate::InputWatch,
+        trace: &str,
+    ) -> Result<Vec<String>, String> {
+        use crate::prompt_box::AgyDraft;
+
+        let mut tail = None::<(u16, AgyDraft)>;
+        let mut last = "";
+        loop {
+            let reason = if !*watch.borrow() {
+                return Err("다른 입력이 와 agy에 Enter를 보내지 않았다".into());
+            } else if tokio::time::Instant::now() >= deadline {
+                return Err(format!("agy 입력 확인 시한이 지나 Enter를 보내지 않았다 ({last})"));
+            } else if let Ok(Some(screen)) = tokio::time::timeout_at(deadline, self.screen(mid, pane)).await {
+                if limit_wait_screen(&screen.lines)
+                    || modal_of(&screen.lines).is_some()
+                    || self.pane_agent(pane).is_some_and(|a| a.activity == AgentActivity::Question)
+                {
+                    self.input_event(pane, trace, "agy_draft_blocked", "modal");
+                    return Err("치는 동안 agy 확인창이 떠 Enter를 보내지 않았다".into());
+                }
+                let draft = AgyDraft::read(&screen);
+                if !self.pane_agent(pane).is_some_and(|a| a.activity == AgentActivity::Idle) {
+                    "activity_changed"
+                } else if let Some(draft) = draft {
+                    if draft.above == 0 && draft.below == 0 && AgyDraft::matches_rows(&draft.rows, text) {
+                        return Ok(screen.lines);
+                    }
+                    if let Some((cols, end)) = &tail {
+                        // agy는 긴 입력의 양끝을 다른 화면에 그린다. 겹치는 행과 전체 행 수를 확인한다.
+                        if draft.above == 0
+                            && screen.cols == *cols
+                            && draft.end() + draft.below == end.end()
+                            && draft.end() >= end.above
+                            && draft.rows[end.above..] == end.rows[..draft.end() - end.above]
+                            && AgyDraft::matches_rows(
+                                draft.rows.iter().chain(&end.rows[draft.end() - end.above..]),
+                                text,
+                            )
+                        {
+                            return Ok(screen.lines);
+                        }
+                    } else if draft.above > 0 && draft.below == 0 {
+                        // Ctrl+Home은 agy 편집기의 첫 행으로 이동하며 본문을 고치지 않는다.
+                        conn.request_watched(
+                            AgentRequest::Input { session: pane.into(), data: B64(b"\x1b[1;5H".to_vec()) },
+                            deadline.saturating_duration_since(tokio::time::Instant::now()),
+                            Some(watch),
+                            true,
+                        )
+                        .await
+                        .map_err(|e| e.message)?
+                        .ok_or("다른 입력이 와 agy 초안 확인을 멈췄다")?;
+                        tail = Some((screen.cols, draft));
+                    }
+                    "body_mismatch"
+                } else {
+                    "prompt_unreadable"
+                }
+            } else {
+                "screen_unavailable"
+            };
+            if last != reason {
+                self.input_event(pane, trace, "agy_draft_wait", reason);
+                last = reason;
+            }
+            crate::text::pane_change(changes, deadline.min(tokio::time::Instant::now() + Duration::from_millis(100)))
+                .await;
+        }
     }
 
     pub(super) fn input_accepted(&self, pane: &str, waiting_at: Option<u64>) {
@@ -546,7 +693,12 @@ impl Host {
                     crate::trust_screen::refusal(project, id, &pid, phrase, by_user),
                 ));
             }
-            if crate::prompt_box::check(&kind, &screen.ansi) == crate::prompt_box::Draft::Typed {
+            let typed = if kind == "agy" {
+                crate::prompt_box::AgyDraft::read(&screen).is_some_and(|d| !d.empty())
+            } else {
+                crate::prompt_box::check(&kind, &screen.ansi) == crate::prompt_box::Draft::Typed
+            };
+            if typed {
                 return Err(err(
                     ErrorCode::BadRequest,
                     format!(
@@ -602,9 +754,9 @@ impl Host {
                         "중단 확인 실패 뒤 기존 전달 판정을 따른다",
                     );
                 }
-                self.deliver(&mut m, &mid, &pid, card).await?;
+                self.deliver(&mut m, &mid, &pid, card, None).await?;
             }
-            MessageMode::Queue => self.deliver(&mut m, &mid, &pid, card).await?,
+            MessageMode::Queue => self.deliver(&mut m, &mid, &pid, card, None).await?,
         }
         Ok(m)
     }
@@ -615,6 +767,7 @@ impl Host {
         mid: &str,
         pane: &str,
         card: Option<CardSend<'_>>,
+        pending_message: Option<&PendingMessage>,
     ) -> Result<(), ErrorBody> {
         // 「받았다」는 받았다고 안 그 자리에서 기록한다: 받자마자 뜬 확인창(question_shown)보다 앞에 남게(CI m13)
         let on_accept: Option<OnFire> = self
@@ -629,6 +782,7 @@ impl Host {
         let mut submission = Submission::new(&m.id);
         submission.message = true;
         submission.card = card;
+        submission.pending_message = pending_message;
         submission.previous_message = self.db.previous_message(m).unwrap_or_else(|error| {
             tracing::warn!("앞선 메시지 수락 기록을 읽지 못했다: {error:#}");
             PreviousMessage::Unconfirmed
@@ -642,13 +796,21 @@ impl Host {
                 self.save_message(m);
                 return Err(err(ErrorCode::Conflict, "카드 답의 보고나 실행 중인 pane이 바뀌었다"));
             }
-            if submission.limit_wait {
-                return self.defer_card_answer(m, target, inbox_body);
+            if submission.limit_wait || submission.agy_busy.is_some() {
+                return self.defer_card_answer(m, target, inbox_body, submission.agy_busy.map(|(_, stamp)| stamp));
             }
         }
-        if matches!(card, Some(CardSend::Resume(_))) && !submission.resume_claimed {
+        if card.is_none()
+            && pending_message.is_none()
+            && m.mode == MessageMode::Queue
+            && submission.input == MessageInput::NotWritten
+            && let Some((target, stamp)) = submission.agy_busy
+        {
+            return self.defer_message(m, target, stamp);
+        }
+        if (matches!(card, Some(CardSend::Resume(_))) || pending_message.is_some()) && !submission.resume_claimed {
             if let Err(e) = r {
-                tracing::debug!(message = %m.id, "카드 답 전달 대기 유지: {e}");
+                tracing::debug!(message = %m.id, "입력 전달 대기 유지: {e}");
             }
             return Ok(());
         }
@@ -658,6 +820,15 @@ impl Host {
             self.finish_pending_answer(pending, m.state);
         }
         self.save_message(m);
+        if pending_message.is_some() && m.state == DeliveryState::Accepted {
+            self.revise_waiting_input_notice(
+                &m.project,
+                &m.thread,
+                &m.id,
+                "message accepted",
+                &format!("{}: {} · 메시지 전달됨", m.thread, m.id),
+            );
+        }
         // 입력한 글은(받았는지 몰라도) task 기록에 남겨 다시 시작하면 brief와 함께 읽게 한다(herdr-projects
         // thread.rs `append_follow_up`). 입력 전에 거부됐으면(Err) 남기지 않는다.
         if r.as_ref()

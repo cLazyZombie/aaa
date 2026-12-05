@@ -543,8 +543,8 @@ function NextDialog({ t, running, onClose }: { t: ThreadView; running: boolean; 
             enter_unconfirmed: "Enter 쓰기 확인 못함",
             submitted: "Enter 입력됨",
           }[r.message.input];
-          const state = { queued: "차례 기다림", accepted: "수락 확인", unknown: "수락 확인 못함" }[r.message.state];
-          setNote([`${line}번째 줄`, input, state].filter(Boolean).join(" · "));
+          const state = { queued: "전달 대기", accepted: "수락 확인", unknown: "수락 확인 못함" }[r.message.state];
+          setNote([`${line}번째 줄`, r.message.state === "queued" ? null : input, state].filter(Boolean).join(" · "));
         }
         if (more !== null) setAdd("");
       }

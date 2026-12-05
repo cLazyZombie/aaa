@@ -447,7 +447,7 @@ impl Host {
                     )
                 };
                 if let Some(id) = &e.evidence
-                    && self.revise_waiting_answer_notice(p, thread, id, "message not delivered", &summary)
+                    && self.revise_waiting_input_notice(p, thread, id, "message not delivered", &summary)
                 {
                     return;
                 }
@@ -478,7 +478,7 @@ impl Host {
         self.update_inbox_projection(&item);
     }
 
-    pub(crate) fn revise_waiting_answer_notice(
+    pub(crate) fn revise_waiting_input_notice(
         &self,
         project: &str,
         thread: &str,
@@ -487,14 +487,14 @@ impl Host {
         summary: &str,
     ) -> bool {
         let _projection = self.inbox_projection.lock().unwrap();
-        match self.db.revise_waiting_answer_notice(project, thread, message, event, summary) {
+        match self.db.revise_waiting_input_notice(project, thread, message, event, summary) {
             Ok(Some(item)) => {
                 self.update_inbox_projection(&item);
                 true
             }
             Ok(None) => false,
             Err(e) => {
-                tracing::warn!(message, "카드 답 알림 상태 저장 실패: {e:#}");
+                tracing::warn!(message, "입력 대기 알림 상태 저장 실패: {e:#}");
                 false
             }
         }
@@ -776,7 +776,7 @@ impl Host {
                 self.inbox_once(&p.name, "config-error", "missions", "conversion pending", &e.message);
             }
             self.usage_limit_pass(&p.name).await;
-            self.pending_answer_pass(&p.name).await;
+            self.pending_delivery_pass(&p.name).await;
             self.thread_stall_pass(&p.name).await;
             self.auto_resolve_pass(&p.name).await;
             self.park_pass(&p.name).await;
