@@ -40,6 +40,7 @@ impl Host {
         let subscribe: Vec<(String, Option<u64>)>;
         // agent가 내려간 사이 스스로 끝난 셸 pane(host는 그 전에 실행 중을 봤다)
         let mut exited = Vec::new();
+        let agy_changed;
         {
             let mut i = self.inner.lock().unwrap();
             if let Some(old) = i.machines.get(&hello.machine_id).and_then(|m| m.conn.clone()) {
@@ -73,6 +74,8 @@ impl Host {
             m.os = Some(hello.os.clone());
             m.boot_id = Some(hello.boot_id.clone());
             m.dev_mode = hello.dev_mode;
+            agy_changed =
+                m.features.iter().chain(&hello.features).any(|f| f.starts_with(aaa_proto::AGY_SUBSCRIPTION_PREFIX));
             m.features = hello.features.clone();
             m.identity = hello.identity.clone();
             m.conn = Some(conn);
@@ -156,6 +159,9 @@ impl Host {
         self.rewatch(hello.machine_id.clone());
         self.sync_chat_watches_if_wanted();
         self.restore_after_reboot(&hello.machine_id, generation);
+        if agy_changed {
+            self.accounts_bump();
+        }
         self.bump();
         self.tick_wake.notify_one();
     }
@@ -170,6 +176,7 @@ impl Host {
             c.fail_all();
         }
         m.colors = None;
+        let agy_registered = m.features.iter().any(|f| f.starts_with(aaa_proto::AGY_SUBSCRIPTION_PREFIX));
         m.last_seen_ms = Some(util::now_ms());
         for p in i.panes.values_mut().filter(|p| p.machine_id == machine_id) {
             if let Some(mm) = p.mirror.as_mut() {
@@ -179,6 +186,9 @@ impl Host {
         }
         drop(i);
         self.chat_machine_gone(machine_id);
+        if agy_registered {
+            self.accounts_bump();
+        }
         self.bump();
     }
 

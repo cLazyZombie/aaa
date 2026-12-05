@@ -1,7 +1,7 @@
 import type { UsageEntry } from "./usage";
 
 /** 수치가 없는 칩에도 읽지 못한 까닭을 남긴다. */
-export function usageProblemLabel(usage: UsageEntry): string {
+export function usageProblemLabel(usage: Pick<UsageEntry, "problem">): string {
   switch (usage.problem) {
     case "expired": return "인증 만료";
     case "rate_limited": return "조회 제한";

@@ -112,6 +112,7 @@ impl Host {
                     models: rows(h, &known, cfg_models::disabled_of(&config, h), &config.profiles),
                 }
             })
+            .filter(|provider| provider.harness != "agy" || !provider.models.is_empty())
             .collect();
         Ok(ModelAdminView { providers, warnings, rev: rev.sha256, notes: Vec::new() })
     }

@@ -412,7 +412,7 @@ export function ModelsPage({ role }: { role: DeviceRole }) {
       {view?.providers.map((p) => {
         const bulk = bulkToggle(p.models);
         return (
-          <SettingsGroup key={p.harness} title={p.harness} section={`models-${p.harness}`}>
+          <SettingsGroup key={p.harness} title={p.harness === "agy" ? AGY_LABEL : p.harness} section={`models-${p.harness}`}>
             <div className="settings-item" data-testid={`models-${p.harness}`}>
               <div className="admin-line">
                 <span className="op-muted">{p.models.length}개</span>

@@ -12,14 +12,17 @@ import { AccountAutoAssign, useAccountPool } from "./AccountPoolPanel";
 import { apiAtLeast } from "./automationModel";
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { AccountDefault, AccountLoginView, AccountView, AccountPlanOption, DeviceRole } from "./gen/proto";
+import type { AccountDefault, AccountLoginView, AccountView, AccountPlanOption, AgyAccountMachine, AgyAccountView, DeviceRole } from "./gen/proto";
 import { ApiError, call, me, onAccountsChanged } from "./api";
 import { SettingsGroup } from "./herdr/SettingsControls.tsx";
 import { canAccounts, day, dayTime, groupAccounts, HARNESS_LABEL, HARNESSES, healthWord, loginText, refreshFailureText, validAlias } from "./accountsModel.ts";
+import { quotaAge, quotaTime } from "./accountQuotaModel";
+import { meterPercent } from "./usage";
+import { usageProblemLabel } from "./usageProblem";
 
 const say = (e: unknown) => (e instanceof ApiError ? e.message : e instanceof Error ? e.message : String(e));
 
-type Loaded = { plans: AccountPlanOption[] | null; emailEdit: boolean; usageLogin: boolean; remote: boolean; accounts: AccountView[]; defaults: AccountDefault[]; full: boolean; quota: boolean; pool: boolean; rename: boolean; imageJobs: boolean };
+type Loaded = { plans: AccountPlanOption[] | null; emailEdit: boolean; usageLogin: boolean; remote: boolean; accounts: AccountView[]; gemini: AgyAccountView[]; defaults: AccountDefault[]; full: boolean; quota: boolean; pool: boolean; rename: boolean; imageJobs: boolean };
 
 /** 목록·기본과 보던 로그인을 함께 읽는다. 겹친 읽기는 마지막 것만 반영한다 */
 function useAccounts(loginId: string | null) {
@@ -50,6 +53,7 @@ function useAccounts(loginId: string | null) {
         usageLogin: apiAtLeast(m?.front_api, 1, 155),
         remote: apiAtLeast(m?.front_api, 1, 151),
         accounts: list.kind === "accounts" ? list.accounts : [],
+        gemini: list.kind === "accounts" ? list.gemini ?? [] : [],
         defaults: defaults.kind === "account_defaults" ? defaults.defaults : [],
         full,
         quota: apiAtLeast(m?.front_api, 1, 83),
@@ -281,6 +285,13 @@ export function AccountsPage({ role }: { role: DeviceRole }) {
           </div>
         </SettingsGroup>
       ))}
+      {data.gemini.length > 0 && <SettingsGroup title="Gemini" section="accounts-agy">
+        <div className="settings-item">
+          <ul className="acct-list" data-testid="accounts-agy">
+            {data.gemini.map(account => <GeminiAccount key={account.machines[0]?.machine} account={account} canEdit={canEdit} now={usage.now} />)}
+          </ul>
+        </div>
+      </SettingsGroup>}
       {canEdit && (
         <SettingsGroup title="새 계정 로그인">
           <form
@@ -316,6 +327,57 @@ export function AccountsPage({ role }: { role: DeviceRole }) {
       )}
     </div>
   );
+}
+
+function geminiStatus(machine: AgyAccountMachine): string {
+  if (machine.problem === "expired") return "로그인 필요";
+  return machine.problem ? usageProblemLabel(machine) : "로그인됨";
+}
+
+function GeminiAccount({ account, canEdit, now }: { account: AgyAccountView; canEdit: boolean; now: number }) {
+  const matched = account.machines.some(m => m.login_matches === true && m.problem === null);
+  const needsLogin = account.machines.some(m => m.login_matches === false || m.problem === "expired");
+  return <li data-testid="gemini-account" data-account={account.subscription}>
+    <div className="acct-head">
+      <span className="acct-name">{account.subscription}</span>
+      {needsLogin && <span className="acct-badge is-warn">로그인 확인 필요</span>}
+      {matched && !needsLogin && <span className="acct-badge is-ok">로그인 확인</span>}
+    </div>
+    <dl className="acct-facts acct-agy-facts">
+      {account.machines.map(machine => <GeminiMachine key={machine.machine} machine={machine} canEdit={canEdit} />)}
+    </dl>
+    <section className="acct-quota" aria-label="구독 남은 사용량">
+      <h4>남은 사용량</h4>
+      {account.usage_machine && <p>{account.usage_machine} · 공식 조회</p>}
+      {(["session", "week"] as const).map(kind => {
+        const window = account.windows.find(w => w.kind === kind);
+        const label = kind === "session" ? "5시간" : "주간";
+        if (!window) return <p key={kind}>{label} · 사용량 모름</p>;
+        const left = meterPercent(window, "left");
+        const resets = window.resets_at ? Date.parse(window.resets_at) : null;
+        const last = Boolean(window.problem || (resets !== null && resets <= now));
+        return <div key={kind} className={`acct-quota-window${last ? " is-unknown" : ""}`}>
+          <div className="acct-quota-title"><span>{label}</span><strong>{last ? "마지막 " : ""}{left}% 남음</strong></div>
+          <meter min={0} max={100} value={left} aria-label={`${label} 남은 양`} />
+          <p>{quotaAge(window.observed_at ? Date.parse(window.observed_at) : null, now)} · 초기화 {quotaTime(resets)}</p>
+        </div>;
+      })}
+    </section>
+  </li>;
+}
+
+function GeminiMachine({ machine, canEdit }: { machine: AgyAccountMachine; canEdit: boolean }) {
+  const match = machine.login_matches === true ? "등록 계정과 일치" : machine.login_matches === false ? "등록 계정과 불일치" : "일치 미확인";
+  const separator = machine.machine.startsWith("-") ? "=" : " ";
+  return <>
+    <dt>{machine.machine}</dt>
+    <dd>
+      등록됨 · {geminiStatus(machine)} · {match}
+      {canEdit && machine.can_login && <div className="acct-agy-command">
+        <span>다시 로그인</span> <code className="mono">aaa account agy-login --machine{separator}{machine.machine}</code>
+      </div>}
+    </dd>
+  </>;
 }
 
 function LoginCard({ login, busy, run, onClose }: { login: AccountLoginView; busy: boolean; run: (w: () => Promise<unknown>) => Promise<void>; onClose: () => void }) {

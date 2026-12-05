@@ -100,7 +100,7 @@ async fn people_log_in_from_the_web_but_only_controllers_and_local_cli_see_email
         let h = h.clone();
         async move {
             match h.call(role, actor, FrontRequest::AccountList).await.unwrap() {
-                FrontResponse::Accounts { accounts } => accounts,
+                FrontResponse::Accounts { accounts, .. } => accounts,
                 other => panic!("{other:?}"),
             }
         }
@@ -340,7 +340,7 @@ async fn registered_email_is_editable_durable_and_private_without_changing_crede
     let mut statement = conn.prepare("SELECT detail FROM audit").unwrap();
     let details: Vec<String> = statement.query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect();
     assert!(!details.join("\n").contains("@example.com"));
-    let FrontResponse::Accounts { accounts } =
+    let FrontResponse::Accounts { accounts, .. } =
         h.call(DeviceRole::Reader, "device:reader", FrontRequest::AccountList).await.unwrap()
     else {
         panic!()

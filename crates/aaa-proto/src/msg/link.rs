@@ -769,6 +769,8 @@ pub enum AgentResponse {
         /// 등록 별칭과 로그인 해시를 조회 키로 계산한 HMAC. 원문은 보내지 않는다.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         account_tag: Option<[u8; 32]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        login_matches: Option<bool>,
     },
     AgyLogin {
         login: crate::AgyLoginState,

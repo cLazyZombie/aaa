@@ -208,7 +208,13 @@ pub(super) async fn account_quota_report(
     if device(&host, &headers).is_none() {
         return unauthorized();
     }
-    let mut res = Json(Outcome::from(host.quota_report(q.refresh.as_deref() == Some("1")).await)).into_response();
+    let refresh = q.refresh.as_deref() == Some("1");
+    let report = if refresh {
+        tokio::join!(host.quota_report(true), host.refresh_agy_usage(true)).0
+    } else {
+        host.quota_report(false).await
+    };
+    let mut res = Json(Outcome::from(report)).into_response();
     res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     res
 }

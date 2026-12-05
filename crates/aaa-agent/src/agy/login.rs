@@ -1,6 +1,7 @@
 //! 실행 OS 사용자의 공식 agy 로그인. OAuth 자료를 pane·작업 원장에 적지 않는다.
 
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use aaa_common::child_process::TokioCommandExt as _;
@@ -104,9 +105,9 @@ impl Agent {
         }
         let cfg = self.threads_cfg.lock().unwrap().clone();
         let cfg = cfg.fresh().map_err(|_| error(ErrorCode::BadRequest, super::REGISTRATION_UNREADABLE))?;
-        if cfg.agy.is_none() {
+        let Some(registered) = cfg.agy.as_ref() else {
             return Err(error(ErrorCode::BadRequest, "실행 머신에서 먼저 aaa config agy를 실행한다"));
-        }
+        };
         let argv = cfg.harnesses.get("agy").map(|h| h.command.as_slice()).unwrap_or_default();
         aaa_config::profile_edit::validate_agy_command(argv).map_err(|e| error(ErrorCode::BadRequest, e))?;
         super::check_login_environment().map_err(|e| error(ErrorCode::BadRequest, e.to_string()))?;
@@ -120,7 +121,8 @@ impl Agent {
             .kill_on_drop(true)
             .spawn_guarded()
             .map_err(|e| error(ErrorCode::Unavailable, format!("agy acp --login 실행 실패: {e}")))?;
-        *slot = Some(spawn(child, id.to_string(), cfg));
+        self.agy_login_observation.begin_login(registered);
+        *slot = Some(spawn(child, id.to_string(), cfg, self.agy_login_observation.clone()));
         Ok(State::Starting)
     }
 }
@@ -162,14 +164,14 @@ fn login_email(line: &str) -> Option<&str> {
     .then_some(email)
 }
 
-fn spawn(mut child: Child, id: String, cfg: ThreadsConfig) -> Job {
+fn spawn(mut child: Child, id: String, cfg: ThreadsConfig, observation: Arc<super::LoginObservation>) -> Job {
     let (state, view) = watch::channel(State::Starting);
     let (input, mut code) = oneshot::channel();
     let (cancel, stop) = oneshot::channel();
     tokio::spawn(async move {
         let result = tokio::select! {
             _ = stop => State::Cancelled,
-            result = tokio::time::timeout(LOGIN_TIMEOUT, exchange(&mut child, &state, &mut code, &cfg)) => {
+            result = tokio::time::timeout(LOGIN_TIMEOUT, exchange(&mut child, &state, &mut code, &cfg, &observation)) => {
                 result.unwrap_or_else(|_| failed("agy 로그인 시간이 만료됐다"))
             }
         };
@@ -191,6 +193,7 @@ async fn exchange(
     state: &watch::Sender<State>,
     code: &mut oneshot::Receiver<SecretText>,
     cfg: &ThreadsConfig,
+    observation: &super::LoginObservation,
 ) -> State {
     let mut stdin = child.stdin.take();
     let mut stdout = BufReader::new(child.stdout.take().expect("piped stdout").take(MAX_OUTPUT)).lines();
@@ -238,10 +241,13 @@ async fn exchange(
     }
     match child.wait().await {
         Ok(status) if status.success() => match login {
-            Some(email) => match super::verify_login(cfg, &email) {
-                Ok(()) => State::SignedIn,
-                Err(message) => failed(message),
-            },
+            Some(email) => {
+                observation.observe(&email, aaa_common::util::now_ms());
+                match super::verify_login(cfg, &email) {
+                    Ok(()) => State::SignedIn,
+                    Err(message) => failed(message),
+                }
+            }
             None => failed("agy가 종료됐으나 로그인한 Google 계정을 확인하지 못했다"),
         },
         Ok(status) => failed(format!("agy acp --login 실패({status})")),

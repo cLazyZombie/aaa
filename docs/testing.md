@@ -1,3 +1,4 @@
+- t-2587 [Gemini 계정과 모델 목록 검증](testing-gemini-accounts-t-2587.md)
 - t-2586 [같은 agy 구독의 동시 실행 검증](testing-agy-concurrency-t-2586.md)
 - t-2584 [새 작업 산출물 수명 검증](testing-artifact-lifecycle-t-2584.md)
 - t-2581 [agy 폴더 신뢰 뒤 brief 전달 검증](testing-agy-trust-t-2581.md)

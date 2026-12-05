@@ -19,6 +19,53 @@ pub(crate) const QUERY_TIMEOUT: Duration = Duration::from_secs(15);
 pub(crate) const HOOK_GROUP: &str = "aaa-agy";
 pub(crate) const REGISTRATION_UNREADABLE: &str = "실행 머신의 agy 구독 설정을 읽지 못했다";
 
+#[derive(Default)]
+pub(crate) struct LoginObservation(std::sync::Mutex<LoginEvidence>);
+
+#[derive(Default)]
+struct LoginEvidence {
+    latest: Option<(String, u64)>,
+    generation: u64,
+}
+
+impl LoginObservation {
+    pub(crate) fn observe(&self, email: &str, at_ms: u64) {
+        let mut evidence = self.0.lock().unwrap();
+        if evidence.latest.as_ref().is_none_or(|(_, at)| *at <= at_ms) {
+            let hash = aaa_config::AgyAccount::hash_login(email);
+            if evidence.latest.as_ref().is_none_or(|(last, _)| *last != hash) {
+                evidence.generation += 1;
+            }
+            evidence.latest = Some((hash, at_ms));
+        }
+    }
+
+    pub(crate) fn begin_login(&self, registered: &aaa_config::AgyAccount) {
+        let mut evidence = self.0.lock().unwrap();
+        evidence.generation += 1;
+        if evidence.latest.as_ref().is_some_and(|(hash, _)| hash.eq_ignore_ascii_case(&registered.login_sha256)) {
+            evidence.latest = None;
+        }
+    }
+
+    pub(crate) fn expire(&self, generation: u64, started_at: u64) {
+        let mut evidence = self.0.lock().unwrap();
+        if evidence.generation == generation && evidence.latest.as_ref().is_some_and(|(_, at)| *at <= started_at) {
+            evidence.latest = None;
+        }
+    }
+
+    pub(crate) fn snapshot(&self, registered: &aaa_config::AgyAccount, now: u64) -> (u64, Option<bool>) {
+        let evidence = self.0.lock().unwrap();
+        let matches = evidence.latest.as_ref().and_then(|(hash, at)| {
+            let matches = hash.eq_ignore_ascii_case(&registered.login_sha256);
+            // 시간만으로는 틀린 로그인의 사용량을 이 구독에 다시 붙일 수 없다.
+            (!matches || now.saturating_sub(*at) <= 600_000).then_some(matches)
+        });
+        (evidence.generation, matches)
+    }
+}
+
 /// macOS agy sandbox는 소켓과 작업 폴더 쓰기를 거부할 수 있다. 시스템 임시 폴더의 진행 값만 공식 hook이 회수한다.
 #[cfg(target_os = "macos")]
 pub(crate) mod sandbox_progress {
@@ -389,6 +436,39 @@ pub(crate) fn initial_receipt(session: &str, payload: &Value, at_ms: u64) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_observation_keeps_mismatch_and_detects_a_login_during_usage() {
+        let observation = LoginObservation::default();
+        let registered = aaa_config::AgyAccount {
+            subscription: "personal".into(),
+            login_sha256: aaa_config::AgyAccount::hash_login("registered@example.com"),
+        };
+        assert_eq!(observation.snapshot(&registered, 100).1, None);
+        observation.observe("other@example.com", 100);
+        let (pending, matched) = observation.snapshot(&registered, 600_101);
+        assert_eq!(matched, Some(false));
+
+        observation.begin_login(&registered);
+        let (login, matched) = observation.snapshot(&registered, 600_102);
+        assert_ne!(login, pending, "재로그인 이전의 사용량 응답을 버린다");
+        assert_eq!(matched, Some(false), "취소된 재로그인으로 불일치가 사라지지 않는다");
+        observation.observe("registered@example.com", 600_103);
+        let (confirmed, matched) = observation.snapshot(&registered, 600_103);
+        assert_ne!(confirmed, login);
+        assert_eq!(matched, Some(true));
+        observation.expire(pending, 600_103);
+        assert_eq!(
+            observation.snapshot(&registered, 600_103).1,
+            Some(true),
+            "이전 조회 실패는 새 대조를 지우지 않는다"
+        );
+        assert_eq!(observation.snapshot(&registered, 1_200_104).1, None);
+        observation.observe("registered@example.com", 1_200_105);
+        assert_eq!(observation.snapshot(&registered, 1_200_105).1, Some(true));
+        observation.begin_login(&registered);
+        assert_eq!(observation.snapshot(&registered, 1_200_106).1, None, "새 재로그인은 앞선 일치를 승계하지 않는다");
+    }
 
     #[test]
     fn root_tool_completion_reminds_at_next_invocation_once() {

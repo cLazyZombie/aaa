@@ -47,7 +47,7 @@ stdout·stderr는 그대로 전달하고 원장에는 종료 결과·전체 경�
 - **머신 등록**: 설정 → 머신에서 「등록 창 열기」 뒤 새 머신에서 `aaa agent enroll <host 주소> --name <이름>`을 실행합니다. 대기 목록의 「승인…」에 새 머신 화면의 6자리 코드를 넣고 이름을 맞춰 봅니다(세 번 틀리면 그 요청을 버립니다). 등록된 머신은 같은 곳에서 폐기합니다. host 머신은 폐기하지 않습니다.
 - **웹 공개**: 설정 → 폰 및 기기의 「tailnet에 공개」·「공개 끄기」(tailscale serve). 공개 주소로 연 화면에서 끄면 그 화면이 끊길 수 있어, 끈 뒤 들어올 다른 경로를 보이고 「다른 경로를 확인했다」를 켜야 끕니다.
 - **안전·profile**: 설정 → 안전에서 safety 값과 출처를 보고 yolo·start_threads·trust_screens·coordinator_deploy를 바꿉니다(yolo 켜기는 한 번 더 확인). 설정 → profile에서 claude·codex·agy·shell profile을 더하고 고치고 지우며, 허용 목록·기본 profile을 바꿉니다. 모두 「적용할까요?」 창에서 실제 실행 인자를 본 뒤 씁니다. custom profile(실행 명령)과 `thread_agent_args`·`coordinator_agent_args`·`routine_commands`는 host의 aaa 세션 밖 터미널에서만 바꿉니다. 그사이 host.toml이 바뀌었으면 쓰지 않고 다시 읽습니다.
-- **모델**: 설정 → 모델에서 provider(claude·codex)마다 모델을 켜고 끄거나 「모두 끄기」·「모두 켜기」를 합니다. Codex 목록은 연결된 머신이 자기 Codex 모델 목록 파일(`$CODEX_HOME|~/.codex/models_cache.json`의 `/model`에 보이는 모델)에서 알리고, 끊긴 머신이 전에 알린 모델·끈 모델·profile이 쓰는 model도 남습니다. Claude는 별칭 fable·opus·sonnet·haiku입니다. 설정은 host 한 곳(host.toml `[models.<harness>] disabled`)에 두어 모든 머신에 같습니다. 끈 모델은 profile을 더하거나 model을 바꿀 때만 막습니다(웹·`aaa profile` 모두). 이미 그 모델을 쓰는 profile은 그대로 실행하고 끌 때 경고합니다. 각 머신 harness 안 `/model` 선택과 이미 뜬 pane은 바뀌지 않습니다. 맞추기는 Codex는 slug 그대로, Claude는 `[1m]` 같은 꼬리를 떼고 비교하며 별칭(`opus`)을 끄면 그 계열 ID(`claude-opus-5-5`)도 막습니다. 터미널에서는 `aaa model list`·`aaa model on|off <claude|codex> <모델…>`(바꾸기는 사람만)입니다.
+- **모델**: 설정 → 모델에서 공급자(Claude·Codex·Gemini)마다 모델을 켜고 끄거나 「모두 끄기」·「모두 켜기」를 합니다. Codex 목록은 연결된 머신이 자기 Codex 모델 목록 파일(`$CODEX_HOME|~/.codex/models_cache.json`의 `/model`에 보이는 모델)에서 알리고, 끊긴 머신이 전에 알린 모델·끈 모델·profile이 쓰는 model도 남습니다. Claude는 별칭 fable·opus·sonnet·haiku입니다. Gemini는 등록 프로필이 쓰는 모델을 정확한 모델 ID로 표시하고 비교합니다. 설정은 host 한 곳(host.toml `[models.<harness>] disabled`)에 두어 모든 머신에 같습니다. 끈 모델은 profile을 더하거나 model을 바꿀 때만 막습니다(웹·`aaa profile` 모두). 이미 그 모델을 쓰는 profile은 그대로 실행하고 끌 때 경고합니다. 각 머신 harness 안 `/model` 선택과 이미 뜬 pane은 바뀌지 않습니다. 맞추기는 Codex는 slug 그대로, Claude는 `[1m]` 같은 꼬리를 떼고 비교하며 별칭(`opus`)을 끄면 그 계열 ID(`claude-opus-5-5`)도 막습니다. 터미널에서는 `aaa model list`·`aaa model on|off <claude|codex|agy> <모델…>`(바꾸기는 사람만)입니다.
 - **작업 폴더·hook**: 설정 → 머신 아래 「작업 폴더·hook」에서 머신을 고르고, 절대 경로를 「점검…」(검사 파일을 쓰고 읽고 지움) 한 뒤 「전환…」합니다. 다음 agent 시작부터 쓰고 지금 도는 thread는 그대로입니다. Codex 전역 hook은 같은 곳에서 설치·제거합니다(Claude는 실행마다 넣어 설치할 것이 없습니다).
 - **질문 답 초안**: 「답할 것」 카드에서 고른 선택·직접 쓴 답은 이 브라우저에 저장합니다. 목록 갱신·다른 카드 왕복·새로고침 뒤에도 남고, 같은 thread가 질문 내용·선택지·판단 자료를 그대로 다시 게시하면 질문 번호와 서버에 보낸 일부 답을 유지합니다. 순서가 바뀌어도 서버의 일부 답은 해당 질문을 따릅니다. 그림을 같은 경로의 다른 파일로 바꾸거나 판단 자료를 회수하지 못하면 해당 질문은 새 번호로 열고 옛 답을 붙이지 않습니다. 질문 번호·질문·선택지·검수 규칙이 달라지면 이전 브라우저 초안을 옮기지 않습니다. 서버에서 새로 받은 일부 답을 반영하면서 다른 칸은 보존하며, 답 전송이 성공하면 보낸 초안을 지웁니다. 실패하면 남깁니다. 초안은 다른 브라우저·기기로 동기화하지 않고, 브라우저 저장소를 사용할 수 없으면 열린 페이지 안에서만 보존합니다.
 - **앱 안 알림**: 왼쪽 탭과 같은 아이콘으로 질문·보고·작업 완료·할 일 등을 구별합니다. 토스트에는 종류와 짧은 내용 한 줄이 나오고 누르면 해당 화면으로 갑니다. 긴 제목·질문은 해당 화면에서, 알림 목록의 긴 요약·본문은 「자세히」에서 확인합니다.
@@ -545,6 +545,11 @@ Esc 또는 Ctrl+C로 취소할 수 있다. 선택한 머신의 aaa에 진행 중
 그 머신의 세션 밖 터미널에서 `aaa config agy`로 주소를 다시 등록한다.
 CLI는 브라우저 링크와 일회용 코드만 그 연결에서 중계한다. 로그인 URL과 코드, Google 계정 주소는 pane과 작업 기록에 들어가지 않는다.
 다른 실행 머신에도 같은 구독을 연결하려면 그 머신을 선택해 로그인한다.
+
+설정의 **계정 → Gemini**와 `aaa account list`에 구독 별칭, 머신별 등록·로그인 상태와 5시간·주간 잔량이 나온다.
+로그인 대조에는 공식 로그인이나 실행 중 상태줄이 확인한 결과를 쓴다. 대조 기록이 없으면 ‘일치 미확인’으로 표시한다.
+불일치한 머신의 잔량은 구독에서 제외한다. 계정을 공유한 머신 중에서는 유효한 창이 있는 관측을 우선한다.
+조작 기기의 다시 로그인 명령은 host의 일반 터미널에서 실행한다. host를 다시 시작한 경우에는 머신이 다시 연결될 때 등록을 읽는다.
 
 프로필은 host 머신의 aaa 세션 밖 터미널에서 한 번 등록한다. 먼저 host에서도 위와 같이 agy를 설정하고
 `agy models` 출력의 첫 열에서 모델 ID를 고른다. 지정한 effort는 ID 끝과 맞아야 한다.

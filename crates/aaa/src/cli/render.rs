@@ -1567,7 +1567,7 @@ pub(super) fn render_front(r: &FrontResponse) -> String {
                 let _ = writeln!(s, "{}\t{}\t{}\t{}", job.id, job.owner, job.state, job.reason);
             }
         }
-        FrontResponse::Accounts { accounts } => {
+        FrontResponse::Accounts { accounts, gemini } => {
             for a in accounts {
                 let _ = write!(s, "{}\t{}\t판 {}", a.name, a.harness, a.version);
                 // 1.79 host는 메일·plan·인증일(UTC 날짜)·상태를 준다. 옛 host는 셋째 칸까지다
@@ -1605,6 +1605,50 @@ pub(super) fn render_front(r: &FrontResponse) -> String {
                     let _ = write!(s, "\t갱신 {}", minute(ms));
                 }
                 s.push('\n');
+            }
+            for account in gemini {
+                let _ = writeln!(s, "{}\tGemini (agy)", account.subscription);
+                for machine in &account.machines {
+                    use aaa_proto::UsageProblem;
+                    let state = match machine.problem {
+                        None => "로그인됨",
+                        Some(UsageProblem::Expired) => "로그인 필요",
+                        Some(UsageProblem::Disconnected) => "연결 끊김",
+                        Some(UsageProblem::Unsupported) => "조회 미지원",
+                        Some(UsageProblem::Unobserved) => "관측 대기",
+                        _ => "사용량 조회 실패",
+                    };
+                    let check = match machine.login_matches {
+                        Some(true) => "등록 계정과 일치",
+                        Some(false) => "등록 계정과 불일치",
+                        None => "일치 미확인",
+                    };
+                    let _ = write!(s, "  {}\t등록됨 · {state} · {check}", machine.machine);
+                    if machine.can_login {
+                        let _ = write!(
+                            s,
+                            "\taaa account agy-login --machine{}{}",
+                            if machine.machine.starts_with('-') { "=" } else { " " },
+                            machine.machine
+                        );
+                    }
+                    s.push('\n');
+                }
+                if let Some(machine) = &account.usage_machine {
+                    for window in &account.windows {
+                        let label =
+                            if window.kind == aaa_proto::UsageWindowKind::Session { "5시간" } else { "주간" };
+                        let last = if window.problem.is_some() { "마지막 관측 · " } else { "" };
+                        let _ = writeln!(
+                            s,
+                            "  {label}\t{last}{:.1}% 남음 · {machine} · 초기화 {}",
+                            100.0 - window.used_percent,
+                            window.resets_at.as_deref().unwrap_or("모름")
+                        );
+                    }
+                } else {
+                    let _ = writeln!(s, "  남은 사용량\t모름");
+                }
             }
         }
         FrontResponse::AccountPool { pool } => {
