@@ -95,9 +95,10 @@ impl Agent {
             );
             let home = aaa_config::paths::home();
             agy::check_local_settings(&home)?;
+            let cfg = self.threads_cfg.lock().unwrap().clone();
+            let cfg = cfg.fresh().map_err(|_| anyhow::anyhow!(agy::REGISTRATION_UNREADABLE))?;
             anyhow::ensure!(
-                self.threads_cfg.lock().unwrap().agy.is_some()
-                    && agy::hooks_ready(&home, spec.cwd.as_deref().map(Path::new), &self.exe),
+                cfg.agy.is_some() && agy::hooks_ready(&home, spec.cwd.as_deref().map(Path::new), &self.exe),
                 "agy의 구독 신원이나 aaa hook 구성이 없다"
             );
             agy::check_model(&spec.argv).await?;

@@ -261,7 +261,7 @@ esac
     fs::set_permissions(&source, fs::Permissions::from_mode(0o755)).unwrap();
     assert!(std::process::Command::new("cp").args([&source, &exe]).status_guarded().unwrap().success());
     let cfg = remote.cfg.join("agent.toml");
-    let hash = aaa_config::AgyAccount::hash_login(expected);
+    let hash = aaa_config::AgyAccount::hash_login("previous@example.com");
     fs::write(
         &cfg,
         format!(
@@ -300,8 +300,14 @@ esac
     assert!(cancelled.contains("agy 로그인을 취소했다"), "{cancelled}");
     assert!(!home.join("agy-fixture-account").exists());
     let mismatch = terminal(&format!("{wrong_code}\r"));
-    assert!(mismatch.contains("등록한 구독과 다른 Google 계정"), "{mismatch}");
+    assert!(mismatch.contains("agy 로그인이 등록한 개인 구독과 다르다"), "{mismatch}");
     assert!(!mismatch.contains(wrong) && !mismatch.contains(&wrong_code));
+    let hash = aaa_config::AgyAccount::hash_login(expected);
+    fs::write(
+        remote.cfg.join("agent.local.toml"),
+        format!("schema = 1\n[agy]\nsubscription = \"gemini-personal\"\nlogin_sha256 = \"{hash}\"\n"),
+    )
+    .unwrap();
     let signed_in = terminal(&format!("{code}\r"));
     assert!(signed_in.contains(url) && signed_in.contains("선택한 머신의 agy 로그인을 확인했다"), "{signed_in}");
     assert!(!signed_in.contains(expected) && !signed_in.contains(&code));

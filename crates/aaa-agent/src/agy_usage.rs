@@ -16,6 +16,14 @@ impl crate::Agent {
         wait: Duration,
     ) -> AgentResponse {
         let cfg = self.threads_cfg.lock().unwrap().clone();
+        let Ok(cfg) = cfg.fresh() else {
+            tracing::warn!("{}", crate::agy::REGISTRATION_UNREADABLE);
+            return AgentResponse::AgyUsage {
+                windows: Vec::new(),
+                problem: Some(UsageProblem::Failed),
+                account_tag: None,
+            };
+        };
         let registered = cfg.agy.as_ref().filter(|account| account.subscription == subscription);
         let account_tag = registered
             .zip(match_key)
@@ -32,10 +40,6 @@ impl crate::Agent {
 }
 
 async fn read_usage(cfg: &crate::threads::ThreadsConfig, wait: Duration) -> Result<Vec<QuotaWindow>, UsageProblem> {
-    let cfg = cfg.fresh().map_err(|error| {
-        tracing::warn!(%error, "agy usage 실행 설정을 읽지 못했다");
-        UsageProblem::Failed
-    })?;
     let harness = cfg.harnesses.get("agy").ok_or(UsageProblem::Unsupported)?;
     aaa_config::profile_edit::validate_agy_command(&harness.command).map_err(|_| UsageProblem::Unsupported)?;
     let home = aaa_config::paths::home();

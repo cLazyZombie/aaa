@@ -9,6 +9,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::{oneshot, watch};
 
+use crate::threads::ThreadsConfig;
 use crate::{Agent, detect};
 
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
@@ -102,9 +103,10 @@ impl Agent {
             return Err(error(ErrorCode::Conflict, "이 머신에서 agy 로그인이 진행 중이다"));
         }
         let cfg = self.threads_cfg.lock().unwrap().clone();
-        let cfg = cfg.fresh().map_err(|e| error(ErrorCode::BadRequest, format!("{e:#}")))?;
-        let account =
-            cfg.agy.ok_or_else(|| error(ErrorCode::BadRequest, "실행 머신에서 먼저 aaa config agy를 실행한다"))?;
+        let cfg = cfg.fresh().map_err(|_| error(ErrorCode::BadRequest, super::REGISTRATION_UNREADABLE))?;
+        if cfg.agy.is_none() {
+            return Err(error(ErrorCode::BadRequest, "실행 머신에서 먼저 aaa config agy를 실행한다"));
+        }
         let argv = cfg.harnesses.get("agy").map(|h| h.command.as_slice()).unwrap_or_default();
         aaa_config::profile_edit::validate_agy_command(argv).map_err(|e| error(ErrorCode::BadRequest, e))?;
         super::check_login_environment().map_err(|e| error(ErrorCode::BadRequest, e.to_string()))?;
@@ -118,7 +120,7 @@ impl Agent {
             .kill_on_drop(true)
             .spawn_guarded()
             .map_err(|e| error(ErrorCode::Unavailable, format!("agy acp --login 실행 실패: {e}")))?;
-        *slot = Some(spawn(child, id.to_string(), account));
+        *slot = Some(spawn(child, id.to_string(), cfg));
         Ok(State::Starting)
     }
 }
@@ -160,14 +162,14 @@ fn login_email(line: &str) -> Option<&str> {
     .then_some(email)
 }
 
-fn spawn(mut child: Child, id: String, account: aaa_config::AgyAccount) -> Job {
+fn spawn(mut child: Child, id: String, cfg: ThreadsConfig) -> Job {
     let (state, view) = watch::channel(State::Starting);
     let (input, mut code) = oneshot::channel();
     let (cancel, stop) = oneshot::channel();
     tokio::spawn(async move {
         let result = tokio::select! {
             _ = stop => State::Cancelled,
-            result = tokio::time::timeout(LOGIN_TIMEOUT, exchange(&mut child, &state, &mut code, &account)) => {
+            result = tokio::time::timeout(LOGIN_TIMEOUT, exchange(&mut child, &state, &mut code, &cfg)) => {
                 result.unwrap_or_else(|_| failed("agy 로그인 시간이 만료됐다"))
             }
         };
@@ -188,7 +190,7 @@ async fn exchange(
     child: &mut Child,
     state: &watch::Sender<State>,
     code: &mut oneshot::Receiver<SecretText>,
-    account: &aaa_config::AgyAccount,
+    cfg: &ThreadsConfig,
 ) -> State {
     let mut stdin = child.stdin.take();
     let mut stdout = BufReader::new(child.stdout.take().expect("piped stdout").take(MAX_OUTPUT)).lines();
@@ -196,7 +198,7 @@ async fn exchange(
     let mut stdout_open = true;
     let mut stderr_open = true;
     let mut link = None;
-    let mut identity = None;
+    let mut login = None;
 
     while stdout_open || stderr_open {
         let (line, open) = tokio::select! {
@@ -231,15 +233,15 @@ async fn exchange(
             }
         }
         if let Some(email) = login_email(&line) {
-            identity = Some(aaa_config::AgyAccount::hash_login(email).eq_ignore_ascii_case(&account.login_sha256));
+            login = Some(email.to_owned());
         }
     }
     match child.wait().await {
-        Ok(status) if status.success() => match identity {
-            Some(true) => State::SignedIn,
-            Some(false) => {
-                failed("agy가 등록한 구독과 다른 Google 계정으로 로그인했다. 올바른 계정으로 다시 로그인한다")
-            }
+        Ok(status) if status.success() => match login {
+            Some(email) => match super::verify_login(cfg, &email) {
+                Ok(()) => State::SignedIn,
+                Err(message) => failed(message),
+            },
             None => failed("agy가 종료됐으나 로그인한 Google 계정을 확인하지 못했다"),
         },
         Ok(status) => failed(format!("agy acp --login 실패({status})")),
