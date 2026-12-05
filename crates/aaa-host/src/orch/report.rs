@@ -21,7 +21,66 @@ fn closed_questions(previous: &ThreadRec, current: &[aaa_proto::ThreadQuestion])
     (!questions.is_empty()).then(|| ThreadRec { questions, ..previous.clone() })
 }
 
+const QUESTION_REPORT_REJECTED: &str = "report drops an unanswered question";
+
 impl Host {
+    async fn reject_question_report(
+        self: &Arc<Self>,
+        rec: &ThreadRec,
+        hash: &str,
+        report: &str,
+    ) -> Result<Option<String>, ErrorBody> {
+        if rec.questions.is_empty() || rec.report_hash.as_deref() == Some(hash) {
+            return Ok(None);
+        }
+        if rec.rejected_question_report_hash.as_deref() == Some(hash) {
+            return Ok(Some(format!(
+                "{}: 미답 질문을 빠뜨린 보고다. 질문을 복원하거나 철회를 적어 다시 쓴다.",
+                rec.id
+            )));
+        }
+        // 사용자 답을 접수한 카드는 기존 갱신 경로로 보낸다. 전송 대기 중에는 자료를 계속 지킨다.
+        if rec.question_answer.as_ref().is_some_and(|answer| answer.delivery.is_none()) {
+            return Ok(None);
+        }
+        let previous_default_review = crate::report_mark::default_review(report) && self.default_review_for(rec);
+        let omitted = crate::report_mark::omitted_questions(rec, report, previous_default_review);
+        if omitted.is_empty() {
+            return Ok(None);
+        }
+        let ids = omitted.join(", ");
+        let message = format!(
+            "{}: 새 보고에서 미답 질문 {ids}을 빠뜨려 이전 카드와 자료를 유지했다. \
+             보고의 표지와 ## Questions를 복원하거나, 유효한 새 질문으로 교체하거나, \
+             ## 질문 철회에 거둘 q-ID를 한 줄씩 적어 다시 쓴다.",
+            rec.id
+        );
+        self.update_rec(&rec.project, &rec.id, |r| r.rejected_question_report_hash = Some(hash.into()))?;
+        self.inbox_add_body(
+            &rec.project,
+            "question-report-rejected",
+            &rec.id,
+            QUESTION_REPORT_REJECTED,
+            &format!("{}: 미답 질문 {ids} 누락으로 보고 회수 보류", rec.id),
+            &message,
+        );
+        // coordinator 항목을 먼저 남긴다. pane이 없거나 연결이 끊겨도 카드와 항목은 남는다.
+        if rec.pane.is_some() {
+            aaa_common::diagnostic::ignored(
+                Box::pin(self.thread_message(
+                    &rec.project,
+                    &rec.id,
+                    format!("[aaa 미답 질문 유지]\n{message}"),
+                    aaa_proto::MessageMode::Queue,
+                    "host",
+                ))
+                .await,
+                "미답 질문 누락을 pane에 알리지 못했다",
+            );
+        }
+        Ok(Some(message))
+    }
+
     pub(crate) fn report_collect_lock(&self, project: &str, id: &str) -> Arc<tokio::sync::Mutex<()>> {
         self.collect_locks.lock().unwrap().entry(format!("{project}/{id}")).or_default().clone()
     }
@@ -297,6 +356,16 @@ impl Host {
             snap.report.0 = aaa_common::redact::bytes(&snap.report.0);
             if !last && Some(&snap.hash) == rec.report_hash.as_ref() && rec.copy.as_deref() != Some("failed") {
                 return Ok(None);
+            }
+            // 보고 판과 함께 질문의 첨부도 바뀐다. 최신 본문·library·카드를 쓰기 전에 누락부터 막는다.
+            if !rec.questions.is_empty() {
+                let latest = self.load(project, id)?;
+                if let Some(message) =
+                    Box::pin(self.reject_question_report(&latest, &snap.hash, &String::from_utf8_lossy(&snap.report.0)))
+                        .await?
+                {
+                    return if last { Err(err(ErrorCode::Conflict, message)) } else { Ok(None) };
+                }
             }
             // library: 임시 폴더에 받고 hash를 확인한 뒤 바꿔 넣는다
             // 옛 agent는 숨은 폴더까지 manifest에 넣는다. 정책상 열지 않는 경로는
@@ -619,11 +688,8 @@ impl Host {
                     carry_only,
                 )?;
                 let questions = self.identify_questions(project, "thread", id, &hash, &questions)?;
-                let closed = if carry_only || (questions.is_empty() && question_warning.is_none()) {
-                    closed_questions(&rec, &questions)
-                } else {
-                    None
-                };
+                let closed =
+                    if carry_only || question_warning.is_none() { closed_questions(&rec, &questions) } else { None };
                 let previous = rec;
                 let rec = self.update_rec(project, id, |r| {
                     r.report_stage = crate::report_mark::stage(&text);
@@ -731,6 +797,7 @@ impl Host {
 }
 
 fn accept_report_hash(current: &mut ThreadRec, before: &ThreadRec, hash: &str) {
+    current.rejected_question_report_hash = None;
     if current.pending_report_hash == before.pending_report_hash || current.pending_report_hash.as_deref() == Some(hash)
     {
         current.pending_report_hash = None;

@@ -16,6 +16,46 @@ const pictures = (p, sel) =>
 export default async function ({ page }) {
   let wk;
 
+  await step("보고에서 누락된 미답 질문은 같은 카드와 시안으로 답한다", async () => {
+    if (!aaa("project", "list").projects.some((p) => p.name === "demo")) aaa("project", "create", "demo");
+    fs.writeFileSync(`${root}/task-keep-question.md`, "미답 질문 회수 시험\n");
+    const t = aaa("thread", "start", "demo", "--title", "미답 질문 유지", "--machine", "labA",
+      "--profile", "fake", "--kind", "dir", "--task-file", `${root}/task-keep-question.md`);
+    await until("brief 전달", () => aaa("thread", "show", t.id).brief === "delivered");
+    const image = `${t.work_dir}/library/review.png`;
+    fs.copyFileSync(`${root}/pic.png`, image);
+    const report = "[검수 대기] 시안\n\n## Questions\n### 1. 이 시안을 적용할까요\n"
+      + "![시안](library/review.png)\n\n- A 적용\n- B 보류\n";
+    fs.writeFileSync(`${t.work_dir}/report.md`, report);
+    const original = await until("시안 질문", () => aaa("thread", "show", t.id).questions);
+    const id = original.items[0].id;
+    await page.evaluate((id) => { location.hash = `question=${id}`; }, id);
+    const card = page.getByTestId(`thread-ask-${t.id}`);
+    const pick = card.getByTestId("thread-ask-pick-1A");
+    await pick.waitFor();
+    fs.unlinkSync(image);
+    fs.writeFileSync(`${t.work_dir}/report.md`, `[착지] 다른 묶음 통합 중\n\n## Next\n${id} 답을 기다린다\n`);
+    const warning = await until("미답 질문 누락 알림", () =>
+      aaa("inbox", "list", "demo", "--all", "--peek").items.find(i =>
+        i.subject === t.id && i.event === "report drops an unanswered question"));
+    assert.match(warning.body, new RegExp(id));
+    assert.equal(aaa("thread", "show", t.id).questions.report_hash, original.report_hash);
+    const picture = card.locator("img").first();
+    await picture.scrollIntoViewIfNeeded();
+    await picture.evaluate(image => image.decode());
+    await pick.click();
+    const answerDone = page.waitForResponse(response => response.url().endsWith("/api/v1/call")
+      && response.request().postDataJSON()?.op === "thread_answer"
+      && response.request().postDataJSON()?.thread === t.id).then(response => response.json());
+    const [reply] = await Promise.all([answerDone, card.getByTestId("thread-ask-send").click()]);
+    assert.equal(reply.ok, true, JSON.stringify(reply));
+    await waitOutput(t.pane, "보고의 질문에 대한 사용자 답(1A)");
+    fs.writeFileSync(`${t.work_dir}/report.md`, "[완료] 시안 적용 답을 받았다\n");
+    await until("답을 받은 새 보고 회수", () => !aaa("thread", "show", t.id).questions);
+    finishFixtureFollowups(t.id);
+    aaa("thread", "resolve", t.id);
+  });
+
   await step("늦은 답 응답: 새 보고의 직접 답·카드·보내기 활성을 보존하고 각 보고에 한 번씩 전달한다", async () => {
     wk = await webkit.launch();
     try {

@@ -312,7 +312,10 @@ impl Host {
         let target = &pending.answer_target;
         let rec = self.load(&m.project, &m.thread)?;
         let conn = self.live_conn(&target.machine)?;
-        if self.current_report_hash(&rec, &conn).await? == target.report {
+        let hash = self.current_report_hash(&rec, &conn).await?;
+        if hash == target.report
+            || (target.same_report(&rec) && rec.rejected_question_report_hash.as_deref() == Some(&hash))
+        {
             return Ok(true);
         }
         self.hold_pending_answer(pending, "새 보고가 왔다")?;

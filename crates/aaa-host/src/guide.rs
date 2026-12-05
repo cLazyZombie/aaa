@@ -337,6 +337,10 @@ thread 질문이면 제목 끝에 `aaa:question/<thread>`를 붙인다: 알림�
 예: `t-0123 질문 2개 · 추천: 1A 2A aaa:question/t-0123`.
 
 ## thread 질문
+미답 질문은 보고를 갱신할 때도 질문 표지와 `## Questions`에 그대로 둔다. `[착지]`에서도 같은 질문과 자료를 넣으면 이어 간다.
+새 질문은 질문 표지와 유효한 `## Questions`로 교체한다. 거둘 질문은 카드에서 빼고 `## 질문 철회` 아래에 `- q-1000`처럼 한 줄씩 적는다.
+미답 질문을 누락한 판은 회수하지 않아 이전 카드와 자료로 답할 수 있다. coordinator inbox와 thread에 빠진 q-ID를 알린다.
+`report drops an unanswered question` 항목을 받으면 `aaa question list`에서 해당 q-ID를 확인하고, thread에 질문을 유지하거나 철회를 명시하도록 알린다.
 열린 질문을 가리키는 post는 「답할 것」에서 카드 한 줄로 묶인다. 카드에서 답하면 연결 post도 자동으로 끝난다.
 별도 질문 카드를 만들지 않는다. 확인 필요 post 제목 끝에 `aaa:question/<thread>`를 붙이고 본문에 새 `## Questions`·선택지를 쓰지 않는다.
 연결을 빠뜨린 평문 post가 같은 프로젝트의 미답변 thread 질문 하나를 제목·본문의 t-ID나 현재 q-ID로 가리키면 host가 자동 연결한다.

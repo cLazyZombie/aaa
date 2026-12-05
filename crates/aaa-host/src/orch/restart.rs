@@ -558,7 +558,7 @@ impl Host {
         let report_matches = |r: &ThreadRec| {
             r.pane == previous.pane
                 && r.report_hash.as_deref() == Some(report)
-                && r.pending_report_hash.is_none()
+                && (r.pending_report_hash.is_none() || r.pending_report_hash == r.rejected_question_report_hash)
                 && r.question_answer.is_none()
         };
         if !report_matches(&current) {

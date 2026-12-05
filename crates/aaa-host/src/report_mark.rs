@@ -93,6 +93,35 @@ pub(crate) fn question_warning(report: &str) -> Option<String> {
         .flatten()
 }
 
+/// 새 판에 유효한 대체가 없으면 철회 표시 없이 기존 카드를 없앨 수 없다.
+pub(crate) fn omitted_questions<'a>(rec: &'a ThreadRec, report: &str, previous_default_review: bool) -> Vec<&'a str> {
+    let mut new = if question_warning(report).is_none() && (!default_review(report) || previous_default_review) {
+        questions(report)
+    } else {
+        Vec::new()
+    };
+    let count = new.len();
+    let landing = carries_questions(report);
+    let withdrawn = aaa_proto::section_lines(report, "질문 철회");
+    let omitted: Vec<_> = rec
+        .questions
+        .iter()
+        .filter_map(|old| {
+            if let Some(i) = new.iter().position(|q| crate::question_repeat::same_question(old, q)) {
+                new.remove(i);
+                return None;
+            }
+            old.id.as_deref()
+        })
+        .filter(|id| !withdrawn.iter().any(|value| value == id))
+        .collect();
+    if !omitted.is_empty() && (count > new.len() || !landing && count > 0) {
+        let refs = crate::question_guard::report_answer_ids(report);
+        return omitted.into_iter().filter(|id| refs.iter().any(|value| value == id)).collect();
+    }
+    omitted
+}
+
 /// 근거가 질문 칸 밖에만 있는가. 사람을 기다리는 보고가 직접 쓴 Questions만 본다(host 기본 검수 카드는 제외).
 pub(crate) fn question_evidence(report: &str) -> Option<aaa_proto::QuestionEvidenceGap> {
     (needs_user(report) && has_questions(report)).then(|| aaa_proto::question_evidence_gap(report)).flatten()

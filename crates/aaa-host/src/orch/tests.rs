@@ -53,6 +53,7 @@ fn open_thread() -> ThreadRec {
         launch: None,
         report_hash: None,
         pending_report_hash: None,
+        rejected_question_report_hash: None,
         report_copy_hash: None,
         report_stage: None,
         acked_hash: None,

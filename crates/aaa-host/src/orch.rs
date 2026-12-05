@@ -163,6 +163,9 @@ pub(crate) struct ThreadRec {
     /// agent가 알렸으나 아직 회수하지 못한 본문 판.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_report_hash: Option<String>,
+    /// 미답 질문을 누락해 회수하지 않은 판. 답은 마지막으로 받아들인 카드에 보낼 수 있다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rejected_question_report_hash: Option<String>,
     /// 원본 판 식별자와 별개로, 저장 전에 인증을 가린 본문 사본의 무결성을 확인한다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report_copy_hash: Option<String>,
@@ -355,6 +358,7 @@ impl ThreadRec {
             launch: None,
             report_hash: None,
             pending_report_hash: None,
+            rejected_question_report_hash: None,
             report_copy_hash: None,
             report_stage: None,
             acked_hash: None,

@@ -144,6 +144,18 @@ fn answer_ids(text: &str, replacements: &HashMap<String, String>) -> Vec<String>
     }))
 }
 
+pub(crate) fn report_answer_ids(report: &str) -> Vec<String> {
+    let markdown = markdown(report);
+    let text = report
+        .lines()
+        .enumerate()
+        .filter(|(i, _)| !markdown.omitted.contains(&(i + 1)))
+        .map(|(_, line)| line)
+        .collect::<Vec<_>>()
+        .join("\n");
+    answer_ids(&text, &HashMap::new())
+}
+
 /// 거둔 번호와 바로 이어서 답하라고 지정한 새 번호의 상태를 확인한다.
 fn mask_withdrawn_card(text: &mut String, next_paragraph: &str, cards: &HashMap<String, CardState>) {
     static WITHDRAWAL: LazyLock<Regex> = LazyLock::new(|| {
