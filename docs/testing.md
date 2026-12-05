@@ -1,3 +1,4 @@
+- t-2595 [Windows 자동 답의 스택 넘침 수리](testing-auto-answer-stack-t-2595.md)
 - t-2591 [웹 Gemini 재로그인과 로그인 필요 알림 검증](testing-gemini-relogin-t-2591.md)
 - t-2587 [Gemini 계정과 모델 목록 검증](testing-gemini-accounts-t-2587.md)
 - t-2586 [같은 agy 구독의 동시 실행 검증](testing-agy-concurrency-t-2586.md)

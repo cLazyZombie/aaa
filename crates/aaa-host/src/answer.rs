@@ -138,17 +138,18 @@ impl Host {
     }
 
     #[allow(clippy::too_many_arguments)] // Front API 답의 선택·옛 공통 답·질문별 의견을 같은 경계에서 검증한다.
-    pub(crate) async fn thread_answer(
-        self: &Arc<Self>,
-        project: &str,
-        id: &str,
-        report_hash: &str,
+    pub(crate) fn thread_answer<'a>(
+        self: &'a Arc<Self>,
+        project: &'a str,
+        id: &'a str,
+        report_hash: &'a str,
         picks: Vec<Option<u32>>,
         text: Option<String>,
         comments: Vec<Option<String>>,
-        actor: &str,
-    ) -> Result<ThreadView, ErrorBody> {
-        self.thread_answer_with_model(project, id, report_hash, picks, text, comments, actor, None).await
+        actor: &'a str,
+    ) -> impl Future<Output = Result<ThreadView, ErrorBody>> + Send + 'a {
+        // 질문 ID로 답할 때 전달 상태가 자동 답과 공용 요청 처리의 poll 프레임에 겹치지 않게 한다.
+        Box::pin(self.thread_answer_with_model(project, id, report_hash, picks, text, comments, actor, None))
     }
 
     #[allow(clippy::too_many_arguments)] // 기존 카드 답에 검증된 구조화 모델만 더한다.
