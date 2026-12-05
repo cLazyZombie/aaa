@@ -115,6 +115,7 @@ impl Host {
                 "재시작은 재시작 rollout으로 한다: 새 판 CLI `aaa service restart` 또는 웹 설정 「배포」",
             ));
         }
+        let _artifacts = self.deploy_artifact_gate.read().await;
         self.individual_deployment(actor, machine, id, action).await
     }
     /// coordinator의 개별 작업(독립 감시 밖). 같은 ID는 처음 기록과 같은 요청일 때만 다시 보낸다
@@ -151,10 +152,12 @@ impl Host {
             match self.db.meta(&key).map_err(|e| err(ErrorCode::Internal, e.to_string()))? {
                 // 같은 요청인지는 대상·작업만 본다. 시각·출처는 처음 기록 그대로 둔다
                 Some(old) => {
-                    let old: serde_json::Value = serde_json::from_str(&old).unwrap_or_default();
+                    let mut old: serde_json::Value = serde_json::from_str(&old).unwrap_or_default();
                     if ["project", "machine", "action"].iter().any(|k| old[k] != request[k]) {
                         return Err(err(ErrorCode::BadRequest, "같은 배포 ID를 다른 작업에 쓸 수 없다"));
                     }
+                    old["last_requested_ms"] = aaa_common::util::now_ms().into();
+                    self.db.set_meta(&key, &old.to_string()).map_err(internal)?;
                 }
                 None => {
                     let mut record = request;

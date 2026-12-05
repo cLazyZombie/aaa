@@ -38,7 +38,8 @@ git worktree add --detach "$build_root/source" "$commit"
 if [ "$(uname -s)" = Darwin ] && [ ! -d "$build_root/target/release/aaa.dSYM" ]; then
   (cd "$build_root/target/release" && dsymutil aaa) || { echo 'macOS 배포 후보 dSYM 생성 실패' >&2; exit 1; }
 fi
-mkdir -p "$out"
+mkdir -p "$(dirname "$out")"
+mkdir "$out"
 cp "$build_root/target/release/aaa" "$out/aaa"
 # macOS 줄 정보도 임시 worktree를 지우기 전에 보존한다.
 # 실행 파일을 수정하거나 운영 머신에 설치하지 않는다. Cargo의 dSYM symlink는 실제 폴더로 복사한다.
@@ -51,7 +52,7 @@ if [ -d "$build_root/target/release/aaa.dSYM" ]; then
 fi
 # provenance는 기계 이름·절대 빌드 경로를 담지 않는다.
 python3 - "$out" "$commit" "$short" "$origin_main" <<'PY'
-import datetime, hashlib, json, pathlib, subprocess, sys
+import datetime, hashlib, json, os, pathlib, subprocess, sys, time, uuid
 out, commit, short, main = sys.argv[1:]
 bin = pathlib.Path(out) / 'aaa'
 version = subprocess.check_output([str(bin), '--version'], text=True).strip()
@@ -62,5 +63,41 @@ data = dict(commit=commit, origin_main=main, sha256=hashlib.sha256(bin.read_byte
             tools={k: subprocess.check_output(args, text=True).strip() for k,args in
                    dict(rustc=['rustc','--version'], cargo=['cargo','--version'], node=['node','--version'], npm=['npm','--version']).items()})
 (out := pathlib.Path(out)).joinpath('provenance.json').write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n')
+instance = os.environ.get('AAA_INSTANCE')
+name = 'aaa' + ('-' + instance if instance else '')
+state = os.environ.get('AAA_STATE_DIR')
+if not state:
+    home = pathlib.Path.home()
+    if sys.platform == 'darwin':
+        state = home / 'Library' / 'Application Support' / name
+    else:
+        state = pathlib.Path(os.environ.get('XDG_STATE_HOME') or home / '.local' / 'state') / name
+registry = pathlib.Path(state) / 'agent' / 'deploy-artifacts'
+registry.mkdir(mode=0o700, parents=True, exist_ok=True)
+if registry.is_symlink():
+    raise SystemExit('배포 산출물 기록 폴더가 링크다')
+def digest(path):
+    with path.open('rb') as f:
+        sha = hashlib.sha256()
+        for chunk in iter(lambda: f.read(1024 * 1024), b''):
+            sha.update(chunk)
+        return sha.hexdigest()
+
+files = {}
+for path in out.rglob('*'):
+    if path.is_symlink() or not (path.is_dir() or path.is_file()):
+        raise SystemExit('배포 산출물에 링크 또는 일반 파일이 아닌 항목이 있다')
+    files[path.relative_to(out).as_posix()] = digest(path) if path.is_file() else None
+record = dict(deployment_id=uuid.uuid4().hex, commit=commit, sha256=data['sha256'],
+              created_at_ms=time.time_ns() // 1_000_000, preserve=os.environ.get('AAA_DEPLOY_PRESERVE') == '1',
+              files=files)
+(out / 'retention.json').write_text(json.dumps(record, indent=2) + '\n')
+entry = registry / (record['deployment_id'] + '.json')
+pending = entry.with_suffix('.tmp')
+with pending.open('x') as file:
+    json.dump(dict(record, path=str(out.resolve())), file)
+    file.flush()
+    os.fsync(file.fileno())
+pending.replace(entry)
 print(json.dumps(data, ensure_ascii=False))
 PY

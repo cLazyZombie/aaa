@@ -89,6 +89,7 @@ impl Host {
         if matches!(why, ResolveWhy::Manual) {
             crate::followups::check_cli_resolve(&rec, actor)?;
         }
+        let artifact_scan = self.machine_feature(&rec.machine_id, aaa_proto::ARTIFACT_FEATURE);
         let rec = self.update_rec(project, id, |r| {
             if collect_last && r.pending_report_hash.is_some() {
                 return;
@@ -103,6 +104,10 @@ impl Host {
                 r.task_clean.why = Some(why.as_str().into());
             }
             r.task_clean.discard |= opts.skip_copy || opts.discard_uncopied;
+            r.task_clean.artifact_scan |= artifact_scan;
+            r.task_clean.protected_worktree = r.kind == ThreadKind::Worktree
+                && !opts.discard_uncopied
+                && (opts.skip_copy || matches!(r.copy.as_deref(), Some("partial" | "failed")));
             r.error = Some("정리 중: 응답을 기록할 때까지 다시 resolve로 이어갈 수 있다".into());
             r.last_group = Some(ThreadGroup::Resolved);
         })?;

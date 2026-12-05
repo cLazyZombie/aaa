@@ -264,6 +264,16 @@ pub struct ThreadListQuery {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ArtifactStatus {
+    pub name: String,
+    pub reason: String,
+    #[ts(type = "number | null")]
+    pub bytes: Option<u64>,
+    #[ts(type = "number | null")]
+    pub attempted_at_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct ThreadView {
     /// 기획 대화 thread면 그 기획 branch(`<저장소>/<주제>`, FRONT_API 1.172). 작업 목록·할 일에 보이지 않는다
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -343,6 +353,9 @@ pub struct ThreadView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub cleanup_pending: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub artifacts: Option<Vec<ArtifactStatus>>,
     pub group: ThreadGroup,
     pub brief: BriefState,
     pub pane: Option<String>,

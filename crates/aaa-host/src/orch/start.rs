@@ -597,6 +597,10 @@ impl Host {
         if let Some(text) = crate::automation_thread::reentry(rec) {
             env.push((aaa_proto::AUTOMATION_REENTRY_ENV.into(), text));
         }
+        env.retain(|(key, _)| !key.eq_ignore_ascii_case("AAA_THREAD_WORK_DIR"));
+        if let Some(dir) = &rec.work_dir {
+            env.push(("AAA_THREAD_WORK_DIR".into(), dir.clone()));
+        }
         env.push(("AAA_PROJECT".into(), rec.project.clone()));
         env.push(("AAA_THREAD".into(), rec.id.clone()));
         let spec = SpawnSpec {

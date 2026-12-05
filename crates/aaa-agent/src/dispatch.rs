@@ -566,6 +566,44 @@ impl Agent {
                     Err(e) => Err(ErrorBody::new(ErrorCode::Internal, format!("임시 정리 작업 종료: {e}"))),
                 }
             }
+            AgentRequest::ThreadArtifacts(check) => {
+                let agent = self.clone();
+                tokio::task::spawn_blocking(move || agent.check_thread_artifacts(&check))
+                    .await
+                    .map_err(|e| ErrorBody::new(ErrorCode::Internal, format!("산출물 점검 중단: {e}")))
+                    .and_then(|result| {
+                        result
+                            .map(|(remaining, removed_slots, needs_copies)| AgentResponse::ThreadArtifacts {
+                                remaining,
+                                removed_slots,
+                                needs_copies,
+                            })
+                            .map_err(|e| ErrorBody::new(ErrorCode::Unavailable, format!("산출물 점검 보류: {e:#}")))
+                    })
+            }
+            AgentRequest::DeployArtifactInventory => {
+                let agent = self.clone();
+                tokio::task::spawn_blocking(move || agent.deploy_artifact_inventory())
+                    .await
+                    .map_err(|e| ErrorBody::new(ErrorCode::Internal, format!("배포판 목록 조회 중단: {e}")))
+                    .and_then(|result| {
+                        result
+                            .map(AgentResponse::DeployArtifactInventory)
+                            .map_err(|e| ErrorBody::new(ErrorCode::Unavailable, format!("{e:#}")))
+                    })
+            }
+            AgentRequest::DeployArtifactSweep(pins) => {
+                let agent = self.clone();
+                let deadline = std::time::Instant::now() + wait;
+                tokio::task::spawn_blocking(move || agent.sweep_deploy_artifacts(pins, deadline))
+                    .await
+                    .map_err(|e| ErrorBody::new(ErrorCode::Internal, format!("배포 산출물 정리 중단: {e}")))
+                    .and_then(|result| {
+                        result
+                            .map(|(removed, remaining)| AgentResponse::DeployArtifactsSwept { removed, remaining })
+                            .map_err(|e| ErrorBody::new(ErrorCode::Unavailable, format!("{e:#}")))
+                    })
+            }
             AgentRequest::ThreadCleanup { repo, cwd, branch, merged_head, keep_worktree, uncopied } => {
                 let cfg = self.threads_cfg.lock().unwrap().clone();
                 match cfg.check_path(Path::new(&cwd)) {

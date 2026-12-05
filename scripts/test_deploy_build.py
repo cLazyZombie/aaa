@@ -19,8 +19,10 @@ class DeployBuildContract(unittest.TestCase):
         self.repo, origin, tools = [self.root / n for n in ("repo", "origin.git", "tools")]
         self.repo.mkdir()
         tools.mkdir()
-        self.env = {**os.environ, "PATH": str(tools) + os.pathsep + os.environ["PATH"], "BUILD_LOG": str(self.root / "calls")}
+        self.env = {**os.environ, "PATH": str(tools) + os.pathsep + os.environ["PATH"], "BUILD_LOG": str(self.root / "calls"),
+                    "AAA_STATE_DIR": str(self.root / "state")}
         self.env.pop("AAA_DEPLOY_BUILD_ROOT", None)
+        self.env.pop("AAA_DEPLOY_PRESERVE", None)
         self.git("init", "-b", "main")
         self.git("config", "commit.gpgsign", "false")
         self.git("config", "user.name", "Test")
@@ -100,6 +102,16 @@ symbols.mkdir(parents=True)
         self.assertFalse((output / "aaa.dSYM").is_symlink())
         self.assertEqual(set(manifest), {"commit", "origin_main", "sha256", "software", "built_at", "tools"})
         self.assertNotIn(str(self.root), (output / "provenance.json").read_text())
+        retention = json.loads((output / "retention.json").read_text())
+        self.assertRegex(retention["deployment_id"], "^[a-f0-9]{32}$")
+        self.assertEqual(retention["commit"], self.commit)
+        self.assertEqual(retention["sha256"], manifest["sha256"])
+        self.assertFalse(retention["preserve"])
+        self.assertEqual(retention["files"]["aaa"], manifest["sha256"])
+        symbols = "aaa.dSYM/Contents/Resources/DWARF/aaa"
+        self.assertEqual(retention["files"][symbols], hashlib.sha256((output / symbols).read_bytes()).hexdigest())
+        registry = self.root / "state/agent/deploy-artifacts" / (retention["deployment_id"] + ".json")
+        self.assertEqual(json.loads(registry.read_text()), dict(retention, path=str(output)))
         calls = self.calls()
         self.assertEqual([(c['tool'], c['args']) for c in calls], [("npm", ["ci", "--no-audit", "--no-fund"]), ("npm", ["run", "build"]), ("cargo", ["build", "--release", "--locked", "-p", "aaa", "--bin", "aaa"])])
         self.assertEqual(calls[-1]["salt"], self.commit[:12])
@@ -149,6 +161,7 @@ symbols.mkdir(parents=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("dSYM", result.stderr)
         self.assertFalse((self.root / "candidate/provenance.json").exists())
+        self.assertFalse((self.root / "state/agent/deploy-artifacts").exists())
         self.assert_cleaned(self.repo / "target/deploy-build")
 
     @unittest.skipUnless(os.name == "posix" and os.uname().sysname == "Darwin", "macOS는 dSYM을 수집한다")

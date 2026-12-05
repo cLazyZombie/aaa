@@ -349,6 +349,9 @@ pub(super) async fn events_loop<S>(
                 send_badge = true;
                 match t {
                     Ok(mut t) => {
+                        if role == DeviceRole::Reader {
+                            t.artifacts = None;
+                        }
                         attachment_thread(&host, &dev, &mut t);
                         let text = serde_json::to_string(&FrontEvent::Thread(Box::new(t))).unwrap();
                         if socket.send(Message::Text(text.into())).await.as_ref().inspect_err(|error| aaa_common::diagnostic::observe(*error, "성공 여부만 쓰는 분기의 하위 오류")).is_err() {

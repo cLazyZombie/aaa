@@ -53,6 +53,7 @@ mod selfcheck;
 mod settings_jobs;
 mod shell_chat;
 mod thread_temp;
+pub use thread_temp::artifacts::{capture, verify_workspace};
 mod turn_reply;
 pub use selfcheck::start_selfcheck;
 mod slash;

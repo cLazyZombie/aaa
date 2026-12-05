@@ -152,6 +152,11 @@ pub(super) enum Cmd {
         #[arg(last = true, value_name = "명령")]
         command: Vec<std::ffi::OsString>,
     },
+    /// 작업 산출물의 생성과 완료를 기록한다
+    Artifact {
+        #[command(subcommand)]
+        cmd: ArtifactCmd,
+    },
     /// 어느 harness든 host Codex 계정으로 이미지를 생성·편집한다.
     Image {
         #[command(subcommand)]
@@ -499,6 +504,23 @@ pub(super) enum Cmd {
     Migrate {
         #[command(subcommand)]
         cmd: crate::migrate::MigrateCmd,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum ArtifactCmd {
+    /// 전용 임시 공간에 원본을 만들고 결과 파일을 작업 library에 전달한다
+    Capture {
+        /// library 안에 새로 만들 결과 파일의 상대 경로
+        output: String,
+        #[arg(last = true, required = true)]
+        command: Vec<std::ffi::OsString>,
+    },
+    /// 전용 detached worktree와 target에서 착지·야간 검증을 실행한다
+    Verify {
+        revision: String,
+        #[arg(last = true, required = true)]
+        command: Vec<std::ffi::OsString>,
     },
 }
 

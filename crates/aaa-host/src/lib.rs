@@ -45,6 +45,7 @@ mod coord;
 mod ctrl_enter;
 pub mod db;
 mod deploy;
+mod deploy_artifacts;
 mod design;
 mod design_branch;
 mod design_chat;
@@ -436,6 +437,7 @@ pub struct Host {
     #[cfg(test)]
     post_link_barrier: Mutex<Option<Arc<std::sync::Barrier>>>,
     deployment_gate: std::sync::Mutex<()>,
+    deploy_artifact_gate: tokio::sync::RwLock<()>,
     rollout_gate: tokio::sync::Mutex<()>,
     rollout_wake: tokio::sync::Notify,
     rollout_changed: tokio::sync::watch::Sender<u64>,
@@ -746,6 +748,7 @@ impl Host {
             #[cfg(test)]
             post_link_barrier: Mutex::new(None),
             deployment_gate: std::sync::Mutex::new(()),
+            deploy_artifact_gate: tokio::sync::RwLock::new(()),
             rollout_gate: tokio::sync::Mutex::new(()),
             rollout_wake: tokio::sync::Notify::new(),
             rollout_changed: tokio::sync::watch::channel(0).0,

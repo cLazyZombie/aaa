@@ -303,6 +303,7 @@ pub fn typescript_bindings() -> String {
         ReportAttention::decl(&cfg),
         ThreadStage::decl(&cfg),
         ThreadFollowup::decl(&cfg),
+        ArtifactStatus::decl(&cfg),
         ThreadView::decl(&cfg),
         ThreadListQuery::decl(&cfg),
         ThreadLimitOverride::decl(&cfg),

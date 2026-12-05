@@ -2236,6 +2236,8 @@ task: string | null,
  */
 reason: string | null, actor: string | null, handled_ms: number | null, };
 
+export type ArtifactStatus = { name: string, reason: string, bytes: number | null, attempted_at_ms: number | null, };
+
 export type ThreadView = {
 /**
  * 기획 대화 thread면 그 기획 branch(`<저장소>/<주제>`, FRONT_API 1.172). 작업 목록·할 일에 보이지 않는다
@@ -2297,7 +2299,7 @@ automation_trigger?: string, status: ThreadStatus,
 /**
  * 끝남 기록 뒤 아직 정리 응답을 확정하지 못했다. 같은 resolve로 이어간다.
  */
-cleanup_pending?: boolean, group: ThreadGroup, brief: BriefState, pane: string | null, cwd: string | null, work_dir: string | null, branch: string | null, report_hash: string | null, report_attention?: ReportAttention,
+cleanup_pending?: boolean, artifacts?: Array<ArtifactStatus>, group: ThreadGroup, brief: BriefState, pane: string | null, cwd: string | null, work_dir: string | null, branch: string | null, report_hash: string | null, report_attention?: ReportAttention,
 /**
  * 회수한 보고의 작업 단계. 옛 host·표지 없는 보고·끝난 thread는 생략한다.
  */

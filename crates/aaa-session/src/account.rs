@@ -46,14 +46,16 @@ pub async fn prepare(
             task: None,
         });
     }
-    if home
-        .symlink_metadata()
-        .inspect_err(|error| aaa_common::diagnostic::observe(error, "성공 여부만 쓰는 분기의 하위 오류"))
-        .is_ok_and(|m| m.file_type().is_symlink())
-    {
-        bail!("인증 홈은 symlink일 수 없다")
-    }
+    let new_home = match home.symlink_metadata() {
+        Ok(m) if m.file_type().is_symlink() => bail!("인증 홈은 symlink일 수 없다"),
+        Ok(_) => false,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(e) => return Err(e).context("인증 홈 확인 실패"),
+    };
     aaa_common::util::ensure_private_dir(home)?;
+    if new_home && is_thread {
+        aaa_common::util::write_json(&home.join(crate::files::ACCOUNT_CACHE_OWNER), &credential.run)?;
+    }
     // cwd를 먼저 대조한다. host의 허용 경로를 부모 repo나 다른 작업까지 넓히지 않는다.
     let trusted = credential
         .trust_cwd

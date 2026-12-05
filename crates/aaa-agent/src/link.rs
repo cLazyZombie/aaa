@@ -192,6 +192,8 @@ pub fn hello(agent: &Agent) -> AgentHello {
             "host_profiles.v1".into(),
             "thread_journal.v1".into(),
             aaa_proto::THREAD_TEMP_FEATURE.into(),
+            aaa_proto::ARTIFACT_FEATURE.into(),
+            aaa_proto::DEPLOY_ARTIFACT_FEATURE.into(),
             "launch_safety.v1".into(),
             "file.v1".into(),
             "profile.v1".into(),

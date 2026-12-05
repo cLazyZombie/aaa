@@ -459,7 +459,10 @@ async fn run(dir: PathBuf, startup: Option<super::files::Startup>) -> Result<()>
     let mut writer = pair.master.take_writer()?;
 
     let started_at_ms = util::now_ms();
-    util::write_json(&paths.meta(), &MetaFile { host_pid: std::process::id(), child_pid, started_at_ms })?;
+    util::write_json(
+        &paths.meta(),
+        &MetaFile { host_pid: std::process::id(), child_pid, started_at_ms, software: Some(util::software()) },
+    )?;
 
     // PTY 입출력은 blocking이라 runtime 밖 thread에서 한다(ConPTY 문서 권고와 같은 구조).
     let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(256);

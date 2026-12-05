@@ -587,7 +587,7 @@ impl Host {
         actor: &str,
     ) -> Result<FrontResponse, ErrorBody> {
         let dir = self.project_dir(project)?;
-        let found: Vec<ThreadRec> = self
+        let closed: Vec<ThreadRec> = self
             .db
             .threads(Some(project))
             .unwrap_or_default()
@@ -600,7 +600,29 @@ impl Host {
                     .ok()
             })
             .filter(|r| r.status == ThreadStatus::Resolved && r.kind == ThreadKind::Worktree && r.cwd.is_some())
-            .filter(|r| r.leftover.as_ref().is_some_and(|l| l.worktree || l.branch))
+            .collect();
+        let mut suggestions: Vec<_> = closed
+            .iter()
+            .filter(|r| r.task_clean.protected_worktree)
+            .flat_map(|r| {
+                r.task_clean.artifacts.iter().flat_map(move |(mid, rows)| {
+                    rows.iter()
+                        .filter(|row| matches!(row.name.as_str(), "빌드 산출물 후보" | "작업 폴더"))
+                        .map(move |row| (r, mid, row))
+                })
+            })
+            .collect();
+        suggestions.sort_by_key(|(_, _, row)| row.name != "빌드 산출물 후보");
+        let mut notes: Vec<_> = suggestions
+            .into_iter()
+            .map(|(r, mid, row)| {
+                let bytes = row.bytes.map_or_else(|| "크기 미확인".into(), |n| format!("{n} B"));
+                format!("{}({}) {} · {bytes} · {}", r.id, self.machine_name(mid), row.name, row.reason)
+            })
+            .collect();
+        let found: Vec<_> = closed
+            .into_iter()
+            .filter(|r| !r.task_clean.protected_worktree && r.leftover.as_ref().is_some_and(|l| l.worktree || l.branch))
             .collect();
         let describe = |r: &ThreadRec| {
             let l = r.leftover.clone().unwrap_or_default();
@@ -614,12 +636,15 @@ impl Host {
             format!("{}({}): {}", r.id, self.machine_name(&r.machine_id), what.join(", "))
         };
         if found.is_empty() {
-            return Ok(self.change(project, &dir, vec![format!("`{project}`에 치울 것이 없다")]));
+            if notes.is_empty() {
+                notes.push(format!("`{project}`에 치울 것이 없다"));
+            }
+            return Ok(self.change(project, &dir, notes));
         }
         if dry_run {
-            return Ok(self.change(project, &dir, found.iter().map(describe).collect()));
+            notes.extend(found.iter().map(describe));
+            return Ok(self.change(project, &dir, notes));
         }
-        let mut notes = Vec::new();
         let (mut done, mut kept) = (0, 0);
         let started = std::time::Instant::now();
         let absent = self.sweep_absent(&found).await;

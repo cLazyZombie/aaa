@@ -654,9 +654,23 @@ impl Host {
                 };
                 Ok(FrontResponse::Assignable { owners, valid })
             }
-            FrontRequest::Threads { project, role: want, query } => self.threads_page(project.as_deref(), want, &query),
+            FrontRequest::Threads { project, role: want, query } => {
+                let mut page = self.threads_page(project.as_deref(), want, &query)?;
+                if role == DeviceRole::Reader
+                    && let FrontResponse::Threads { threads, .. } = &mut page
+                {
+                    for thread in threads {
+                        thread.artifacts = None;
+                    }
+                }
+                Ok(page)
+            }
             FrontRequest::ThreadShow { project, thread } => {
-                self.thread_show(&project, &thread).map(Box::new).map(FrontResponse::Thread)
+                let mut thread = self.thread_show(&project, &thread)?;
+                if role == DeviceRole::Reader {
+                    thread.artifacts = None;
+                }
+                Ok(FrontResponse::Thread(Box::new(thread)))
             }
             FrontRequest::ThreadSummary { project, thread } => {
                 self.thread_summary(&project, &thread).map(FrontResponse::ThreadSummary)

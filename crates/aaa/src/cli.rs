@@ -176,17 +176,32 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
     Ok(tokio::runtime::Builder::new_multi_thread().enable_all().build()?)
 }
 
+fn verify_exit(status: std::process::ExitStatus) -> u8 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = status.signal() {
+            return 128u8.saturating_add(signal as u8);
+        }
+    }
+    status.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(1)
+}
+
 fn run(cli: Cli) -> Result<ExitCode> {
     let json = cli.json;
     match cli.cmd {
+        Cmd::Artifact { cmd } => {
+            match cmd {
+                ArtifactCmd::Capture { output, command } => aaa_agent::capture(&output, &command)?,
+                ArtifactCmd::Verify { revision, command } => {
+                    return Ok(ExitCode::from(verify_exit(aaa_agent::verify_workspace(&revision, &command, json)?)));
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         Cmd::Verify { command } => {
             let status = aaa_agent::verify::run(&std::env::current_dir()?, &command, json)?;
-            let code = status.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(1);
-            #[cfg(unix)]
-            let code = {
-                use std::os::unix::process::ExitStatusExt;
-                status.signal().map_or(code, |signal| 128u8.saturating_add(signal as u8))
-            };
+            let code = verify_exit(status);
             if json {
                 println!("{}", serde_json::json!({"success":status.success(),"code":code}));
             }

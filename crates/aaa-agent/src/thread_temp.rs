@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 use std::fs::{self, Metadata};
 use std::path::{Path, PathBuf};
 
+pub(crate) mod artifacts;
+mod deployment;
+mod harness_cache;
 mod legacy;
 
 static OPERATIONS: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -226,16 +229,31 @@ fn remove_slot(path: &Path, token: &str) -> Result<bool> {
             "등록된 임시 폴더의 소유를 확인할 수 없다: {}",
             path.display()
         );
+        let guard = path.join(artifacts::GUARD);
+        let guarded = metadata(&guard)?.is_some();
+        if guarded {
+            ensure!(
+                crate::journal::read::<String>(&guard)?.as_deref() == Some(token),
+                "산출물 보호 표지의 소유자가 다르다"
+            );
+        }
         for entry in fs::read_dir(path)? {
             let name = entry?.file_name();
-            ensure!(name == ".owner" || name == DATA, "전용 임시 폴더에 등록되지 않은 항목이 있다");
+            ensure!(
+                name == ".owner" || name == DATA || name == artifacts::GUARD,
+                "전용 임시 폴더에 등록되지 않은 항목이 있다"
+            );
         }
         if let Some(data_meta) = dir(&data)? {
             ensure!(same_device(&meta, &data_meta), "전용 임시 폴더 아래 다른 볼륨이 마운트되어 있다");
+            artifacts::ensure_empty(&data)?;
             check_tree(&data, &meta)?;
             unused(path)?;
             // 실패 후 다시 이어갈 수 있도록 소유 표지는 자료 제거가 끝날 때까지 둔다.
             fs::remove_dir_all(&data).with_context(|| format!("thread 임시 폴더 정리: {}", data.display()))?;
+        }
+        if guarded {
+            fs::remove_file(guard)?;
         }
         fs::remove_file(&owner)?;
     }
