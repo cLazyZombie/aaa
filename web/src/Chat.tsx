@@ -507,8 +507,7 @@ export function ChatPanel({
   const readingRef = useRef(reading);
   readingRef.current = reading;
   const [chat, setChat] = useState<ChatView | null>(null);
-  const showInboxNotices = useTerminalToggle("showInboxNotices");
-  const hideInboxNotices = coordinator && !showInboxNotices;
+  const showInboxAndTools = useTerminalToggle("showInboxAndTools");
   // 기록을 그리는 commit에서 이미 수신된 낙관적 말을 뺀다. Composer의 상태 정리 effect까지
   // 기다리면 기록 말과 낙관적 말이 한 frame 함께 나타난다. 수신 추적·저장은 Composer가 계속 맡는다.
   const pending = useMemo(() => pendingSends.filter(p => !receiptSeen(p, chat?.messages ?? null)), [pendingSends, chat]);
@@ -707,27 +706,26 @@ export function ChatPanel({
   useEffect(() => {
     const el = list.current;
     if (reading && el && el.scrollTop < 400 && (!atBottom.current || el.scrollHeight <= el.clientHeight) && olderState === "idle" && chat?.before) loadOlder();
-  }, [reading, chat, olderState]);
+  }, [reading, chat, olderState, showInboxAndTools]);
 
   const chatMessages = useMemo(() => chat?.messages ?? [], [chat]);
   const messageRowIds = useMemo(() => chatRowIds(chatMessages), [chatMessages]);
-  const hiddenInbox = useMemo(() => {
+  const hiddenMessages = useMemo(() => {
     const indices = new Set<number>();
-    if (hideInboxNotices) {
+    if (!showInboxAndTools) {
       chatMessages.forEach((message, index) => {
-        if (message.role === "user" && isInboxNotice(unwrapPasted(message.text))) indices.add(index);
+        const { role, text } = message;
+        if (role === "tool" || role === "command" || role === "command_output"
+          || (coordinator && role === "user" && isInboxNotice(unwrapPasted(text)))) indices.add(index);
       });
     }
     return indices;
-  }, [chatMessages, hideInboxNotices]);
+  }, [chatMessages, coordinator, showInboxAndTools]);
   // 줄 id(chatScroll.ts): React key이자 읽던 자리의 기준이다. 차례 번호를 key로 쓰면 agent가 기록 앞을 자를 때마다 같은 DOM에
   // 다음 말이 들어가 보던 화면이 밀린다(사용자 10-19 16:5x 「위를 보고 있으면 거기에 멈춰 있게」)
   // 이어진 도구·생각 줄은 한 줄(묶음)이다(plan §8.304). 묶음 id는 첫 줄 id고, 찾을 때는 묶음 안 어느 줄 id로도 찾는다(`rowAt`)
-  const displayRows = useMemo(() => {
-    const rows = groupChatRows(chatMessages, messageRowIds);
-    // 안내 양쪽의 도구 줄은 원본 기록에서 다른 묶음이다.
-    return hiddenInbox.size === 0 ? rows : rows.filter(row => row.kind !== "message" || !hiddenInbox.has(row.index));
-  }, [chatMessages, messageRowIds, hiddenInbox]);
+  const displayRows = useMemo(() => groupChatRows(chatMessages, messageRowIds, hiddenMessages),
+    [chatMessages, messageRowIds, hiddenMessages]);
   const rowIds = useMemo(
     () => [...displayRows.map((row) => row.id), ...pending.map((p) => `pending:${p.id}`)],
     [displayRows, pending],
@@ -756,12 +754,12 @@ export function ChatPanel({
     chatMessages.forEach((m, i) => {
       if (!m.pending) return;
       count++;
-      if (!hiddenInbox.has(i)) lastQueued = i;
+      if (!hiddenMessages.has(i)) lastQueued = i;
     });
     if (lastQueued === -1 && fresh.length === 0) return null;
     const last = fresh.at(-1);
     return { count, row: last ? `pending-${last.id}` : `message-${lastQueued}` };
-  }, [chatMessages, hiddenInbox, pending]);
+  }, [chatMessages, hiddenMessages, pending]);
   const steerFor = (row: string): SteerView | undefined =>
     steer && steerTarget?.row === row ? { ...steer, count: steerTarget.count } : undefined;
   const rowIdsRef = useRef(rowIds);
@@ -770,10 +768,10 @@ export function ChatPanel({
   const virtual = displayRows.length > 300;
   // 대화 안 찾기(plan §8.308): 받아 둔 기록을 센다. 가상화로 화면 밖인 줄은 그 자리로 굴려 꺼낸다. 사람 말·답은 묶이지 않아
   // 그 말의 id가 곧 화면 줄 id다(도구 묶음은 찾지 않는다)
-  const searchable = useMemo(() => hiddenInbox.size === 0 ? { messages: chatMessages, rowIds: messageRowIds } : {
-    messages: chatMessages.filter((_, index) => !hiddenInbox.has(index)),
-    rowIds: messageRowIds.filter((_, index) => !hiddenInbox.has(index)),
-  }, [chatMessages, messageRowIds, hiddenInbox]);
+  const searchable = useMemo(() => hiddenMessages.size === 0 ? { messages: chatMessages, rowIds: messageRowIds } : {
+    messages: chatMessages.filter((_, index) => !hiddenMessages.has(index)),
+    rowIds: messageRowIds.filter((_, index) => !hiddenMessages.has(index)),
+  }, [chatMessages, messageRowIds, hiddenMessages]);
   const find = useChatFind({ enabled: active, container: list, ...searchable, canOpen: onOpenFile !== undefined, openRequest: findRequest,
     more: Boolean(chat?.before || chat?.truncated), loadEarlier: chat?.history && chat.before ? () => pageOlder(true) : null });
   // 대화 인용의 자리(t-1222): 그 인용을 보낸 말 앞에서 가장 가까운, 인용 첫 줄이 든 말을 찾기 칸으로 고른다. 받아 둔 기록에 없으면
@@ -786,7 +784,7 @@ export function ChatPanel({
     const query = (ref.text.split("\n").find((line) => line.trim() !== "") ?? "").trim().slice(0, 120);
     const canOpen = onOpenFile !== undefined;
     for (let i = Math.min(index, chatMessages.length) - 1; i >= 0; i--) {
-      if (hiddenInbox.has(i)) continue;
+      if (hiddenMessages.has(i)) continue;
       const m = chatMessages[i]!;
       const text = findText(m);
       // 화자를 밝힌 인용은 그 화자의 말에서만(같은 글을 앞서 인용한 사람 말로 가지 않는다)
@@ -929,7 +927,7 @@ export function ChatPanel({
     el.addEventListener("pointerdown", finish, { passive: true });
     el.ownerDocument.addEventListener("keydown", onKey);
     cancelRestore.current = finish;
-    const index = rowAtRef.current.get(restoreFrom.rowId) ?? -1;
+    const index = rowAt.get(restoreFrom.rowId) ?? -1;
     const target = () => {
       if (anchorRows.current?.ids !== rowIdsRef.current || anchorRows.current.el !== el)
         anchorRows.current = { ids: rowIdsRef.current, el, rows: chatRows(el) };
@@ -967,7 +965,7 @@ export function ChatPanel({
       if (cancelRestore.current === finish) cancelRestore.current = null;
       detach();
     };
-  }, [active, chat, restoreFrom]);
+  }, [active, chat, restoreFrom, rowAt]);
   /** 끝으로 가서 따라간다(참고 scrollToEnd). 단추는 부드럽게, 보낸 뒤는 바로 */
   const scrollToEnd = (animated: boolean) => {
     cancelRestore.current?.();
@@ -1007,7 +1005,7 @@ export function ChatPanel({
       lastScrollTop.current = el.scrollTop;
     }
     else holdAnchor(el);
-  }, [active, chat, hideInboxNotices, pending]);
+  }, [active, displayRows, pending]);
   // 입력창이 커지거나(여러 줄·보내기 상태·알림) 키보드가 오르거나 창이 좁아지면 보기가 굴림 사건 없이 줄어든다. 폭·글자가 바뀌어
   // 대화가 다시 접혀도 그렇다. 맨 아래를 보던 사람은 바로 맨 아래에 남는다. 높이만 는 것(접힌 말 펼침)은 손이 한 일이라 따라가지 않는다
   // (참고 herdr-web-ui `aa624cb` ChatView.tsx ResizeObserver, plan §8.250)
