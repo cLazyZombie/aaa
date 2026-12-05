@@ -98,8 +98,9 @@ impl Agent {
                 anyhow::ensure!(spec.spec.harness.as_deref() == Some("claude"), "Claude 상태줄이 아니다");
             } else if agy_hook {
                 anyhow::ensure!(
-                    spec.spec.harness.as_deref() == Some("agy") && spec.spec.role == Some(aaa_proto::Role::Worker),
-                    "agy로 띄운 aaa worker가 아니다"
+                    spec.spec.harness.as_deref() == Some("agy")
+                        && matches!(spec.spec.role, Some(aaa_proto::Role::Worker | aaa_proto::Role::Coordinator)),
+                    "agy로 띄운 aaa worker 또는 coordinator가 아니다"
                 );
             } else if msg.payload.get("type").and_then(|v| v.as_str()) != Some("agent-turn-complete") {
                 anyhow::ensure!(
@@ -139,6 +140,10 @@ impl Agent {
             let now = util::now_ms();
             if msg.harness == "agy-status" {
                 self.on_agy_status(&msg.session, &spec.spec.argv, &msg.payload, now).await;
+                return Ok(None);
+            }
+            if spec.spec.role == Some(aaa_proto::Role::Coordinator) {
+                // worker의 brief 접수와 진행 안내는 coordinator에 쓰지 않는다.
                 return Ok(None);
             }
             let root = {

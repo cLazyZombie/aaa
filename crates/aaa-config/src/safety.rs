@@ -36,7 +36,7 @@ pub const RESTART_NOTE: &str = "이제부터 띄우는 thread·coordinator가 �
 /// harness가 권한을 묻지 않게 하는 인자(참고 `yolo_flags`). 모르는 harness는 `None`: yolo여도 묻는다.
 pub fn yolo_flags(harness: &str) -> Option<&'static [&'static str]> {
     match harness {
-        "claude" => Some(&["--dangerously-skip-permissions"]),
+        "claude" | "agy" => Some(&["--dangerously-skip-permissions"]),
         "codex" => Some(&["--dangerously-bypass-approvals-and-sandbox"]),
         _ => None,
     }

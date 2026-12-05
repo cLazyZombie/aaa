@@ -369,7 +369,7 @@ fn show_text(target: &Target, rows: &[safety::Row], eff: &safety::Safety, warnin
     for w in warnings {
         out.push_str(&format!("  경고: {w}\n"));
     }
-    let flags: Vec<String> = profile_edit::BUILTINS
+    let flags: Vec<String> = ["claude", "codex", "agy"]
         .iter()
         .map(|h| format!("{h}: {}", safety::yolo_flags(h).unwrap_or_default().join(" ")))
         .collect();

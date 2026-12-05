@@ -529,7 +529,9 @@ aaa profile list
 CLI는 저장 전에 host의 agy 목록에서 새 모델·effort를 검사한다. 실행할 때는 선택된 머신의 agy 목록으로 다시 검사한다.
 머신마다 목록이 다르면 각 실행 머신에서 `agy models`를 확인한다.
 웹에서는 설정의 프로필에서 **Gemini · Antigravity CLI**를 고르고 같은 모델 ID와 effort를 입력할 수 있다.
-유효 yolo가 켜져 있거나 실행 머신에서 모델을 제공하지 않으면 시작이 보류된다. 시작한 pane의 승인창에서 필요한 도구에 답한다.
+실행 머신에서 모델을 제공하지 않으면 시작이 보류된다. 프로젝트의 유효 yolo가 켜져 있으면 agy thread와 coordinator에
+`--dangerously-skip-permissions`를 붙여 도구 요청을 자동 승인한다. yolo가 꺼져 있으면 pane의 승인창에서 필요한 도구에 답한다.
+thread의 폴더 신뢰 확인은 `trust_screens` 설정을 따른다. agy coordinator는 개인 로그인과 agy를 설정한 host 머신에서 연다.
 
 목록 전체의 등록 명령을 준비하려면 host의 Bash에서 아래 명령을 실행한다. 출력에서 이름이 이미 있는 항목은 `profile edit`로
 바꾼다. 이름이 40자를 넘거나 영문·숫자·`._-` 밖의 글자가 있으면 짧은 이름을 준다.
