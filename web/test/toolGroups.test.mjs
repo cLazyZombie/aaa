@@ -45,7 +45,7 @@ describe("요약 문구(참고 summarizeToolGroup)", () => {
 });
 
 describe("묶기", () => {
-  const rows = (messages) => groupChatRows(messages, messages.map((_, i) => `m${i}`));
+  const rows = (messages, hidden) => groupChatRows(messages, messages.map((_, i) => `m${i}`), hidden);
   it("이어진 도구·생각 줄 둘 이상만 묶고, 사람·답 말이 끊는다. 하나는 그대로", () => {
     const messages = [msg("user", "q"), tool("Bash: a"), msg("thinking", "t"), tool("Read: b"), msg("assistant", "a"), tool("Write: c"), msg("assistant", "b")];
     assert.deepEqual(rows(messages), [
@@ -67,5 +67,21 @@ describe("묶기", () => {
     assert.equal(rowIndexById(after).get(before[0].id), 1);
     assert.equal(groupExpanded(after[1], opened), true);
     assert.equal(groupExpanded(after[1], toggleExpanded(after[1], opened)), false);
+  });
+  it("도구를 숨겨도 생각의 id와 숨긴 안내 양쪽의 묶음 경계를 유지한다", () => {
+    const messages = [
+      tool("Bash: a"), msg("thinking", "a"),
+      msg("user", "inbox 안내"),
+      tool("Read: b"), msg("thinking", "b"), tool("Bash: c"), msg("thinking", "c"),
+      msg("user", "q"), tool("Bash: d"), tool("Read: e"), msg("assistant", "a"),
+    ];
+    const visible = rows(messages, new Set([0, 2, 3, 5, 8, 9]));
+    assert.deepEqual(visible, [
+      { kind: "message", id: "m1", index: 1 },
+      { kind: "tools", id: "m4", indices: [4, 6], memberIds: ["m4", "m6"] },
+      { kind: "message", id: "m7", index: 7 },
+      { kind: "message", id: "m10", index: 10 },
+    ]);
+    assert.equal(summarizeToolGroup(visible[1].indices.map(i => messages[i])), "생각 (×2)");
   });
 });

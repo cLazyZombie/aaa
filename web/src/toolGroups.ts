@@ -105,20 +105,24 @@ export type ChatDisplayRow =
 
 const groupable = (m: Pick<ChatMessage, "role">) => m.role === "tool" || m.role === "thinking";
 
-/** 이어진 도구·생각 줄을 묶는다. 묶음 id는 첫 줄 id다(참고 `work-group:<첫 항목 id>`). 사람·답 말이 묶음을 끊는다 */
-export function groupChatRows(messages: readonly Pick<ChatMessage, "role">[], ids: readonly string[]): ChatDisplayRow[] {
+/** 이어진 도구·생각 줄을 묶는다. 묶음 id는 보이는 첫 줄 id다. 숨긴 안내 양쪽은 기록에서 서로 다른 묶음이다 */
+export function groupChatRows(messages: readonly Pick<ChatMessage, "role">[], ids: readonly string[], hidden?: ReadonlySet<number>): ChatDisplayRow[] {
   const rows: ChatDisplayRow[] = [];
   for (let i = 0; i < messages.length; i++) {
     if (!groupable(messages[i]!)) {
-      rows.push({ kind: "message", id: ids[i]!, index: i });
+      if (!hidden?.has(i)) rows.push({ kind: "message", id: ids[i]!, index: i });
       continue;
     }
-    let end = i + 1;
-    while (end < messages.length && groupable(messages[end]!)) end++;
-    if (end - i === 1) rows.push({ kind: "message", id: ids[i]!, index: i });
-    else {
-      const indices = Array.from({ length: end - i }, (_, n) => i + n);
-      rows.push({ kind: "tools", id: ids[i]!, indices, memberIds: indices.map((n) => ids[n]!) });
+    const indices: number[] = [];
+    let end = i;
+    do {
+      if (!hidden?.has(end)) indices.push(end);
+      end++;
+    } while (end < messages.length && groupable(messages[end]!));
+    const first = indices[0];
+    if (first !== undefined) {
+      if (indices.length === 1) rows.push({ kind: "message", id: ids[first]!, index: first });
+      else rows.push({ kind: "tools", id: ids[first]!, indices, memberIds: indices.map((n) => ids[n]!) });
     }
     i = end - 1;
   }

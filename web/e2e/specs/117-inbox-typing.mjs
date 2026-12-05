@@ -16,6 +16,8 @@ const records = `${root}/claude/projects/-inbox-typing`;
 fs.mkdirSync(records, { recursive: true });
 const body = "[기록](https://example.com/inbox-typing/record)과 `context.txt`를 확인한다. **같은 본문**을 유지한다.";
 const line = (role, text) => JSON.stringify({ type: role, message: { content: role === "assistant" ? [{ type: "text", text }] : text } }) + "\n";
+const tool = (command) => JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: { command } }] } }) + "\n";
+const localCommand = (content) => JSON.stringify({ type: "system", subtype: "local_command", content }) + "\n";
 for (const [name, count] of [["main", 20], ["typing", 8]]) {
   fs.writeFileSync(`${records}/${name}.jsonl`, line("user", "앞선 요청") + Array.from({ length: count }, (_, i) => line("assistant", `기록 ${i}: ${body}`)).join(""));
 }
@@ -207,35 +209,40 @@ async function inboxVisibility() {
   };
   const flip = async (wasShown) => {
     const settings = await openSettings(p, "채팅");
-    const toggle = settings.getByRole("switch", { name: "aaa inbox 안내 표시" });
+    const toggle = settings.getByRole("switch", { name: "inbox 안내·명령·도구 표시" });
     assert.equal(await toggle.getAttribute("aria-checked"), String(wasShown));
     await toggle.click();
     await settings.getByRole("button", { name: "설정 닫기", exact: true }).click();
     await chat.waitFor();
   };
+  const command = chat.getByTestId("chat-command").filter({ hasText: "/context" });
+  const output = chat.getByTestId("chat-command-output").filter({ hasText: "Context Usage" });
+  const group = chat.getByRole("button", { name: "명령 2개 실행", exact: true });
   try {
     await openChat(p, main, 20);
     const transcript = `${records}/main.jsonl`;
-    const tool = (command) => JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: { command } }] } }) + "\n";
     fs.appendFileSync(transcript, tool("echo before-notice"));
     const firstId = await deliver();
-    fs.appendFileSync(transcript, tool("echo after-notice"));
+    fs.appendFileSync(transcript, tool("echo after-notice")
+      + localCommand("<command-name>/context</command-name>\n<command-message>context</command-message>\n<command-args></command-args>")
+      + localCommand("<local-command-stdout>Context Usage</local-command-stdout>"));
     const tools = ["before-notice", "after-notice"].map(name => chat.locator(".chat-row-tool").filter({ hasText: name }));
     await notices.filter({ hasText: firstId }).waitFor();
-    await Promise.all(tools.map(row => row.waitFor()));
+    await Promise.all([...tools, command, output].map(row => row.waitFor()));
     await idle();
     await flip(true);
-    assert.equal(await notices.count(), 0);
+    await Promise.all([notices, ...tools, command, output].map(row => row.waitFor({ state: "detached" })));
     await chat.getByText("앞선 요청", { exact: true }).waitFor();
-    await Promise.all(tools.map(row => row.waitFor()));
+    assert.equal(await p.evaluate(() => localStorage.getItem("aaa:show-inbox-notices")), "0");
 
     const id = await deliver();
     const question = "[aaa inbox] 이 문구가 왜 뜨나요?";
     const reply = "안내를 받고 새 보고를 읽었습니다.";
-    fs.appendFileSync(transcript, line("user", question) + line("assistant", reply));
+    fs.appendFileSync(transcript, line("user", question) + tool("echo group-first") + tool("echo group-second") + line("assistant", reply));
     await chat.getByText(question, { exact: true }).waitFor();
     await chat.getByText(reply, { exact: true }).waitFor();
     assert.equal(await notices.count(), 0, "새 대화 기록에서도 안내가 숨겨진다");
+    assert.equal(await group.count(), 0, "새 도구 묶음도 숨겨진다");
     await p.getByTestId("chat-find-open").click();
     const find = p.getByTestId("chat-find");
     const query = find.getByRole("searchbox", { name: "대화에서 찾기" });
@@ -249,16 +256,30 @@ async function inboxVisibility() {
     await openChat(p, main, 21);
     await chat.getByText(reply, { exact: true }).waitFor();
     assert.equal(await notices.count(), 0, "같은 브라우저에서 새로 고쳐도 숨김을 유지한다");
+    assert.equal(await group.count(), 0);
     const other = await typingClient(browser, 1280);
     try {
       await openChat(other.page, main, 21);
-      await other.page.getByTestId("chat").locator(".chat-turn.is-inbox").filter({ hasText: id }).waitFor();
+      const otherChat = other.page.getByTestId("chat");
+      await otherChat.locator(".chat-turn.is-inbox").filter({ hasText: id }).waitFor();
+      await otherChat.getByRole("button", { name: "명령 2개 실행", exact: true }).waitFor();
     } finally { await other.page.context().close(); }
 
     await flip(false);
     await notices.filter({ hasText: id }).waitFor();
     await notices.filter({ hasText: firstId }).waitFor();
+    await Promise.all([...tools, command, output].map(row => row.waitFor()));
+    await group.click();
+    await chat.locator(".chat-msg.tool").filter({ hasText: "group-first" }).waitFor();
     await chat.getByText(reply, { exact: true }).waitFor();
+
+    fs.appendFileSync(`${records}/typing.jsonl`, tool("echo other-pane"));
+    await openChat(p, typing, 8);
+    const otherTool = chat.locator(".chat-row-tool").filter({ hasText: "other-pane" });
+    await otherTool.waitFor();
+    await flip(true);
+    await otherTool.waitFor({ state: "detached" });
+    await chat.getByText("앞선 요청", { exact: true }).waitFor();
     assert.deepEqual(client.errors, []);
   } finally {
     await p.context().close();
