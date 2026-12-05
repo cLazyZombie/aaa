@@ -366,9 +366,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Task { cmd: TaskCmd::Queue } => {
             front(json, FrontRequest::TaskQueue { project: project_or_here(None)?, action: aaa_proto::QueueOp::List })
         }
-        Cmd::Task { cmd: TaskCmd::Reserve { task, block, profile, account, after, auto_merge, user_request } } => {
+        Cmd::Task { cmd: TaskCmd::Reserve { task, block, profile, account, after, auto_mode, user_request } } => {
             let project = project_or_here(None)?;
-            auto_merge_first(&project, &task, auto_merge.as_deref(), user_request)?;
+            thread_auto_mode_first(&project, &task, auto_mode.as_deref(), user_request)?;
             let response = front_call(FrontRequest::ThreadStartPreview {
                 project: project.clone(),
                 from_task: task.clone(),
@@ -421,8 +421,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Task { cmd } => {
             use aaa_proto::TaskOp;
             let mut user_request = None;
-            // 할 일을 쓴 뒤 자동 병합을 정한다(새 할 일은 제목으로 찾는다)
-            let mut after_merge = None;
+            // 할 일을 쓴 뒤 auto mode를 정한다(새 할 일은 제목으로 찾는다)
+            let mut after_mode = None;
             let mut ops = Vec::new();
             let op = match cmd {
                 TaskCmd::List
@@ -447,11 +447,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     before,
                     thread,
                     repo,
-                    auto_merge,
+                    auto_mode,
                     user_request: reason,
                 } => {
-                    if let Some(mode) = auto_merge {
-                        after_merge = Some((title.clone(), mode, reason));
+                    if let Some(mode) = auto_mode {
+                        after_mode = Some((title.clone(), mode, reason));
                     }
                     let task = TaskOp::Add {
                         list,
@@ -482,7 +482,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 }
                 TaskCmd::Edit {
                     user_request: reason,
-                    auto_merge,
+                    auto_mode,
                     task,
                     block,
                     title,
@@ -514,12 +514,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
                         && repo.is_none()
                         && !done
                         && !undone;
-                    if let Some(mode) = auto_merge {
+                    if let Some(mode) = auto_mode {
                         if only_merge {
                             let project = project_or_here(None)?;
-                            return front(json, auto_merge_request(project, task, &mode, reason));
+                            return front(json, thread_auto_mode_request(project, task, &mode, reason));
                         }
-                        after_merge = Some((task.clone(), mode, reason.clone()));
+                        after_mode = Some((task.clone(), mode, reason.clone()));
                     }
                     user_request = reason;
                     let at = task_at_block(&task, block);
@@ -597,9 +597,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 FrontRequest::TaskEdit { project: project_or_here(None)?, ops, base_sha256: None, user_request },
             )?;
             if code == ExitCode::SUCCESS
-                && let Some((task, mode, reason)) = after_merge
+                && let Some((task, mode, reason)) = after_mode
             {
-                auto_merge_first(&project_or_here(None)?, &task, Some(&mode), reason)?;
+                thread_auto_mode_first(&project_or_here(None)?, &task, Some(&mode), reason)?;
             }
             Ok(code)
         }
@@ -793,7 +793,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                         over_limit,
                         user_request,
                         ignore_reservation,
-                        auto_merge,
+                        auto_mode,
                         holds,
                         project,
                         title,
@@ -818,17 +818,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     if task_file.as_deref() == Some("-") && summary_file.as_deref() == Some("-") {
                         anyhow::bail!("--task-file과 --summary-file을 둘 다 표준 입력(-)으로 줄 수 없다");
                     }
-                    if user_request.is_some() && !over_limit && !ignore_reservation && auto_merge.is_none() {
-                        anyhow::bail!("--user-request는 --over-limit·--ignore-reservation·--auto-merge와 함께 쓴다");
+                    if user_request.is_some() && !over_limit && !ignore_reservation && auto_mode.is_none() {
+                        anyhow::bail!("--user-request는 --over-limit·--ignore-reservation·--auto-mode와 함께 쓴다");
                     }
                     let task = task_text(task_file.as_deref())?;
                     let summary = summary_file.as_deref().map(|f| file_text(f, "요약 파일")).transpose()?;
                     let kind = kind.map(|k| if k == "dir" { ThreadKind::Dir } else { ThreadKind::Worktree });
                     let project = project_or_here(project)?;
-                    // 할 일에서 띄우면 먼저 정한다(시작 뒤 brief가 지금 값을 싣는다). 제목으로 띄우면 host가 만든 할 일에 시작 뒤 정한다
-                    let merge_after = match (&from_task, auto_merge) {
+                    // 할 일에서 띄우면 먼저 정한다(시작 뒤 brief가 지금 값을 싣는다). 제목으로 띄우면 시작 뒤 thread에 정한다
+                    let mode_after = match (&from_task, auto_mode) {
                         (Some(t), Some(mode)) => {
-                            auto_merge_first(&project, t, Some(&mode), user_request.clone())?;
+                            thread_auto_mode_first(&project, t, Some(&mode), user_request.clone())?;
                             None
                         }
                         (None, Some(mode)) => Some((mode, user_request.clone())),
@@ -869,12 +869,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
                             None => req,
                         }
                     };
-                    return with_summary(json, req, project, None, summary, merge_after);
+                    return with_summary(json, req, project, None, summary, mode_after);
                 }
-                ThreadCmd::AutoMerge { thread, mode, user_request } => {
+                ThreadCmd::AutoMode { thread, mode, user_request } => {
                     let project = project_or_here(None)?;
                     match mode {
-                        Some(mode) => auto_merge_request(project, thread, &mode, user_request),
+                        Some(mode) => thread_auto_mode_request(project, thread, &mode, user_request),
                         None => FrontRequest::ThreadShow { project, thread },
                     }
                 }

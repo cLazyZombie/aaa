@@ -2,7 +2,7 @@ import { logIgnoredFailure } from "./errorDiagnostic.ts";
 import { ResponsibilityBadge } from "./ResponsibilityBadge";
 import { ThreadLimitBadge } from "./ThreadLimitBadge";
 import { ThreadStageBadge } from "./ThreadStageBadge";
-import { AutoMergeMark } from "./AutoMerge";
+import { ThreadAutoModeMark } from "./ThreadAutoMode";
 import { FastMark } from "./FastMark";
 // 왼쪽 목록(herdr-web-ui MachineSidebar·Sidebar·AgentSidebar, aa624cb). 모양(class)과 CSS는 참고 것을 그대로 쓴다(herdr/*.css).
 // 패널 넷(활동 막대가 하나를 고른다, plan §8.240·§8.258·§8.280): 「작업」은 coordinator → 작업 공간(저장소) 폴더 → thread 줄(둘째 줄 왼쪽
@@ -1056,10 +1056,10 @@ function ThreadChips({ t, running }: { t: ThreadView; running: boolean }) {
   const slow = t.responsibility != null && t.responsibility.state !== "launcher";
   // fast mode는 지금 도는 agent의 것만: 끝난 실행의 마지막 관측은 카드 「최근 확인 모델」에만 남는다
   const speed = running ? t.speed : null;
-  if (!slow && !t.stage && !t.over_limit && !t.auto_merge && !speed) return null;
+  if (!slow && !t.stage && !t.over_limit && !t.auto_mode && !speed) return null;
   return (
     <span className="thread-chips">
-      <ResponsibilityBadge value={t.responsibility} /><ThreadLimitBadge start={t.over_limit} /><ThreadStageBadge stage={t.stage} /><AutoMergeMark on={t.auto_merge} /><FastMark speed={speed} />
+      <ResponsibilityBadge value={t.responsibility} /><ThreadLimitBadge start={t.over_limit} /><ThreadStageBadge stage={t.stage} /><ThreadAutoModeMark on={t.auto_mode} /><FastMark speed={speed} />
     </span>
   );
 }
@@ -1079,7 +1079,7 @@ function ThreadRow({ t, online, machine, twoLine, ...props }: SidebarProps & { t
   const limited = tone === "limited" ? <UsageLimited untilMs={t.limited_until_ms} now={now} /> : null;
   // 머신은 트리 단계가 아니라 둘째 줄 오른쪽 글자로(plan §8.195), 끊겼으면 「이름 끊김」
   const machineName = machine?.name ?? t.machine;
-  const tooltip = [`${t.project}/${t.id}`, t.title, line, t.auto_merge ? "자동 병합 on" : "", `${t.profile}@${machineName}`, t.branch].filter(Boolean).join("\n");
+  const tooltip = [`${t.project}/${t.id}`, t.title, line, t.auto_mode ? "auto mode on" : "", `${t.profile}@${machineName}`, t.branch].filter(Boolean).join("\n");
   // 줄은 그 thread의 agent pane을 연다(herdr-projects: thread는 자기 agent 줄). pane이 없으면 보고서
   const open = () => (paneOpen && pane ? props.onPane(pane.id) : props.onThread(t));
   const rows = useRows();

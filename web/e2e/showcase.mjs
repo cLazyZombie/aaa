@@ -353,12 +353,7 @@ async function readmeMedia(t1) {
     await page.getByTestId("chat-toggle").waitFor();
     if (!(await page.getByTestId("chat").count())) await page.getByTestId("chat-toggle").click();
     await page.getByText("세 작업으로 나눴습니다.", { exact: false }).waitFor();
-    await page.locator('.term-head [data-testid="more"]').click();
-    await page.getByTestId("auto-mode-menu").click();
-    await page.getByTestId("auto-mode-switch").waitFor();
     await save(page, "auto-mode.png");
-    aaa("project", "auto-mode", "off");
-    await page.getByRole("button", { name: "auto mode 요약 닫기" }).click();
     await page.getByTestId("activity-automations").click();
     await page.getByTestId("automation-shop-daily-review").click();
     await page.getByTestId("automation-detail").waitFor();

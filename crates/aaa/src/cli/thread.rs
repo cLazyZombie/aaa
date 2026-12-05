@@ -36,16 +36,16 @@ pub(super) struct ThreadStartArgs {
     /// 사용자가 직접 실행 한도를 무시하고 시작한다(자동 시작·예약에는 쓰지 않는다)
     #[arg(long)]
     pub(super) over_limit: bool,
-    /// coordinator가 해당 task를 강제 시작하거나 자동 병합을 바꾸라는 사용자 지시 근거를 남긴다(--over-limit·--auto-merge·
+    /// coordinator가 해당 task를 강제 시작하거나 auto mode를 바꾸라는 사용자 지시 근거를 남긴다(--over-limit·--auto-mode·
     /// --ignore-reservation과 함께)
     #[arg(long)]
     pub(super) user_request: Option<String>,
     /// 다른 일이 독점 예약한 머신에도 시작한다(사용자, 또는 --user-request를 준 coordinator)
     #[arg(long)]
     pub(super) ignore_reservation: bool,
-    /// 시작하며 이어진 할 일의 자동 병합을 정한다(on: `[병합 준비됨]` 뒤 coordinator가 묻지 않고 착지 창)
+    /// 시작하며 thread auto mode를 정한다(on: 일반 질문 자동 판단 + `[병합 준비됨]` 뒤 묻지 않고 착지 창)
     #[arg(long, value_parser = ["on", "off"])]
-    pub(super) auto_merge: Option<String>,
+    pub(super) auto_mode: Option<String>,
     /// (옛 꼴의 프로젝트, 생략한다)
     #[arg(hide = true)]
     pub(super) project: Option<String>,
@@ -278,13 +278,13 @@ pub(super) enum ThreadCmd {
         #[arg(long)]
         cancel: bool,
     },
-    /// 이어진 할 일의 자동 병합을 켜고 끈다(생략하면 지금 값). on이면 `[병합 준비됨]` 뒤 coordinator가 사용자에게 묻지 않고 착지 창을 준다.
+    /// thread(또는 이어진 할 일)의 auto mode를 켜고 끈다(생략하면 지금 값). on이면 일반 질문 자동 판단 + `[병합 준비됨]` 뒤 묻지 않고 착지 창을 준다.
     /// coordinator는 사용자 지시가 있을 때만 `--user-request`와 함께 쓴다
-    AutoMerge {
+    AutoMode {
         thread: String,
         #[arg(value_parser = ["on", "off"])]
         mode: Option<String>,
-        /// coordinator: 자동 병합을 바꾸라는 사용자 지시 근거(한 줄)
+        /// coordinator: auto mode를 바꾸라는 사용자 지시 근거(한 줄)
         #[arg(long, value_name = "TEXT", requires = "mode")]
         user_request: Option<String>,
     },
@@ -554,14 +554,14 @@ pub(super) fn check_summary_file(json: bool, file: &str) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// 시작 뒤 할 일(자동 병합, 작업 요약)을 이어 한다. `merge_after`는 제목으로 띄운 thread의 자동 병합(host가 만든 할 일에 둔다)
+/// 시작 뒤 할 일(auto mode, 작업 요약)을 이어 한다. `mode_after`는 제목으로 띄운 thread의 auto mode
 pub(super) fn with_summary(
     json: bool,
     req: FrontRequest,
     project: String,
     thread: Option<String>,
     summary: Option<String>,
-    merge_after: Option<(String, Option<String>)>,
+    mode_after: Option<(String, Option<String>)>,
 ) -> Result<ExitCode> {
     if let Some(text) = &summary
         && let Err(e) = aaa_host::validate_thread_summary(text)
@@ -569,11 +569,11 @@ pub(super) fn with_summary(
         return front_print(json, Err(e));
     }
     let res = front_call(req)?;
-    if let Some((mode, reason)) = merge_after {
+    if let Some((mode, reason)) = mode_after {
         match &res {
-            Ok(FrontResponse::Thread(v)) => auto_merge_first(&project, &v.id, Some(&mode), reason)?,
+            Ok(FrontResponse::Thread(v)) => thread_auto_mode_first(&project, &v.id, Some(&mode), reason)?,
             _ => eprintln!(
-                "thread가 아직 없어 자동 병합은 정하지 않았다. 시작 뒤 `aaa thread auto-merge <thread> {mode}`"
+                "thread가 아직 없어 auto mode는 정하지 않았다. 시작 뒤 `aaa thread auto-mode <thread> {mode}`"
             ),
         }
     }
@@ -598,28 +598,28 @@ pub(super) fn with_summary(
     }
 }
 
-pub(super) fn auto_merge_request(
+pub(super) fn thread_auto_mode_request(
     project: String,
     target: String,
     mode: &str,
     user_request: Option<String>,
 ) -> FrontRequest {
-    FrontRequest::AutoMergeSet { project, target, on: mode == "on", user_request }
+    FrontRequest::ThreadAutoModeSet { project, target, on: mode == "on", user_request }
 }
 
-/// 다른 명령 앞뒤에 자동 병합을 정한다. 실패하면 멈춘다(앞이면 뒤 명령을 하지 않는다). 결과는 표준 오류에 한 줄(표준 출력은 본 명령 것)
-pub(super) fn auto_merge_first(
+/// 다른 명령 앞뒤에 thread auto mode를 정한다. 실패하면 멈춘다(앞이면 뒤 명령을 하지 않는다). 결과는 표준 오류에 한 줄(표준 출력은 본 명령 것)
+pub(super) fn thread_auto_mode_first(
     project: &str,
     target: &str,
     mode: Option<&str>,
     user_request: Option<String>,
 ) -> Result<()> {
     let Some(mode) = mode else { return Ok(()) };
-    match front_call(auto_merge_request(project.to_string(), target.to_string(), mode, user_request))? {
+    match front_call(thread_auto_mode_request(project.to_string(), target.to_string(), mode, user_request))? {
         Ok(r) => {
             eprint!("{}", render_front(&r));
             Ok(())
         }
-        Err(e) => anyhow::bail!("자동 병합: {}", e.message),
+        Err(e) => anyhow::bail!("auto mode: {}", e.message),
     }
 }

@@ -100,7 +100,7 @@ impl Host {
             task,
             restart,
             summary: &summary,
-            auto_merge: self.thread_auto_merge(r),
+            auto_mode: self.thread_auto_mode(r),
         })
     }
 

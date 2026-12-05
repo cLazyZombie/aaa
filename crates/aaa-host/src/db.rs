@@ -25,7 +25,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 mod account_rename;
 pub(crate) mod agy_slot;
-mod auto_merge;
+mod auto_mode;
+pub(crate) use auto_mode::ThreadAutoModeWrite;
 mod automation_ids;
 pub(crate) mod automation_runs;
 mod design_ids;

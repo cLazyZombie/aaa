@@ -221,38 +221,38 @@ export default async function ({ page }) {
     });
     if (split.length) throw new Error(`휴대폰 폭 표 칸에서 한글 낱말이 갈렸다: ${split.join(", ")}`);
     await shot(page, "phone-report-markdown");
-    // 자동 병합(t-1968): 도는 thread는 pane 머리줄(제목 줄)의 상태 표시 왼쪽에만 있고 보고 화면에는 없다.
-    // 휴대폰 머리줄은 좁아(520px 이하, t-1987) 보고·요약·자동 병합이 「더 보기」 맨 위 항목이다: 머리줄은 화면 안이고 제목 칸이 남는다
-    await domIs(page, "보고 화면에 자동 병합 없음", () => !!document.querySelector("[data-testid='thread-view'] [data-testid='report']")
-      && !document.querySelector("[data-testid='thread-view'] [data-testid='auto-merge-switch'], [data-testid='thread-view'] [data-testid='auto-merge-badge']"));
+    // thread auto mode: 도는 thread는 pane 머리줄(제목 줄)의 상태 표시 왼쪽에만 있고 보고 화면에는 없다.
+    // 휴대폰 머리줄은 좁아(520px 이하) 보고·요약·auto mode가 「더 보기」 맨 위 항목이다: 머리줄은 화면 안이고 제목 칸이 남는다
+    await domIs(page, "보고 화면에 auto mode 없음", () => !!document.querySelector("[data-testid='thread-view'] [data-testid='report']")
+      && !document.querySelector("[data-testid='thread-view'] [data-testid='thread-auto-mode-switch'], [data-testid='thread-view'] [data-testid='auto-mode-badge']"));
     await page.locator(".thread-view .term-head").getByTestId("open-terminal").click();
     const paneHead = ".term:not([hidden]) > .term-head";
-    const merge = page.locator(paneHead).getByRole("switch", { name: "자동 병합" });
+    const autoMode = page.locator(paneHead).getByRole("switch", { name: "auto mode" });
     const phoneHead = await page.locator(paneHead).evaluate((h) => ({
       tight: h.hasAttribute("data-tight"),
-      hidden: !h.querySelector("[data-testid='auto-merge-switch']")?.getClientRects().length,
+      hidden: !h.querySelector("[data-testid='thread-auto-mode-switch']")?.getClientRects().length,
       title: h.querySelector(".term-title").getBoundingClientRect().width >= 80,
       over: [...h.children].filter((c) => c.getClientRects().length && c.getBoundingClientRect().right > window.innerWidth + 0.5).map((c) => c.className),
     }));
-    if (!phoneHead.tight || !phoneHead.hidden || !phoneHead.title || phoneHead.over.length) throw new Error(`휴대폰 머리줄 자동 병합 ${JSON.stringify(phoneHead)}`);
+    if (!phoneHead.tight || !phoneHead.hidden || !phoneHead.title || phoneHead.over.length) throw new Error(`휴대폰 머리줄 auto mode ${JSON.stringify(phoneHead)}`);
     await page.locator(paneHead).getByTestId("more").click();
-    await page.getByTestId("auto-merge-item").click();
-    await until("휴대폰 메뉴로 켠 자동 병합", () => aaa("thread", "show", "demo", t.id).auto_merge === true);
+    await page.getByTestId("auto-mode-item").click();
+    await until("휴대폰 메뉴로 켠 auto mode", () => aaa("thread", "show", "demo", t.id).auto_mode === true);
     await page.locator(paneHead).getByTestId("more").click();
-    await page.locator("[data-testid='auto-merge-item'][aria-checked='true']").waitFor();
-    await shot(page, "phone-pane-head-auto-merge");
+    await page.locator("[data-testid='auto-mode-item'][aria-checked='true']").waitFor();
+    await shot(page, "phone-pane-head-auto-mode");
     await page.keyboard.press("Escape");
     await page.setViewportSize({ width: 1280, height: 800 });
-    // 넓은 화면은 글자와 스위치가 상태 표시 바로 왼쪽이다
-    await domIs(page, "PC 머리줄 자동 병합", (sel) => {
-      const el = document.querySelector(`${sel} [data-testid='auto-merge-switch']`);
-      return el?.matches(".auto-merge-head") && el.textContent === "자동 병합" && el.parentElement?.nextElementSibling?.matches(".chip.agent, [data-testid='open-report']")
+    // 넓은 화면은 아이콘·글자와 스위치가 상태 표시 바로 왼쪽이다
+    await domIs(page, "PC 머리줄 auto mode", (sel) => {
+      const el = document.querySelector(`${sel} [data-testid='thread-auto-mode-switch']`);
+      return el?.matches(".auto-mode-head") && el.textContent === "auto mode" && el.parentElement?.nextElementSibling?.matches(".chip.agent, [data-testid='open-report']")
         && el.querySelector("[role=switch]")?.getAttribute("aria-checked") === "true";
     }, paneHead);
-    await shot(page, "desktop-pane-head-auto-merge");
-    await merge.click();
+    await shot(page, "desktop-pane-head-auto-mode");
+    await autoMode.click();
     // thread show는 꺼진 값을 싣지 않는다(기본 off)
-    await until("PC에서 끈 자동 병합", () => !aaa("thread", "show", "demo", t.id).auto_merge);
+    await until("PC에서 끈 auto mode", () => !aaa("thread", "show", "demo", t.id).auto_mode);
     // 휴대폰 머리줄의 「보고」도 「더 보기」 항목이다
     await page.setViewportSize({ width: 390, height: 844 });
     await page.locator(paneHead).getByTestId("more").click();

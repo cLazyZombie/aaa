@@ -2,7 +2,7 @@ import { ThreadFollowups } from "./ThreadFollowups";
 import { ignoredFailure } from "./errorDiagnostic.ts";
 import { ResponsibilityBadge } from "./ResponsibilityBadge";
 import { ThreadLimitBadge } from "./ThreadLimitBadge";
-import { AutoMergeBadge, AutoMergeHeadSwitch, useAutoMergeSwitchable } from "./AutoMerge";
+import { ThreadAutoModeBadge, ThreadAutoModeHeadSwitch, useThreadAutoModeSwitchable } from "./ThreadAutoMode";
 import { ThreadStageBadge } from "./ThreadStageBadge";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DeviceRole, DiffView, LibraryView, ThreadView } from "./gen/proto";
@@ -80,11 +80,10 @@ export function ThreadPanel({
   onOpenReport?: (project: string, report: string) => void;
 }) {
   const statusLabel = t.status === "starting" ? "준비 중" : t.cleanup_pending ? "정리 중" : GROUP_LABEL[t.group] ?? t.group;
-  // 자동 병합(plan §8.530): 사람이 맡긴 열린 Worker의 이어진 할 일 값. 도는 pane이 있으면 그 pane 머리줄에만 두고(t-1968 사용자
-  // 「보고에 두지 말고 제일 위쪽에」) 보고 화면에는 없다. pane이 없는 thread만 이 머리줄에서 켜고 끈다(t-1495)
-  const switchable = useAutoMergeSwitchable(t, role);
+  // 할 일·thread별 auto mode: 사람이 맡긴 열린 Worker의 값. 도는 pane이 있으면 그 pane 머리줄에만 두고 보고 화면에는 없다.
+  const switchable = useThreadAutoModeSwitchable(t, role);
   const inPane = !!onOpenPane;
-  const mergeSwitch = switchable && !inPane;
+  const modeSwitch = switchable && !inPane;
   const [lib, setLib] = useState<LibraryView | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   useEffect(() => {
@@ -190,7 +189,7 @@ export function ThreadPanel({
             {t.role === "worker" && <span data-testid="thread-review-profile"> · 검수 모델 {t.review?.profile ?? t.profile}</span>}
           </span>
         </div>
-        {mergeSwitch && <AutoMergeHeadSwitch project={t.project} target={t.id} on={!!t.auto_merge} compact={compactHead} onError={setMsg} />}
+        {modeSwitch && <ThreadAutoModeHeadSwitch project={t.project} target={t.id} on={!!t.auto_mode} compact={compactHead} onError={setMsg} />}
         <span className={`chip head-chip ${t.group}`}>
           {t.group === "working" && <span className="dot working" aria-hidden />}
           {statusLabel}
@@ -224,7 +223,7 @@ export function ThreadPanel({
           {lib && <LibraryCopyNotice files={lib.files} />}
 
           <div className="t-hero">
-            <h1><ResponsibilityBadge value={t.responsibility} /><ThreadStageBadge stage={t.stage} /><ThreadLimitBadge start={t.over_limit} />{!mergeSwitch && !inPane && <AutoMergeBadge on={t.auto_merge} />}{t.title}</h1>
+            <h1><ResponsibilityBadge value={t.responsibility} /><ThreadStageBadge stage={t.stage} /><ThreadLimitBadge start={t.over_limit} />{!modeSwitch && !inPane && <ThreadAutoModeBadge on={t.auto_mode} />}{t.title}</h1>
             {t.over_limit && <p className="muted" data-testid="thread-over-limit-origin">{t.over_limit.actor} · {new Date(t.over_limit.at_ms).toLocaleString()}{t.over_limit.user_request && ` · 사용자 지시: ${t.over_limit.user_request}`}</p>}
             <div className="t-meta">
               {t.account && <span data-testid="thread-account">계정 {t.account}</span>}

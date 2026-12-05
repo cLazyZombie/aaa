@@ -190,10 +190,6 @@ impl Host {
             .inspect_err(|error| aaa_common::diagnostic::observe(error, "thread 개수 관측 실패 뒤 기존 0 표시"))
             .unwrap_or(0);
         ProjectView {
-            auto_mode: self.auto_mode(name).unwrap_or_else(|e| {
-                tracing::error!("auto mode 상태 읽기 실패: {}", e.message);
-                Default::default()
-            }),
             name: name.to_string(),
             path: dir.to_string_lossy().to_string(),
             threads,

@@ -1,5 +1,6 @@
 import { AsksReload } from "./asksReload";
 import { AutoDecisionCard, useAutoMode } from "./AutoMode";
+import { AutoModeIcon } from "./ThreadAutoMode";
 import { ignoredFailure } from "./errorDiagnostic.ts";
 import { ListId } from "./ListId";
 // 「답할 것」(plan §8.345, 사용자 결정 10-21 1B·1A 2B): 사이드바 패널(AsksPanel)에 답할 것·답한 것 목록, 본문(AsksView)에 고른 것
@@ -9,7 +10,7 @@ import { ListId } from "./ListId";
 // 고른 답·때·기기)과 「그때 보고」를 보인다. 질문 카드 꼴은 화면 선택 창 카드(PromptCard, herdr-web-ui)를 따른다.
 import { QuestionReports } from "./QuestionReports";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
-import { Check, ChevronRight, CircleQuestionMark, ListChecks, Lock, Maximize2, MessageSquareReply, PenLine, Send, Trash2, Bot, X, Zap } from "lucide-react";
+import { Check, ChevronRight, CircleQuestionMark, ListChecks, Lock, Maximize2, MessageSquareReply, PenLine, Send, Trash2, Bot, X } from "lucide-react";
 import type { TaskAttentionAction, TaskView, AutoDecision, AskRecord, FrontResponse, ImplementationModel, OwnerChoice, ThreadQuestion, ThreadQuestions, ThreadView, UserRequestView } from "./gen/proto";
 import { ApiError, call, onAsksChanged, startAnswerTiming, type AnswerTiming } from "./api";
 import { Markdown, MarkdownImageContext, MarkdownAttachmentContext } from "./Markdown";
@@ -86,7 +87,7 @@ export function AsksPanel({
   // 자동 답변을 뺀 뒤 50줄씩 표시한다. 원문 페이지의 바이트 경계와 목록 행 수는 독립이다.
   const done = answerIndex(data).filter(shown);
   const autoRow = (d: AutoDecision) => <button type="button" className={`ask-row is-auto${selected === `a:${d.id}` ? " is-selected" : ""}`} key={d.id} data-testid="auto-decision-row" data-key={`a:${d.id}`} onClick={() => onPick(`a:${d.id}`)}>
-    <span className="ask-row-mark"><Zap /></span><span className="ask-row-text"><span className="ask-row-title">{d.question.id} {d.question.text} → {d.choice}</span><span className="ask-row-meta">{d.outcome === "answered" ? (d.reviewed ? "확인함" : "자동 결정") : "전달 확인 필요"} · {when(d.at_ms)}</span></span>
+    <span className="ask-row-mark"><AutoModeIcon /></span><span className="ask-row-text"><span className="ask-row-title">{d.question.id} {d.question.text} → {d.choice}</span><span className="ask-row-meta">{d.outcome === "answered" ? (d.reviewed ? "확인함" : "자동 결정") : "전달 확인 필요"} · {when(d.at_ms)}</span></span>
   </button>;
   return (
     <div className="asks-panel" data-testid="asks-panel">
@@ -921,7 +922,7 @@ export function useAsksData(): { data: AsksData | null; put: (r: FrontResponse) 
         // 이전 쪽을 남겼으면 그 다음 cursor를 그대로 쓴다
         const autoNext = autoDecisions.length > fresh.length ? old?.autoNext : r.auto_next;
         return { requests: r.requests, done: r.done_index ? mergeAskPage(old?.done ?? [], r.done, r.done_index) : r.done,
-          index: r.done_index, doneNext: r.done_next, keepDays: r.keep_days, autoMode: r.auto_mode, autoDecisions, autoExceptions: r.auto_exceptions, autoNext };
+          index: r.done_index, doneNext: r.done_next, keepDays: r.keep_days, autoDecisions, autoExceptions: r.auto_exceptions, autoNext };
       });
     } else if (r.kind === "auto_decisions") {
       setData(old => old ? { ...old, autoDecisions: mergeAuto(r.decisions, old.autoDecisions) } : old);

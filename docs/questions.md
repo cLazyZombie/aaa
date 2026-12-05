@@ -107,14 +107,16 @@ thread의 Follow-ups와 coordinator의 `question answered` 본문은 질문 번�
 요약은 `1A+의견 2직접`, 본문은 `1번 직접 쓴 답(의견): …`·`2번 직접 쓴 답: …` 꼴이다.
 inbox 요약에도 `1A + 의견: …`·`2 직접: …` 원문을 붙인다. 기존 300자 상한을 넘는 글은 본문에서 끝까지 읽는다.
 
-## coordinator auto mode
+## thread auto mode와 자동 결정
 
-coordinator 머리의 ⋯ 메뉴에서 `auto mode 켜기`를 누른다. CLI는 `aaa project auto-mode on|off`이며,
-값 없이 부르면 상태를 읽는다. 모드 변경은 사람의 웹 조작 기기·세션 밖 CLI만 가능하다.
-프로젝트별 host 상태라 host·coordinator 재시작에도 유지되고 사용자가 끌 때까지 계속된다.
-입력창의 AUTO 스위치, 상태줄의 「눌러서 끄기」, 머리 메뉴에서 바로 끈다. 끌 때 이번 실행의 기간과 결정 수를 한 번 표시한다.
+프로젝트 단위 coordinator auto mode와 옛 「자동 병합」은 없어지고, 할 일·thread별 `auto mode`로 통합되었다.
+웹(할 일 상세·예약·시작 확인·thread 머리줄 스위치)이나 CLI(`aaa task add|edit|reserve … --auto-mode on|off`,
+`aaa thread auto-mode <thread> on|off`, `aaa thread start --auto-mode on|off`)로 켠다.
+사용자가 직접 조작하거나, coordinator가 사용자 지시를 `--user-request`로 인용할 때만 바꿀 수 있다.
+host DB가 정본이라 host·thread 재시작 뒤에도 유지된다.
 
-해당 프로젝트의 검증된 coordinator는 다음 명령으로 일반 질문에 자동 답을 남긴다.
+auto mode가 켜진 thread는 일반 결정을 근거로 스스로 정해 `## Decisions`에 남기며 진행하고, `[병합 준비됨]`이면 coordinator가
+사용자에게 묻지 않고 착지 창을 준다. 혹시 그 thread가 일반 질문 카드를 올리면 해당 프로젝트의 검증된 coordinator가 다음 명령으로 자동 답을 남긴다.
 
 ```sh
 aaa question answer q-1000 B --auto --reason-file reason.txt
@@ -125,10 +127,10 @@ aaa question answer q-1000 B --auto --reason-file reason.txt
 `pending`은 전달 확인 필요, `failed`는 오류 원문을 확인해야 하는 상태다. 둘 다 자동으로 다시 보내지 않는다.
 일반 질문 답은 되돌릴 수 있는지 아직 알 수 없다고 표시한다. host는 후속 실행의 가역성을 추측하지 않는다.
 
-coordinator가 스스로 정한 일은 다음 형식의 JSON 파일을 `--body-file`로 준다.
+auto mode가 켜진 thread에 관해 coordinator가 스스로 정한 일은 `thread` ID를 포함한 JSON 파일을 `--body-file`로 준다.
 
 ```json
-{"question":"다음 구현 순서","answer":"입력창부터","reason":"사용자 상태를 먼저 표시","action":"구현 순서를 정함","reversible":true}
+{"thread":"t-0001","question":"다음 구현 순서","answer":"입력창부터","reason":"사용자 상태를 먼저 표시","action":"구현 순서를 정함","reversible":true}
 ```
 
 ```sh
@@ -146,7 +148,7 @@ aaa post user --data --topic auto-decision --title '구현 순서' --body-file d
 `[암호]`·`[확인창]` 표지의 질문에 자동 답을 거부한다. 실제 암호·토큰은 질문이나 파일에 쓰지 않고 전용 가림 입력칸에서 받는다.
 로그인·GUI·실기 확인·청취, 되돌릴 수 없는 삭제, force push·기록 수정·검사 우회, safety·profile·권한·시스템 설정·
 자동화 승인, 결제·구독, 외부 게시·메일, host 재시작·사용자 서비스 설치도 늘 사용자에게 묻는다.
-모드는 harness 권한을 변경하거나 사용자 전용 배포·병합 승인을 대신하지 않는다.
+모드는 harness 권한을 변경하거나 사용자 전용 배포·설정을 대신하지 않는다.
 
 ## coordinator의 카드 누락 확인
 

@@ -37,8 +37,8 @@ pub(crate) struct BriefInput<'a> {
     pub restart: bool,
     /// coordinator가 쓴 작업 요약(`threads/<id>.summary.md`, 표지 줄 뺀 글). 없으면 빈 글
     pub summary: &'a str,
-    /// 이어진 할 일의 자동 병합(brief를 만들 때의 값, plan §8.530)
-    pub auto_merge: bool,
+    /// 할 일·thread별 auto mode(brief를 만들 때의 값, FRONT_API 1.201)
+    pub auto_mode: bool,
 }
 
 /// thread 규칙(herdr-projects `skill/THREAD.md`를 옮김). 「aaa에서」는 aaa가 보고를 host로 복사하고 세션 안 CLI를 보기만으로
@@ -58,7 +58,9 @@ pub(crate) const THREAD_GUIDE: &str = "\
 ## 시작할 때 묻기
 
 할 일과 코드·기획을 짧게 훑고, 결과를 바꿀 만큼 모호한 것만 구현 전에 한 번 모아 묻는다. 코드·기획·memory로 알 수 있거나
-관례대로 정하면 되는 것은 묻지 않고, 물을 것이 없으면 바로 진행한다. 보고 첫 줄을 `[결정 필요] 질문 N개: <한 줄 요약>`으로
+관례대로 정하면 되는 것은 묻지 않고, 물을 것이 없으면 바로 진행한다. 위 머리의 auto mode가 on이면 일반 결정(구현·구조·스타일 등)은
+코드·기획·memory 근거로 스스로 정하고 보고의 `## Decisions`에 남기며 멈추지 않고 진행한다(사용자 전용 예외인 비밀값·로그인·실기 확인·
+되돌릴 수 없는 삭제·force push·외부 공개·safety·profile·권한·`[사람]` 질문만 질문 카드로 묻는다). 보고 첫 줄을 `[결정 필요] 질문 N개: <한 줄 요약>`으로
 쓰고 `## Questions`를 아래 꼴로 적은 뒤 멈춘다. 답은 「보고의 질문에 대한 사용자 답(1A 2B)」 메시지로 온다.
 「보고의 질문에 대한 사용자 답 정정(1A→1B)」은 앞 답을 대신한다: 앞 답으로 한 일을 고친 답에 맞추거나 되돌리고 보고에 적는다.
 harness의 pane 안 질문 창(예: Claude Code AskUserQuestion)으로 묻지 않는다. 어느 harness든 보고로 묻는다.
@@ -117,7 +119,7 @@ harness의 pane 안 질문 창(예: Claude Code AskUserQuestion)으로 묻지 �
 
 ## 착지
 
-병합·push는 착지 창을 받은 뒤에만 한다(자동 병합 값은 위 머리에 있고 thread는 바꾸지 않는다). 착지 병합 첫 줄은
+병합·push는 착지 창을 받은 뒤에만 한다(auto mode 값은 위 머리에 있고 thread는 바꾸지 않는다). 착지 병합 첫 줄은
 `병합: <요약> (t-NNNN)`으로 끝낸다. 로컬 필수 검증과 main push 뒤 GitHub CI를 기다리지 않고 바로 보고한다(CI는 host가 본다).
 착지 결과는 첫 단락 끝 한 줄 `착지: main 1a2b3c4d · push함 · 실패 없음`이다(실패가 있었으면 무엇이 왜 실패했고 어떻게
 했는지 한 줄 더).
@@ -262,10 +264,10 @@ fn brief_header(input: &BriefInput) -> String {
         let list: Vec<String> = groups.iter().map(|(m, names)| format!("{m}({})", names.join("·"))).collect();
         out.push_str(&format!("- 다른 머신의 저장소: {}\n", list.join(", ")));
     }
-    out.push_str(if input.auto_merge {
-        "- 자동 병합: on(병합 준비되면 사용자에게 묻지 않고 착지 창)\n"
+    out.push_str(if input.auto_mode {
+        "- auto mode: on(일반 결정은 근거로 스스로 정해 `## Decisions`에 남기고 진행, 사용자 전용 예외만 질문, 병합 준비되면 묻지 않고 착지 창)\n"
     } else {
-        "- 자동 병합: off(병합은 사용자 승인 뒤 착지 창)\n"
+        "- auto mode: off(모호한 결정은 `## Questions`로 묻고, 병합은 사용자 승인 뒤 착지 창)\n"
     });
     out
 }
@@ -364,11 +366,11 @@ mod tests {
             task: "Do the thing.",
             restart: true,
             summary: "# 목표\n지금 목표",
-            auto_merge: true,
+            auto_mode: true,
         };
         let brief = compose_brief(&input);
         let pos = |needle: &str| brief.find(needle).unwrap_or_else(|| panic!("없다 {needle}"));
-        // 머리가 맨 앞이다: 이름, 목표, 이 머신 저장소의 경로, 다른 머신 저장소의 이름, 자동 병합
+        // 머리가 맨 앞이다: 이름, 목표, 이 머신 저장소의 경로, 다른 머신 저장소의 이름, auto mode
         assert!(
             brief.starts_with(
                 "# aaa\n\n- 이름: Demo (`demo`)\n- 목표: Ship it\n- 저장소:\n  - /srv/app\n  - /srv/web\n"
@@ -376,7 +378,7 @@ mod tests {
             "{brief}"
         );
         assert!(brief.contains("- 다른 머신의 저장소: host(lib), win(tool)\n"), "{brief}");
-        assert!(pos("- 자동 병합: on(") < pos("# thread brief"), "지금 값이 머리에 있다");
+        assert!(pos("- auto mode: on(") < pos("# thread brief"), "지금 값이 머리에 있다");
         assert!(pos("# thread brief") < pos("앞서 시도한 것"));
         assert!(pos("앞서 시도한 것") < pos("Always run the tests."));
         assert!(pos("Always run the tests.") < pos("# Memory"));
@@ -448,12 +450,14 @@ mod tests {
             task: "t",
             restart: false,
             summary: "",
-            auto_merge: false,
+            auto_mode: false,
             ..input
         });
         assert!(!fresh.contains("앞서 시도한 것"));
         assert!(!fresh.contains("# 지금 범위"));
-        assert!(fresh.contains("- 자동 병합: off(병합은 사용자 승인 뒤 착지 창)\n"));
+        assert!(
+            fresh.contains("- auto mode: off(모호한 결정은 `## Questions`로 묻고, 병합은 사용자 승인 뒤 착지 창)\n")
+        );
         assert!(fresh.starts_with("# aaa\n\n- 이름: `demo`\n- 목표: (정하지 않음)\n- 저장소: (없음)\n"), "{fresh}");
         assert!(fresh.contains("`/root/demo/uploads` (host 머신에만 있다. 네 머신으로 복사되지 않는다)"));
         assert!(!fresh.contains("task 첨부"));
@@ -506,7 +510,7 @@ mod tests {
             task: "t",
             restart: false,
             summary: "",
-            auto_merge: false,
+            auto_mode: false,
         };
         let brief = compose_brief(&input);
         assert!(brief.contains("## memory/rules.md\n\n공통 규칙\n"), "{brief}");

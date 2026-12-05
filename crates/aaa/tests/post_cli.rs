@@ -107,7 +107,6 @@ async fn local_post_distinguishes_first_reply_from_request_timeout() {
                             panic!("프로젝트 목록 요청이 없다")
                         };
                         let projects = vec![ProjectView {
-                            auto_mode: Default::default(),
                             name: "demo".into(),
                             path: "demo".into(),
                             threads: 0,

@@ -364,11 +364,9 @@ impl Host {
                 let (decisions, next) = self.auto_decision_page(&project, before.as_deref(), id.as_deref())?;
                 Ok(FrontResponse::AutoDecisions { decisions, next })
             }
-            FrontRequest::AutoModeGet { project } => {
-                self.project_dir(&project)?;
-                self.auto_mode(&project).map(FrontResponse::AutoMode)
+            FrontRequest::AutoModeGet { .. } | FrontRequest::AutoModeSet { .. } => {
+                Err(err(ErrorCode::BadRequest, "프로젝트 auto mode는 없어졌다. 할 일·thread별 auto mode를 쓴다"))
             }
-            FrontRequest::AutoModeSet { project, on } => self.auto_mode_set(&project, on, actor),
             FrontRequest::QuestionAutoAnswer { project, id, choice, text, reason } => {
                 self.auto_answer(&project, &id, choice, text, reason, actor).await
             }
@@ -740,8 +738,11 @@ impl Host {
             FrontRequest::ThreadStop { project, thread } => {
                 self.thread_stop(&project, &thread, actor).await.map(Box::new).map(FrontResponse::Thread)
             }
-            FrontRequest::AutoMergeSet { project, target, on, user_request } => {
-                self.auto_merge_set(&project, &target, on, user_request, actor)
+            FrontRequest::AutoMergeSet { .. } => {
+                Err(err(ErrorCode::BadRequest, "자동 병합은 없어졌다. 할 일·thread별 auto mode를 쓴다"))
+            }
+            FrontRequest::ThreadAutoModeSet { project, target, on, user_request } => {
+                self.thread_auto_mode_set(&project, &target, on, user_request, actor)
             }
             FrontRequest::ThreadPark { project, thread, now, note, user_request, cancel } => self
                 .thread_park(&project, &thread, now, note, user_request, cancel, actor)

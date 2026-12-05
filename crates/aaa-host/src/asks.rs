@@ -402,7 +402,6 @@ impl Host {
         };
         let done = self.with_corrections(project, done);
         Ok(FrontResponse::Asks {
-            auto_mode: self.auto_mode(project)?,
             auto_decisions,
             auto_next,
             auto_exceptions: self.auto_exception_count(project)?,

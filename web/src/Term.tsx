@@ -1,6 +1,5 @@
 import { ProviderError } from "./ProviderError";
 import { recentScreenChord, standaloneWindow } from "./recentScreens.ts";
-import { AutoModeChip } from "./AutoMode";
 import { ignoredFailure, logIgnoredFailure } from "./errorDiagnostic.ts";
 import { TerminalReceiver } from "./terminalReceive";
 import { createTerminalWorker } from "./terminalWorkerFactory";
@@ -2334,7 +2333,6 @@ export function TermView({
           <span className="term-title-line">
             {agent && <AgentMark agent={agent} size={18} />}
             <strong>{title ?? (pane.name || pane.id)}</strong>
-            {pane.role === "coordinator" && <AutoModeChip />}
           </span>
           <span className="muted term-sub">
             {pane.coordinator_project && <b className="coordinator-label">coordinator</b>}

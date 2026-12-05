@@ -19,11 +19,11 @@ pub(super) enum TaskCmd {
         /// 앞 할 일(ID·제목). 모두 완료 보관된 뒤 자리 대기에 든다. 여러 값·반복 지정 가능
         #[arg(long, value_name = "ID_OR_TITLE", num_args = 1..)]
         after: Vec<String>,
-        /// 예약 전에 자동 병합을 정한다(on: `[병합 준비됨]` 뒤 coordinator가 묻지 않고 착지 창)
+        /// 예약 전에 thread auto mode를 정한다(on: 일반 질문 자동 판단 + `[병합 준비됨]` 뒤 묻지 않고 착지 창)
         #[arg(long, value_parser = ["on", "off"])]
-        auto_merge: Option<String>,
-        /// coordinator: 자동 병합을 바꾸라는 사용자 지시 근거(한 줄)
-        #[arg(long, value_name = "REASON", requires = "auto_merge")]
+        auto_mode: Option<String>,
+        /// coordinator: auto mode를 바꾸라는 사용자 지시 근거(한 줄)
+        #[arg(long, value_name = "REASON", requires = "auto_mode")]
         user_request: Option<String>,
     },
     /// 아직 시작하지 않은 예약을 취소한다(실행 중 thread는 그대로)
@@ -47,7 +47,7 @@ pub(super) enum TaskCmd {
         #[arg(long)]
         profile: Option<String>,
         /// 「할 일로 만들기」 웹 답에 저장된 모델을 새 할 일 한 건에 쓴다.
-        #[arg(long, value_name = "Q_ID", conflicts_with_all = ["profile", "machine", "review_profile", "review_account", "owner", "person", "thread", "auto_merge"])]
+        #[arg(long, value_name = "Q_ID", conflicts_with_all = ["profile", "machine", "review_profile", "review_account", "owner", "person", "thread", "auto_mode"])]
         from_question: Option<String>,
         /// agent에게 맡길 머신. 비우면 시작할 때 그 저장소가 있는 머신 중 덜 붐비는 곳
         #[arg(long)]
@@ -79,23 +79,23 @@ pub(super) enum TaskCmd {
         /// 띄울 저장소: project.toml repos 경로나 그 마지막 이름(이름으로 적는다), 또는 `작업 폴더`. 비우면 정하지 않음
         #[arg(long)]
         repo: Option<String>,
-        /// 자동 병합(기본 off). on이면 `[병합 준비됨]` 뒤 coordinator가 묻지 않고 착지 창을 준다
+        /// thread auto mode(기본 off). on이면 일반 질문 자동 판단 + `[병합 준비됨]` 뒤 묻지 않고 착지 창
         #[arg(long, value_parser = ["on", "off"])]
-        auto_merge: Option<String>,
-        /// coordinator: 자동 병합을 켜라는 사용자 지시 근거(한 줄)
-        #[arg(long, value_name = "REASON", requires = "auto_merge")]
+        auto_mode: Option<String>,
+        /// coordinator: auto mode를 켜라는 사용자 지시 근거(한 줄)
+        #[arg(long, value_name = "REASON", requires = "auto_mode")]
         user_request: Option<String>,
     },
     /// task 칸을 바꾼다(준 칸만, 나머지 줄은 바이트 그대로)
     Edit {
         /// 고칠 task ID(d-0001·ULID) 또는 제목(대소문자 무시)
         task: String,
-        /// 사용자 지시로 모델·머신·검수 설정·자동 병합을 바꾸는 근거 한 줄(미기동 예약 유지)
+        /// 사용자 지시로 모델·머신·검수 설정·auto mode를 바꾸는 근거 한 줄(미기동 예약 유지)
         #[arg(long, value_name = "REASON")]
         user_request: Option<String>,
-        /// 자동 병합 on/off. on이면 `[병합 준비됨]` 뒤 coordinator가 묻지 않고 착지 창을 준다
+        /// thread auto mode on/off. on이면 일반 질문 자동 판단 + `[병합 준비됨]` 뒤 묻지 않고 착지 창
         #[arg(long, value_parser = ["on", "off"])]
-        auto_merge: Option<String>,
+        auto_mode: Option<String>,
         /// 읽은 판의 블록 hash(`task list --json`의 `block_sha256`). 주면 그 블록이 그대로일 때만 고친다(아니면 revision_conflict)
         #[arg(long, value_name = "SHA256")]
         block: Option<String>,

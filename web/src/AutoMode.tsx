@@ -1,15 +1,17 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { Check, ChevronDown, Trash2, Zap } from "lucide-react";
+import { createContext, useContext, useState, type ReactNode } from "react";
+import { Check, ChevronDown, Trash2 } from "lucide-react";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { call } from "./api";
-import type { AutoDecision, AutoMode, FrontResponse } from "./gen/proto";
+import type { AutoDecision, FrontResponse } from "./gen/proto";
 import type { AsksData } from "./asksModel";
 import { AskMarkdown } from "./AsksView";
+import { AutoModeIcon } from "./ThreadAutoMode";
 import "./AutoMode.css";
 
 type Value = {
-  mode: AutoMode | null; decisions: AutoDecision[]; exceptions: number; canControl: boolean; busy: boolean;
-  error: string | null; change: (on: boolean) => Promise<void>; open: (id?: string) => void;
+  decisions: AutoDecision[];
+  canControl: boolean;
+  open: (id?: string) => void;
   review: (id: string, answer: string | null) => Promise<void>;
   /** host 원장에서 지운다(모든 기기). `all`이면 모두 */
   forget: (ids: string[], all: boolean) => Promise<void>;
@@ -19,77 +21,18 @@ export const useAutoMode = () => useContext(Context);
 export function AutoModeProvider({ data, put, forget, canControl, onPick, children }: {
   data: AsksData | null; put: (r: FrontResponse) => void; forget: Value["forget"]; canControl: boolean; onPick: (key: string) => void; children: ReactNode;
 }) {
-  const mode = data?.autoMode ?? null;
   const decisions = data?.autoDecisions ?? [];
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const previous = useRef<AutoMode | null>(null);
-  const [summary, setSummary] = useState<AutoMode | null>(null);
-  useEffect(() => {
-    if (previous.current?.on && mode && !mode.on && mode.run === previous.current.run) setSummary(mode);
-    if (mode?.on) setSummary(null);
-    else if (mode) setSummary(old => old?.run === mode.run ? mode : old);
-    previous.current = mode;
-  }, [mode]);
   const open = (id?: string) => onPick(`a:${id ?? decisions[0]?.id ?? ""}`);
-  const change = async (on: boolean) => {
-    if (busy || !canControl) return;
-    setBusy(true); setError(null);
-    try { put(await call({ op: "auto_mode_set", project: "", on })); }
-    catch (e) { setError(e instanceof Error ? e.message : String(e)); }
-    finally { setBusy(false); }
-  };
   const review = async (id: string, answer: string | null) => {
     put(await call({ op: "auto_decision_review", project: "", id, answer }));
   };
-  return <Context.Provider value={{ mode, decisions, exceptions: data?.autoExceptions ?? 0, canControl, busy, error, change, open, review, forget }}>
-    {children}
-    {error && <div className="auto-summary auto-error" role="alert">{error}<button aria-label="auto mode 오류 닫기" onClick={() => setError(null)}>×</button></div>}
-    {summary && <div className="auto-summary" role="status" data-testid="auto-off-summary">
-      <strong>auto mode를 껐다</strong>
-      <span>{Math.floor(Math.max(0, summary.ended_ms - summary.since_ms) / 60000)}분 동안 {summary.decisions}개를 정했다</span>
-      <button onClick={() => { open(); setSummary(null); }}>보기</button>
-      <button aria-label="auto mode 요약 닫기" onClick={() => setSummary(null)}>×</button>
-    </div>}
-  </Context.Provider>;
-}
-export function AutoModeMenu({ close }: { close: () => void }) {
-  const auto = useAutoMode();
-  if (!auto?.mode || !auto.canControl) return null;
-  return <button role="menuitem" data-testid="auto-mode-menu" disabled={auto.busy} onClick={() => { close(); void auto.change(!auto.mode!.on); }}>
-    <Zap aria-hidden="true" /><span className="more-label">auto mode {auto.mode.on ? "끄기" : "켜기"}
-      {auto.mode.on && <small>{`${new Date(auto.mode.since_ms).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" })}부터 · 자동 결정 ${auto.mode.decisions}`}</small>}
-    </span>
-  </button>;
-}
-export function AutoModeChip() {
-  return useAutoMode()?.mode?.on ? <span className="auto-chip" data-testid="auto-chip">⏵⏵ AUTO</span> : null;
-}
-export function AutoModeSwitch() {
-  const auto = useAutoMode();
-  if (!auto?.mode?.on) return null;
-  return <button type="button" role="switch" aria-checked="true" aria-label="auto mode 끄기" className="auto-switch" data-testid="auto-mode-switch"
-    disabled={!auto.canControl || auto.busy} onClick={() => void auto.change(false)}>AUTO <span /></button>;
-}
-export function AutoModeStatus() {
-  const auto = useAutoMode();
-  if (!auto) return null;
-  return <>
-    {auto.mode?.on && <div className="auto-status" data-testid="auto-status">
-      <strong className="auto-status-wide">⏵⏵ auto mode on</strong><strong className="auto-status-phone">⏵⏵ auto on</strong>
-      <span className="auto-status-wide"> · 질문은 coordinator가 정함</span>
-      <span> · </span><button onClick={() => auto.open()}>자동 결정 {auto.mode.decisions}</button>
-      {auto.exceptions > 0 && <span className="auto-exceptions"> · 예외 {auto.exceptions} 기다림</span>}
-      {auto.canControl && <><span> · </span><button disabled={auto.busy} onClick={() => void auto.change(false)}>눌러서 끄기</button></>}
-    </div>}
-  </>;
+  return <Context.Provider value={{ decisions, canControl, open, review, forget }}>{children}</Context.Provider>;
 }
 export function recommendation(d: AutoDecision): string {
   if (!d.question.choices.some((c) => c.recommended)) return "추천 없음";
   return d.pick !== null && d.question.choices[d.pick]?.recommended ? "추천과 같음" : "추천과 다름";
 }
-// 대화창에는 확인하지 않은 자동 결정만 접은 한 줄로 둔다(사용자 10-28 「대화창에 계속 뜨는건」). 대화 기록에는 시각이 없어
-// 결정한 자리에 끼우지 못한다. 펼치면 줄마다 열기·확인·지우기다. 질문 화면과 같은 host 원장을 읽어 지우면 함께 빠진다.
+// 대화창에는 확인하지 않은 자동 결정만 접은 한 줄로 둔다. 펼치면 줄마다 열기·확인·지우기다.
 export function AutoDecisionLines() {
   const auto = useAutoMode();
   const [expanded, setExpanded] = useState(false);
@@ -103,7 +46,7 @@ export function AutoDecisionLines() {
   };
   return <div className="auto-lines" data-testid="auto-lines" aria-label="자동 결정 기록">
     <button type="button" className="auto-lines-toggle" data-testid="auto-lines-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-      <Zap aria-hidden="true" /><span><strong>자동으로 정함</strong> · 확인 안 함 {rows.length}</span><ChevronDown aria-hidden="true" className="auto-lines-chevron" />
+      <AutoModeIcon /><span><strong>자동으로 정함</strong> · 확인 안 함 {rows.length}</span><ChevronDown aria-hidden="true" className="auto-lines-chevron" />
     </button>
     {expanded && <div className="auto-lines-list">{rows.map((d) => <div key={d.id} className="auto-line" data-testid="auto-line" data-id={d.id}>
       <button type="button" className="auto-line-open" title={`${d.question.text} → ${d.choice}`} onClick={() => auto.open(d.id)}>
@@ -133,7 +76,7 @@ export function AutoDecisionCard({ decision: d }: { decision: AutoDecision }) {
     finally { setBusy(false); }
   };
   return <section className="prompt-card ask-card auto-card" data-testid="auto-decision-card">
-    <div className="auto-card-head"><span className="auto-decision-label"><Zap /> 자동 결정</span><span>{d.subject} · {new Date(d.at_ms).toLocaleString("ko-KR")} · {d.decided_by}</span></div>
+    <div className="auto-card-head"><span className="auto-decision-label"><AutoModeIcon /> 자동 결정</span><span>{d.subject} · {new Date(d.at_ms).toLocaleString("ko-KR")} · {d.decided_by}</span></div>
     <h3>{d.question.id} {d.question.text}</h3>
     {d.question.body && <AskMarkdown base={d.files_base}>{d.question.body}</AskMarkdown>}
     <div className="auto-choices">{d.question.choices.map((c, n) => <div key={n} className={n === d.pick ? "is-chosen" : ""}>

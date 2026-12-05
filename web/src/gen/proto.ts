@@ -3,15 +3,17 @@
 
 export type WebAnswerTiming = { trace: string, response_ms: number, render_ms: number, };
 
-export type AutoMode = { on: boolean, since_ms: number, ended_ms: number, by: string, run: number, decisions: number, };
-
 export type AutoDecision = { id: string, run: number, subject: string, question: ThreadQuestion, choice: string, pick: number | null, reason: string, action: string,
 /**
  * 답을 바꿔도 이미 실행한 작업은 host가 되돌리지 않는다. 아직 알 수 없으면 null.
  */
 reversible: boolean | null, decided_by: string, at_ms: number, outcome: string, error: string | null, reviewed: boolean, reconsideration: string | null, files_base: string | null, };
 
-export type AutoDecisionNote = { question: string, answer: string, reason: string, action: string, reversible: boolean, };
+export type AutoDecisionNote = {
+/**
+ * auto mode가 켜진 대상 thread ID(`t-NNNN`).
+ */
+thread: string, question: string, answer: string, reason: string, action: string, reversible: boolean, };
 
 export type MetricCounts = { passed: number, failed: number, skipped: number, filtered: number, unit: string, };
 
@@ -685,10 +687,10 @@ attention: string | null,
  */
 attention_evidence?: TaskAttentionEvidence,
 /**
- * 자동 병합(FRONT_API 1.143): on이면 `[병합 준비됨]` 뒤 coordinator가 사용자에게 묻지 않고 착지 창을 준다. host DB 값이며
- * 프로젝트 기본값 없이 off에서 시작한다. 옛 host는 생략한다
+ * thread별 auto mode(FRONT_API 1.201): on이면 일반 질문은 스스로 정하거나 coordinator가 자동 답하고, `[병합 준비됨]` 뒤
+ * 묻지 않고 착지 창을 준다. host DB 값이며 프로젝트 기본값 없이 off에서 시작한다. 옛 host는 생략한다.
  */
-auto_merge?: boolean, };
+auto_mode?: boolean, };
 
 export type TaskReview = { profile?: string, account?: string, };
 
@@ -1121,7 +1123,7 @@ op: number, reason: string,
  */
 latest: TaskView | null, };
 
-export type TaskAction = "add" | "update" | "delete" | "move" | "list_add" | "list_rename" | "list_merge" | "list_delete" | "list_move" | "restore" | "raw" | "auto_clean" | "completed" | "auto_merge";
+export type TaskAction = "add" | "update" | "delete" | "move" | "list_add" | "list_rename" | "list_merge" | "list_delete" | "list_move" | "restore" | "raw" | "auto_clean" | "completed" | "auto_merge" | "auto_mode";
 
 export type TaskLogEntry = { id: number, at_ms: number,
 /**
@@ -1206,7 +1208,7 @@ export type OwnerChoice = { machine: string, connected: boolean,
  */
 profiles: Array<string>, };
 
-export type ProjectContext = { auto_mode: AutoMode, auto_mode_exceptions: string,
+export type ProjectContext = { auto_mode_exceptions: string,
 /**
  * inbox를 끝내도 해제 전까지 남는 활성 post 음소거 경고
  */
@@ -1831,7 +1833,7 @@ skip_copy: boolean,
 /**
  * 집에 다 오지 않았어도 worktree를 지운다(herdr-projects `--discard-uncopied`)
  */
-discard_uncopied: boolean, } | { "op": "thread_park", project?: string, thread: string, now?: boolean, note?: string, user_request?: string, cancel?: boolean, } | { "op": "auto_merge_set", project?: string, target: string, on: boolean, user_request?: string, } | { "op": "thread_unpark", project?: string, thread: string, machine?: string,
+discard_uncopied: boolean, } | { "op": "thread_park", project?: string, thread: string, now?: boolean, note?: string, user_request?: string, cancel?: boolean, } | { "op": "auto_merge_set", project?: string, target: string, on: boolean, user_request?: string, } | { "op": "thread_auto_mode_set", project?: string, target: string, on: boolean, user_request?: string, } | { "op": "thread_unpark", project?: string, thread: string, machine?: string,
 /**
  * 다른 머신의 저장소 경로(같은 이름의 저장소가 하나뿐이면 생략)
  */
@@ -1990,7 +1992,7 @@ handled?: boolean, } | { "kind": "posts", posts: Array<PostEnvelope>,
 /**
  * 음소거된 보낸 쪽(`post unmute`에 줄 이름, FRONT_API 1.77). 옛 host는 생략한다
  */
-muted?: Array<string>, } | { "kind": "auto_mode" } & AutoMode | { "kind": "auto_merge", task_id: string, short_id?: string, thread?: string, on: boolean, changed: boolean, } | { "kind": "auto_decisions", decisions: Array<AutoDecision>, next: string | null, } | { "kind": "question_answered", id: string, complete: boolean, } | { "kind": "asks", auto_mode: AutoMode, auto_decisions: Array<AutoDecision>, auto_next: string | null, auto_exceptions: number, requests: Array<UserRequestView>, done: Array<AskRecord>, done_index?: Array<AskRecordSummary>, done_next: string | null, keep_days: number, } | { "kind": "ask_history", done: Array<AskRecord>, next: string | null, } | { "kind": "status" } & HostStatus | { "kind": "machines", machines: Array<MachineView>, } | { "kind": "panes", panes: Array<PaneView>, } | { "kind": "pane" } & PaneView | { "kind": "next", lines: Array<string>,
+muted?: Array<string>, } | { "kind": "thread_auto_mode", task_id?: string, short_id?: string, thread?: string, on: boolean, changed: boolean, } | { "kind": "auto_decisions", decisions: Array<AutoDecision>, next: string | null, } | { "kind": "question_answered", id: string, complete: boolean, } | { "kind": "asks", auto_decisions: Array<AutoDecision>, auto_next: string | null, auto_exceptions: number, requests: Array<UserRequestView>, done: Array<AskRecord>, done_index?: Array<AskRecordSummary>, done_next: string | null, keep_days: number, } | { "kind": "ask_history", done: Array<AskRecord>, next: string | null, } | { "kind": "status" } & HostStatus | { "kind": "machines", machines: Array<MachineView>, } | { "kind": "panes", panes: Array<PaneView>, } | { "kind": "pane" } & PaneView | { "kind": "next", lines: Array<string>,
 /**
  * `line`으로 보낸 메시지
  */
@@ -2129,7 +2131,7 @@ export type Skipped = { path: string, reason: string,
  */
 lazy_size: number | null, };
 
-export type ProjectView = { auto_mode?: AutoMode, name: string, path: string, threads: number,
+export type ProjectView = { name: string, path: string, threads: number,
 /**
  * FRONT_API 1.33. 옛 host는 보내지 않는다(active)
  */
@@ -2258,9 +2260,9 @@ over_limit?: ThreadLimitOverride, profile_changes?: Array<ThreadProfileChange>,
  */
 park?: ThreadPark,
 /**
- * 이어진 할 일의 자동 병합(FRONT_API 1.143). off·할 일 없는 thread·옛 host는 생략한다
+ * 할 일·thread별 auto mode(FRONT_API 1.201). off·옛 host는 생략한다
  */
-auto_merge?: boolean,
+auto_mode?: boolean,
 /**
  * thread의 다음 검수 설정. 시작할 때 할 일에서 받는다(FRONT_API 1.194).
  */

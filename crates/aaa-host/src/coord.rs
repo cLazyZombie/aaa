@@ -496,9 +496,9 @@ impl Host {
         let (lists, mut tasks) = tasks::parse_board(&text);
         self.fill_task_ids(project, &mut tasks)?;
         tasks::fill_agent(&mut tasks, &self.known_profiles(project));
-        let auto_merge = self.db.auto_merge_on(project).map_err(internal)?;
+        let auto_mode = self.db.thread_auto_mode_on(project).map_err(internal)?;
         for t in &mut tasks {
-            t.auto_merge = t.id.as_ref().is_some_and(|id| auto_merge.contains(id));
+            t.auto_mode = t.id.as_ref().is_some_and(|id| auto_mode.contains(id));
         }
         let linked: std::collections::HashSet<String> = tasks.iter().filter_map(|t| t.thread.clone()).collect();
         // 기획 대화 thread는 할 일과 잇지 않는다
@@ -1207,7 +1207,6 @@ impl Host {
         }
         let page = self.inbox(project, false, peek)?;
         Ok(ProjectContext {
-            auto_mode: self.auto_mode(project)?,
             auto_mode_exceptions: aaa_proto::AUTO_MODE_EXCEPTIONS.into(),
             post_warnings: self.post_warnings(project)?,
             project: project.to_string(),

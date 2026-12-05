@@ -1,0 +1,38 @@
+/* thread auto mode 표지는 병합 대기(초록)·병합 중(주황)·빠름(노랑)과 구별되는 청록 */
+.thread-stage.is-auto-mode { display: inline-flex; align-items: center; gap: 4px; color: #3fb8c4; background: color-mix(in srgb, #3fb8c4 14%, transparent); }
+[data-theme="light"] .thread-stage.is-auto-mode { color: #00707a; background: color-mix(in srgb, #00707a 12%, transparent); }
+.auto-mode-badge-icon { width: 12px; height: 12px; flex: none; }
+/* 「작업」 목록 줄의 아이콘 표지: 단계 표지와 같은 높이·색 */
+.auto-mode-mark { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; align-self: center; width: 1.5em; height: 1.5em; border-radius: var(--radius-sm); color: #3fb8c4; background: color-mix(in srgb, #3fb8c4 14%, transparent); }
+.auto-mode-mark svg { width: 1em; height: 1em; }
+[data-theme="light"] .auto-mode-mark { color: #00707a; background: color-mix(in srgb, #00707a 12%, transparent); }
+.auto-mode-switch { display: inline-flex; align-items: center; gap: var(--space-1); flex-wrap: wrap; }
+.auto-mode-label { font-size: var(--fs-sm); }
+.auto-mode-error { color: var(--danger-text); font-size: var(--fs-xs); flex-basis: 100%; }
+/* thread 화면 맨 윗줄: 상태 표시 왼쪽. 넓은 화면은 아이콘+글자+스위치, 휴대폰은 아이콘 단추(켜면 청록) */
+.auto-mode-head { flex: 0 0 auto; flex-wrap: nowrap; gap: var(--space-2); }
+.auto-mode-head .auto-mode-label { color: var(--text-dim); white-space: nowrap; }
+.auto-mode-head-icon { width: 14px; height: 14px; flex: none; color: var(--text-dim); }
+.auto-mode-head[data-on="true"] .auto-mode-head-icon,
+.auto-mode-head[data-on="true"] .auto-mode-label { color: #3fb8c4; }
+[data-theme="light"] .auto-mode-head[data-on="true"] .auto-mode-head-icon,
+[data-theme="light"] .auto-mode-head[data-on="true"] .auto-mode-label { color: #00707a; }
+.auto-mode-head-btn { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; }
+.auto-mode-head-btn svg { width: 16px; height: 16px; }
+.auto-mode-head-btn[aria-checked="true"],
+.auto-mode-head-btn[aria-checked="true"]:hover:not(:disabled) { color: #3fb8c4; background: color-mix(in srgb, #3fb8c4 16%, transparent); }
+[data-theme="light"] .auto-mode-head-btn[aria-checked="true"],
+[data-theme="light"] .auto-mode-head-btn[aria-checked="true"]:hover:not(:disabled) { color: #00707a; background: color-mix(in srgb, #00707a 14%, transparent); }
+.auto-mode-check { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--fs-sm); }
+.auto-mode-check-icon { width: 14px; height: 14px; flex: none; color: #3fb8c4; }
+[data-theme="light"] .auto-mode-check-icon { color: #00707a; }
+/* 할 일 상세의 속성 줄: 이름 칸(72px)·값 칸 배치를 다른 속성과 맞춘다 */
+.task-prop > .auto-mode-switch { flex: 1 1 auto; flex-wrap: nowrap; gap: var(--space-2); color: inherit; font-size: inherit; }
+.task-prop > .auto-mode-switch .auto-mode-label { flex: 0 0 72px; color: var(--text-dim); font-size: var(--fs-xs); }
+.task-prop > .auto-mode-switch .auto-mode-error { flex-basis: auto; }
+/* pane 머리줄: 실패 띠는 머리(sticky) 아래 오른쪽 끝에 떠서 터미널 칸 크기를 바꾸지 않는다 */
+.pane-auto-mode { display: inline-flex; flex: 0 0 auto; align-items: center; }
+.term-head .banner.pane-auto-mode-error { position: absolute; top: calc(100% + var(--space-2)); right: calc(var(--space-2) + var(--inset-r, 0px)); width: max-content; max-width: min(360px, calc(100vw - 2 * var(--space-2))); white-space: normal;
+  background: linear-gradient(var(--blocked-bg), var(--blocked-bg)), var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); box-shadow: 0 4px 16px rgb(0 0 0 / 0.35); }
+/* 좁은 머리줄(700px 이하): auto mode 아이콘이 있으면 상태 표시는 진행률 숫자만 두어 제목 칸을 남긴다 */
+.term-head:has(.pane-auto-mode[data-narrow]) .chip.agent.has-pct .agent-word { display: none; }

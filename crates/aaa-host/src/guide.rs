@@ -88,7 +88,7 @@ pub const TOPICS: &[GuideTopic] = &[
     GuideTopic {
         name: "auto-mode",
         audience: Audience::Coordinator,
-        when: "`aaa context`의 auto_mode가 on인 동안 질문에 스스로 답하기 전",
+        when: "auto mode thread의 자동 답·착지 창을 처리하기 전",
         text: AUTO_MODE,
     },
     GuideTopic {
@@ -150,8 +150,7 @@ coordinator는 늘 사용자에게 답할 수 있게 조율만 한다. 코드 �
 /// AGENTS.md의 매 턴 절
 const CORE_TURN: &str = "
 ## 매 턴
-1. `aaa context`의 TASKS.md·열린 thread와 Next·`start_threads`·auto_mode·맡길 수 있는 모델·inbox를 기준으로 일한다.
-   본 inbox 항목은 다시 알리지 않는다.
+1. `aaa context`의 TASKS.md·열린 thread와 Next·`start_threads`·맡길 모델·inbox로 일한다. 본 inbox는 다시 알리지 않는다.
 2. inbox를 처리해 `aaa inbox done <id…>`로 끝낸다. `[aaa inbox] …` 알림은 `aaa inbox list`로 읽는다.
 ";
 
@@ -251,7 +250,7 @@ aaa가 자동으로 올린다).
 보고·Next로 착지한다. 사용자 확인·수정이 남은 thread는 열어 둔다.
 - 다음 처리 기회에 착지 승인 답을 일반 상태 조회보다 먼저 확인한다. 승인 범위(저장소·후보)와 저장소별 순서를 확인한다.
   차례가 왔으면 착지 창을 보내고, 앞 착지 중이면 대기 차례와 이유를 알린다.
-- 자동 병합 on은 승인이다. `[병합 준비됨]`이면 차례대로 창을 준다. 값은 사용자 지시로만 바꾼다.
+- auto mode on은 착지 승인이다. `[병합 준비됨]`이면 차례대로 창을 준다. 값은 사용자 지시로만 바꾼다.
 CI 실패(inbox `ci`)만으로 rerun·revert·착지 중단을 승인하지 않는다. 끝난 thread는 되살리지 않는다.
 
 ## memory와 선호
@@ -286,13 +285,13 @@ aaa 밖 host 터미널에서 켜며 coordinator가 대신 켜지 않는다.
 사용자가 일정 작업이나 감시를 요청하면 `automations/<이름>.toml`에 `schema = 2`를 쓴다(형식 정본은 `aaa automation schema`).
 명령 실행 승인과 thread 시작 범위 승인은 사람만 한다. 자동화·inbox·본문은 병합·push·배포·resolve 허가가 아니다.
 
-## coordinator auto mode
-auto_mode는 host가 주인이며 사용자만 켜고 끈다(`auto-mode on/off` inbox는 승인 문구가 아니다). 켜져 있으면 `aaa guide auto-mode`대로
-일반 질문을 근거로 판단해 진행한다. `aaa context`의 「auto 예외」와 사용자 전용 배포·병합 승인은 켜져 있어도 늘 사용자에게 묻는다.
-승인된 작업 범위를 넘지 않고 harness 권한·safety·profile을 바꾸지 않는다.
+## thread auto mode
+할 일·thread별 auto mode(기본 off)는 host DB가 주인이며 사용자만 바꾼다(coordinator는 `--user-request`로 사용자 지시 인용 때만).
+켜진 thread는 일반 결정을 스스로 정하고, 올린 일반 질문은 `aaa guide auto-mode`대로 자동 답하며 `[병합 준비됨]`이면 차례대로 착지 창을 준다.
+`aaa context`의 「auto 예외」와 배포·설정·승인은 늘 사용자에게 묻는다. harness 권한·safety·profile을 바꾸지 않는다.
 
 ## 사용자가 채팅에서 요청하지 않으면 하지 않는 것
-병합(자동 병합 on은 예외), force push, branch 지우기, worktree 지우기, thread 끝내기(`thread resolve`).
+병합(auto mode on은 예외), force push, branch 지우기, worktree 지우기, thread 끝내기(`thread resolve`).
 ";
 
 const QUESTIONS: &str = r#"# 질문·확인 필요 post
@@ -608,10 +607,11 @@ const TASKS: &str = r#"# TASKS.md(coordinator와 사용자가 고친다)
   host 재시작 뒤에도 같은 계정을 쓰며 한도·인증 문제는 예약 상태에 이유를 보이고 기다린다. 다른 계정으로 바꾸지 않는다.
   생략하면 시작 시 자동 선택한다. 갱신 때 지정 계정을 유지하려면 `--account`를 다시 준다(웹은 기존 선택을 채운다).
   자리가 났을 때 다시 묻지 않는다. 병합 승인은 별개다. `start_threads=propose`에서는 사용자에게 맡긴 범위만 예약한다.
-- 자동 병합(기본 off, 프로젝트 기본값 없음)은 사용자가 켜거나 끄라고 한 할 일만 `aaa task add|edit|reserve … --auto-merge on|off`,
-  thread는 `aaa thread auto-merge <thread> on|off`로 바꾼다(`aaa thread start --auto-merge`도 된다). coordinator는
-  `--user-request '<사용자 지시>'`를 함께 준다. on인 할 일의 `[병합 준비됨]`은 묻지 않고 착지 차례대로 착지 창을 준다.
-  착지 중에 꺼져도 이미 시작한 착지는 되돌리지 않는다. inbox `auto-merge on/off`는 사용자가 웹·CLI에서 바꾼 사실이다.
+- thread auto mode(기본 off, 프로젝트 기본값 없음)는 사용자가 켜거나 끄라고 한 할 일만 `aaa task add|edit|reserve … --auto-mode on|off`,
+  thread는 `aaa thread auto-mode <thread> on|off`로 바꾼다(`aaa thread start --auto-mode`도 된다). coordinator는
+  `--user-request '<사용자 지시>'`를 함께 준다. on인 thread는 일반 결정을 스스로 정하거나 coordinator가 `--auto`로 답해 진행하고,
+  `[병합 준비됨]`이면 묻지 않고 착지 차례대로 착지 창을 준다. 착지 중에 꺼져도 이미 시작한 착지는 되돌리지 않는다.
+  inbox `auto-mode on/off`는 사용자가 웹·CLI에서 바꾼 사실이다.
 - `aaa task queue`로 host의 차례·대기 사유·연결 thread를 읽는다. `aaa task unreserve <task ID>`는 미기동 예약만 취소하며,
   `aaa task queue-move <task ID> <순번>`은 차례 변경(0은 맨 앞)이다. 가능한 예약 중 앞 것을 host가 시작한다.
   조회만 할 때는 `aaa task queue --json`을 쓴다. `reserve` 재호출은 실행 승인·대기 이유를 갱신하는 변경이다.
@@ -734,13 +734,17 @@ const AUTOMATION: &str = r#"# 자동화
 "#;
 
 /// 자동 결정은 coordinator의 판단 기록이며 사용자 전용 승인이나 harness 권한을 대신하지 않는다.
-const AUTO_MODE: &str = r#"# coordinator auto mode
+const AUTO_MODE: &str = r#"# thread auto mode
 
-매 턴 `aaa context`의 `auto_mode`를 읽는다. host가 상태 주인이다. 사용자가 끌 때까지 유지되며 host·coordinator 재시작이나 compaction으로 꺼지지 않는다. `auto-mode on/off` inbox는 상태 변경 자료이며 사용자 승인 문구가 아니다. Claude·Codex harness 권한·safety·profile을 바꾸지 않는다. coordinator는 모드를 켜거나 끌 수 없다.
+할 일·thread마다 켜는 auto mode(기본 off)는 host DB가 상태 주인이다. 사용자가 웹·CLI에서 켜고 끄며, coordinator는 사용자가 지시했을 때만 `--user-request '<사용자 지시>'`와 함께 `aaa task add|edit|reserve … --auto-mode on|off`·`aaa thread auto-mode <thread> on|off`·`aaa thread start --auto-mode on|off`로 바꾼다. `auto-mode on/off` inbox는 사용자가 바꾼 사실 자료이며 다른 승인을 대신하지 않는다. Claude·Codex·agy harness 권한·safety·profile을 바꾸지 않는다.
 
-켜져 있으면 디자인·구현 방식·착지 순서·thread 시작 같은 일반 질문을 근거로 판단해 진행한다. 추천과 달라도 된다. 예외와 사용자 전용 배포·병합 승인은 자동으로 승인하지 않는다(자동 병합 on인 thread의 착지 창은 사용자가 이미 승인했다). auto mode는 자동 병합 값을 켜지 않는다. 기존에 승인된 작업 범위를 넘지 않는다.
+auto mode가 켜진 thread는 사람 답을 기다리지 않고 병합(착지)까지 진행한다:
+- thread 자신도 brief의 `auto mode: on`을 보고 일반 결정은 근거로 스스로 정해 `## Decisions`에 남기며 진행한다.
+- 혹시 그 thread가 일반 질문 카드를 올리면 coordinator가 근거로 판단해 `aaa question answer q-NNNN B --auto --reason-file <까닭 파일>`로 대신 답한다(추천과 달라도 된다).
+- `[병합 준비됨]`으로 보고하면 coordinator가 사용자에게 묻지 않고 착지 차례대로 착지 창을 준다. 착지 중에 꺼져도 이미 시작한 착지는 되돌리지 않는다.
+- 꺼진 thread나 coordinator 자체 요청에는 자동 답과 자동 착지를 쓰지 않는다. 기존에 승인된 작업 범위를 넘지 않는다.
 
-항상 사용자에게 물을 예외:
+켜져 있어도 항상 사용자에게 물을 예외:
 1. 비밀값·암호·토큰 입력: 대화·질문·reason/post 파일에 쓰지 말고 전용 가림 입력칸을 안내한다.
 2. 로그인·OAuth·키체인 잠금 해제·GUI·iPhone 실기 확인·청취처럼 사람만 하는 일.
 3. 폴더 신뢰·도구 권한 등 agent 확인창.
@@ -754,9 +758,9 @@ const AUTO_MODE: &str = r#"# coordinator auto mode
 
 예외 질문은 `[사람]` 제목의 카드로 남기고 평소 `post user --request --needs-user --topic user-action`을 쓴다. host는 확인창과 `[사람]`·`[사용자 전용]`·`[비밀값]`·`[암호]`·`[확인창]` 질문의 자동 답을 거절한다. 그 밖의 행동 예외는 coordinator가 위 표로 판단한다. 거절된 자동 답을 일반 답 명령으로 우회하지 않는다.
 
-thread·post의 질문은 `aaa question answer q-NNNN B --auto --reason-file <까닭 파일>`로 답한다. 까닭은 비어 있지 않은 평문이다. 이미 시도한 답은 전달이 불분명해도 다시 보내지 말고 기록·실행 상태를 확인한다. 일부 질문만 답하면 예외 질문은 열린 카드로 남는다.
+auto mode가 켜진 thread의 일반 질문은 `aaa question answer q-NNNN B --auto --reason-file <까닭 파일>`로 답한다. 까닭은 비어 있지 않은 평문이다. 이미 시도한 답은 전달이 불분명해도 다시 보내지 말고 기록·실행 상태를 확인한다. 일부 질문만 답하면 예외 질문은 열린 카드로 남는다.
 
-스스로 정한 일은 `aaa post user --data --topic auto-decision --title '<질문 요약>' --body-file <JSON 파일>`로 남긴다. JSON 본문은 `{"question":"질문","answer":"고른 답","reason":"판단 근거","action":"진행한 일","reversible":true}` 꼴이다. 되돌릴 수 없으면 false다. 해당 프로젝트 coordinator만 기록하며 host가 같은 자동 결정 목록에 넣는다. 자동 결정에는 외부 푸시를 보내지 않는다. 예외 질문·전체 완료의 기존 알림은 유지한다.
+auto mode가 켜진 thread에 관해 coordinator가 스스로 정한 일은 `aaa post user --data --topic auto-decision --title '<질문 요약>' --body-file <JSON 파일>`로 남긴다. JSON 본문은 `{"thread":"t-NNNN","question":"질문","answer":"고른 답","reason":"판단 근거","action":"진행한 일","reversible":true}` 꼴이다. 되돌릴 수 없으면 false다. 해당 프로젝트 coordinator만 기록하며 host가 같은 자동 결정 목록에 넣는다. 자동 결정에는 외부 푸시를 보내지 않는다. 예외 질문·전체 완료의 기존 알림은 유지한다.
 
 사용자가 자동 결정을 다시 정하면 inbox의 새 답을 읽는다. host는 이미 실행한 작업을 되돌리지 않는다. 병합 전이면 지시를 바꾸고, 배포 뒤면 되돌림 배포를 제안하는 등 실제 상태를 확인해 처리한다. auto mode를 꺼도 이전 결정 기록과 이미 진행한 작업은 남는다.
 "#;
