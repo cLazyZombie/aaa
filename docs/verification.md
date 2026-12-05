@@ -81,6 +81,16 @@ macOS 런처 책임 경로를 재는 별도 `restart`와 보고서 사본의 추
 선택한 파일이나 시험 이름이 없으면 검증이 실패한다.
 
 새벽 전수 점검에는 `aaa verify` 또는 `aaa verify -- nice -n 15 bash scripts/ci-local.sh`를 사용한다.
+작업 세션에서 착지 후보나 야간 검증을 별도 checkout으로 검사할 때는 해당 커밋을 `aaa artifact verify`에 넘긴다.
+
+```sh
+aaa artifact verify <통합-SHA> -- nice -n 15 python3 scripts/verify.py landing --base <착지-시작-main-SHA>
+aaa artifact verify <확인-SHA> -- nice -n 15 bash scripts/ci-local.sh
+```
+
+실행기는 `AAA_THREAD_TMP` 아래에 detached checkout과 그 안의 target을 등록한다. 성공하면 검증 기록을
+원래 checkout의 `target/aaa-verification/`에 옮기고 생성한 checkout과 빌드 출력을 회수한다.
+검증 실패·중단, Git 변경 또는 열린 핸들이 있으면 자료가 남고 해당 작업의 잔량에 표시된다.
 이 경로와 GitHub `ci.yml`의 OS별 시험 및 브라우저 행렬은 모든 기존 owner를 실행한다.
 기본 Rust CI는 `macos-15`(Apple Silicon), `ubuntu-24.04`, `windows-2025`에서 실행한다. 웹 E2E는 세 독립 `macos-15` 러너에
 spec 단위로 나누고 각 러너에서 worker 하나로 실행한다. CI에만 실패 작업의

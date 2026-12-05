@@ -317,6 +317,7 @@ impl Host {
             let mut sandbox_notes = Vec::new();
             let mut secret_notes = Vec::new();
             let mut failed_files = Vec::new();
+            let check_artifacts = self.machine_feature(&rec.machine_id, aaa_proto::ARTIFACT_FEATURE);
             let fetch = async {
                 std::fs::create_dir_all(&tmp).map_err(internal)?;
                 for f in &snap.files {
@@ -423,6 +424,8 @@ impl Host {
             if rec.report_hash.as_ref() != Some(&snap.hash)
                 || changed
                 || self.thread_report_id(project, id, Some(&snap.hash)).is_none()
+                || (rec.copy.as_deref() == Some("failed")
+                    && rec.copy_notes.iter().any(|n| n.starts_with("보고 판 보존 실패")))
             {
                 let files = self.manifest(&dir, id);
                 let meta = crate::db::LibraryReportRow {
@@ -446,6 +449,9 @@ impl Host {
             if changed || old_manifest.is_none() || version_created {
                 // 보고서 화면 「작업 보고」(plan §8.256)
                 self.reports_bump();
+            }
+            if check_artifacts {
+                self.check_artifacts_after_copy(&rec).await;
             }
             let skipped: Vec<String> = snap.skipped.iter().map(|s| format!("{}: {}", s.path, s.reason)).collect();
             // 기억의 실패도 새 본문·완료 단계는 보존한다. 사본 실패로 남겨 마지막

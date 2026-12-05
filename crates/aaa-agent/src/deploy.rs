@@ -55,6 +55,18 @@ fn sha(path: &Path) -> Result<String, ErrorBody> {
     aaa_common::util::sha256_file(path).map_err(error)
 }
 impl Manager {
+    pub(crate) fn artifact_idle<T>(&self, run: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
+        // 후보 조회·조각 전송과 같은 순서로 잠근다. 앞 host 요청이 끊겨도 agent의 삭제와 전송은 겹치지 않는다.
+        let _stage = self.stage_gate.lock().unwrap();
+        let _gate = self.gate.lock().unwrap();
+        anyhow::ensure!(
+            self.unfinished().map_err(|e| anyhow::anyhow!(e.message))?.is_none()
+                && !self.inspecting.load(std::sync::atomic::Ordering::Acquire),
+            "배포 작업이 진행 중이다"
+        );
+        run()
+    }
+
     pub(crate) fn new(state: &Path, exe: &Path) -> anyhow::Result<Self> {
         let root = state.join("deployments");
         aaa_common::util::ensure_private_dir(&root)?;

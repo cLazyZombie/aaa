@@ -204,7 +204,7 @@ fn assess(
     }
 }
 impl Host {
-    fn load_rollout(&self, id: &str) -> Result<RolloutView, ErrorBody> {
+    pub(crate) fn load_rollout(&self, id: &str) -> Result<RolloutView, ErrorBody> {
         if !valid_id(id) {
             return Err(err(ErrorCode::BadRequest, "rollout ID 형식이 아니다"));
         }
@@ -357,6 +357,7 @@ impl Host {
         mut spec: RolloutSpec,
     ) -> Result<FrontResponse, ErrorBody> {
         // 웹 조작 기기는 빌드 머신에 이미 있는 후보만 고른다(관리 GUI W6a, 답 2A). 응답은 표시용 요약이다
+        let _artifacts = self.deploy_artifact_gate.read().await;
         let web = crate::deploy::web_controller(role, actor);
         if let Some(service) = spec.restart {
             return self.restart_rollout_start(web, actor, id, &spec.machines, service).await;

@@ -421,6 +421,12 @@ impl ResolveWhy {
 /// ticker가 한 번 판정한 뒤 `judged_ms`를 찍는다. 다시 열면 지운다(다음 끝남을 다시 판정한다)
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct TaskClean {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub artifacts: std::collections::BTreeMap<String, Vec<aaa_proto::ArtifactStatus>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub protected_worktree: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub artifact_scan: bool,
     /// 끝난 까닭(`ResolveWhy::as_str`)
     #[serde(default)]
     pub why: Option<String>,
@@ -771,6 +777,8 @@ impl Host {
             automation_trigger: r.automation_run.as_ref().and_then(|run| run.trigger.clone()),
             status: r.status,
             cleanup_pending: r.resolve_pending.is_some().then_some(true),
+            artifacts: (!r.task_clean.artifacts.is_empty())
+                .then(|| r.task_clean.artifacts.values().flatten().cloned().collect()),
             group,
             brief: r.brief,
             pane: r.pane.clone(),

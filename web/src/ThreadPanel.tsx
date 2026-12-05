@@ -1,4 +1,5 @@
 import { ThreadFollowups } from "./ThreadFollowups";
+import { ThreadArtifacts } from "./ThreadArtifacts";
 import { ignoredFailure } from "./errorDiagnostic.ts";
 import { ResponsibilityBadge } from "./ResponsibilityBadge";
 import { ThreadLimitBadge } from "./ThreadLimitBadge";
@@ -222,7 +223,6 @@ export function ThreadPanel({
         <div className="thread-col">
           {t.copy === "partial" && <div className="banner" data-testid="report-copy-partial">보고·결과물 사본에 빠진 파일이 있다.</div>}
           {lib && <LibraryCopyNotice files={lib.files} />}
-
           <div className="t-hero">
             <h1><ResponsibilityBadge value={t.responsibility} /><ThreadStageBadge stage={t.stage} /><ThreadLimitBadge start={t.over_limit} />{!mergeSwitch && !inPane && <AutoMergeBadge on={t.auto_merge} />}{t.title}</h1>
             {t.over_limit && <p className="muted" data-testid="thread-over-limit-origin">{t.over_limit.actor} · {new Date(t.over_limit.at_ms).toLocaleString()}{t.over_limit.user_request && ` · 사용자 지시: ${t.over_limit.user_request}`}</p>}
@@ -249,6 +249,7 @@ export function ThreadPanel({
               </p>;
             })}
           </div>
+          {role !== "reader" && !!t.artifacts?.length && <ThreadArtifacts items={t.artifacts} />}
           {t.automation && <section className="card" data-testid="thread-automation-origin">
             <h2>자동화 thread</h2>
             <p>자동화: {t.automation_title ?? t.automation} ({t.automation})</p>

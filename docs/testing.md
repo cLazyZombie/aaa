@@ -1,3 +1,4 @@
+- t-2584 [새 작업 산출물 수명 검증](testing-artifact-lifecycle-t-2584.md)
 - t-2581 [agy 폴더 신뢰 뒤 brief 전달 검증](testing-agy-trust-t-2581.md)
 - t-2576 [Gemini 잔량의 계정별 표시 검증](testing-gemini-usage-dedup-t-2576.md)
 - t-2577 [agy yolo 실행 검증](testing-agy-yolo-t-2577.md)

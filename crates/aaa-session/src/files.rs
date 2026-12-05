@@ -88,6 +88,8 @@ pub struct MetaFile {
     pub host_pid: u32,
     pub child_pid: Option<u32>,
     pub started_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub software: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -110,3 +112,5 @@ pub fn account_home(state: &Path, run: &str) -> anyhow::Result<PathBuf> {
     let (project, thread) = aaa_proto::account_run_parts(run).ok_or_else(|| anyhow::anyhow!("계정 작업 참조 오류"))?;
     Ok(state.join("account-runs").join(project).join(thread).join("codex-home"))
 }
+
+pub const ACCOUNT_CACHE_OWNER: &str = ".aaa-cache-owner-v1";

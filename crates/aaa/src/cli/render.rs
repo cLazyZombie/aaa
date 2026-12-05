@@ -66,6 +66,13 @@ pub(super) fn render_thread(s: &mut String, t: &aaa_proto::ThreadView) {
     for w in &t.warnings {
         let _ = writeln!(s, "경고: {w}");
     }
+    for item in t.artifacts.iter().flatten() {
+        let bytes = item.bytes.map_or_else(|| "크기 미확인".into(), |n| format!("{n} B"));
+        let at = item
+            .attempted_at_ms
+            .map_or_else(String::new, |ms| format!(" · 정리 시도 {} UTC", aaa_common::util::utc_compact(ms)));
+        let _ = writeln!(s, "산출물 {} · {bytes} · {}{at}", item.name, item.reason);
+    }
     for c in &t.profile_changes {
         let reason = c.user_request.as_ref().map(|r| format!(" · 사용자 지시: {r}")).unwrap_or_default();
         let _ = writeln!(

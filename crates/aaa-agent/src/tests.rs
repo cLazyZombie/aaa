@@ -438,7 +438,7 @@ impl Rig {
         util::ensure_private_dir(&paths.dir).unwrap();
         util::write_json(&paths.spec(), &spec).unwrap();
         // session host는 이 시험 프로세스다(살아 있다)
-        let meta = MetaFile { host_pid: std::process::id(), child_pid: None, started_at_ms: 1 };
+        let meta = MetaFile { host_pid: std::process::id(), child_pid: None, started_at_ms: 1, software: None };
         util::write_json(&paths.meta(), &meta).unwrap();
         let listener = aaa_common::ipc::LocalListener::bind(&paths.sock).unwrap();
         let gate = Arc::new(std::sync::atomic::AtomicBool::new(open));

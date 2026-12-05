@@ -288,6 +288,11 @@ build-script가 SIGKILL된 사례가 있어 `TMPDIR`나 외부 `CARGO_TARGET_DIR
 그 폴더와 worktree 등록만 지운다. 부모 폴더의 다른 파일은 보존한다. 사용할 수 없는 부모 폴더면
 temp로 우회하거나 재시도하지 않고 실패한다. 기존처럼 `--out`이 이미 있으면 거부하며, 실패 중 만든
 부분 출력은 보존하므로 provenance 없는 후보를 배포하지 않는다. 빌드 중간 파일은 실패해도 보존하지 않는다.
+
+성공한 빌드의 `retention.json`에 후보 ID·커밋·SHA·생성 파일 목록을 기록하고 해당 agent 인스턴스에 등록한다.
+미배포 후보는 생성 후 14일간 보존한다. 수동 보존은 빌드할 때 `AAA_DEPLOY_PRESERVE=1`을 주거나
+후보의 `retention.json`에서 `preserve`를 true로 바꾼다. 정기 점검은 현재판, 롤백판, 운영 세션이 쓰는 판과
+진행 중인 배포를 보호한다. 머신의 판을 확인할 근거가 부족하거나 등록 후 후보 파일이 바뀐 경우에는 회수를 보류한다.
 이 위치 선택은 macOS 서명 검사기의 오류까지 해결하지 않는다. temp 밖에서도 SIGKILL이면 최초 빌드 로그와
 해당 시각의 `log show --info --debug`에서 AMFI·syspolicyd 기록을 함께 확인한다.
 

@@ -688,7 +688,8 @@ const DEPLOY: &str = r#"# aaa 배포(사용자가 채팅에서 배포를 지시�
 thread·평가자·임의 pane·웹 기기는 이 허용을 받지 않는다. 사람은 aaa 밖 host 터미널의 deploy start에서 후보/SHA/대상을 읽고 yes로 시작한다(FRONT1.55 이상). coordinator safety를 대신 켜지 않는다. 처음 L5 반영은 기존 coordinator/설치 경로로 한다.
 자동화의 배포 제안은 commit과 빌드 안내 자료다. 제안만으로 빌드·배포를 시작하지 않는다.
 1. `scripts/deploy-build.sh <origin/main의 조상 커밋> --out <새 폴더>`로 한 번 빌드한 후보와 provenance를 받는다.
-   빌드 머신의 후보 폴더에 aaa와 provenance.json을 함께 둔다. SHA와 커밋을 보존한다.
+   빌드 머신에서 aaa와 provenance.json을 함께 둔다. retention.json의 preserve를 true로 바꾸면 수동 보존한다.
+   배포를 기다리는 새 후보는 14일 보존한다. 현재판·롤백판·운영 세션 판과 전송 중인 후보를 보호한다.
 2. `aaa deploy start --file <빌드머신>:<후보폴더>/aaa --sha256 <SHA> --commit <40자리 커밋>`으로 한 번 시작한다.
    host가 Agent link로 전체 전송·SHA/self-check를 끝낸 뒤 host → 로컬 agent → 원격 agent를 순차 갱신한다.
    source/대상에 deploy_stage.v1, 모든 대상에 rollout_recovery.v1이 필요하다. 미리 복사한 후보는 --from이다.

@@ -5,6 +5,33 @@ use super::*;
 // ───────────────────────── Agent link ─────────────────────────
 
 pub const THREAD_TEMP_FEATURE: &str = "thread_temp.v1";
+pub const ARTIFACT_FEATURE: &str = "thread_artifacts.v1";
+pub const DEPLOY_ARTIFACT_FEATURE: &str = "deploy_artifacts.v1";
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeployArtifactPins {
+    pub sha256: Vec<String>,
+    pub versions: Vec<String>,
+    pub complete: bool,
+    #[serde(default)]
+    pub deployed: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactCopy {
+    pub path: String,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactCheck {
+    pub target: ThreadTempTarget,
+    pub copies: Vec<ArtifactCopy>,
+    pub protected_worktree: Option<String>,
+    pub clean_slot: bool,
+    pub resolved: bool,
+    pub prune_account: bool,
+}
 
 /// host가 종료·사본을 확인한 한 머신의 한 작업 자리. agent가 실제 삭제 경로를 구한다.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -495,6 +522,9 @@ pub enum AgentRequest {
         targets: Vec<crate::CleanupTarget>,
     },
     ThreadTempClean(ThreadTempTarget),
+    ThreadArtifacts(ArtifactCheck),
+    DeployArtifactInventory,
+    DeployArtifactSweep(DeployArtifactPins),
     /// thread 정리: worktree를 force 없이 지우고 현재 branch 끝이 main에 포함됐음을 확인했을 때 branch를 지운다.
     /// `merged_head`: 원격 main의 조상인 branch 끝. None이면 branch를 남긴다. 확인 뒤 끝이 바뀌면 지우지 않는다.
     ThreadCleanup {
@@ -714,6 +744,17 @@ pub enum AgentRequest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AgentResponse {
+    DeployArtifactInventory(DeployArtifactPins),
+    DeployArtifactsSwept {
+        removed: u64,
+        remaining: Vec<crate::ArtifactStatus>,
+    },
+    ThreadArtifacts {
+        remaining: Vec<crate::ArtifactStatus>,
+        removed_slots: u64,
+        #[serde(default)]
+        needs_copies: Vec<ArtifactCopy>,
+    },
     ThreadTempCleaned {
         removed: u64,
     },
