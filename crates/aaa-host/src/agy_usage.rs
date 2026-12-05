@@ -5,15 +5,16 @@ use std::sync::Mutex;
 
 use aaa_common::{quota, util};
 use aaa_proto::{
-    AGY_LOGIN_FEATURE, AGY_SUBSCRIPTION_PREFIX, AGY_USAGE_ACCOUNT_FEATURE, AGY_USAGE_FEATURE, AgentRequest,
-    AgentResponse, AgyAccountMachine, AgyAccountView, AgyMachineUsage, QuotaWindow, SecretText, UsageProblem,
-    UsageWindow, UsageWindowKind,
+    AGY_LOGIN_FEATURE, AGY_SUBSCRIPTION_PREFIX, AGY_USAGE_ACCOUNT_FEATURE, AGY_USAGE_AUTH_FEATURE, AGY_USAGE_FEATURE,
+    AgentRequest, AgentResponse, AgyAccountMachine, AgyAccountView, AgyMachineUsage, InboxItem, NoticeKind, NoticeView,
+    QuotaWindow, SecretText, UsageProblem, UsageWindow, UsageWindowKind,
 };
 
 use crate::usage::{FRESH_MS, RETRY_MS, min_refresh_ms};
 use crate::{AgentConn, Host, MachineRt};
 
 const ACCOUNT_KEY_META: &str = "agy-usage-account-key-v1";
+const LOGIN_NOTICE_KIND: &str = "agy-login";
 
 #[derive(Default)]
 pub(crate) struct AgyUsage {
@@ -39,6 +40,7 @@ struct Target {
     supported: bool,
     can_login: bool,
     account_match: bool,
+    auth_evidence: bool,
     conn: Option<AgentConn>,
 }
 
@@ -56,6 +58,7 @@ impl Target {
             supported: m.features.iter().any(|f| f == AGY_USAGE_FEATURE),
             can_login: m.conn.is_some() && m.features.iter().any(|f| f == AGY_LOGIN_FEATURE),
             account_match: m.features.iter().any(|f| f == AGY_USAGE_ACCOUNT_FEATURE),
+            auth_evidence: m.features.iter().any(|f| f == AGY_USAGE_AUTH_FEATURE),
             conn: m.conn.clone(),
         })
     }
@@ -140,7 +143,11 @@ async fn read(target: &Target, conn: &AgentConn, match_key: Option<SecretText>) 
     let (account_tag, login_matches, result) = match conn.request(request).await {
         Ok(AgentResponse::AgyUsage { windows, problem, account_tag, login_matches }) => {
             let result = if let Some(problem) = problem {
-                Err(problem)
+                Err(if problem == UsageProblem::Expired && !target.auth_evidence {
+                    UsageProblem::Failed
+                } else {
+                    problem
+                })
             } else if !windows.is_empty()
                 && windows.len() <= 2
                 && windows.iter().all(|w| kind(w).is_some() && quota::valid(w))
@@ -196,17 +203,60 @@ impl Host {
         self.inner.lock().unwrap().machines.iter().filter_map(|(mid, m)| Target::new(mid, m)).collect()
     }
 
-    pub(crate) async fn refresh_agy_after_login(&self, machine: &str, generation: u64) {
-        {
-            let _refresh = self.agy_usage.refresh.lock().await;
-            let mut entries = self.agy_usage.entries.lock().unwrap();
-            if let Some(entry) = entries.get_mut(machine).filter(|entry| entry.generation == generation) {
-                entry.attempted_at = 0;
-                entry.login_matches = None;
-                entry.problem = Some(UsageProblem::Unobserved);
+    pub(crate) async fn refresh_agy_after_login(&self, machine: &str, generation: u64, signed_in: bool) {
+        self.refresh_agy_usage_for(false, Some((machine, generation, signed_in))).await;
+    }
+
+    fn agy_login_notice(&self, project: &str, target: &Target, required: bool) -> anyhow::Result<()> {
+        let key = format!("agy-login-notice:{}", target.mid);
+        if required {
+            let item = InboxItem {
+                id: util::new_id(),
+                short_id: None,
+                project: project.into(),
+                item_kind: LOGIN_NOTICE_KIND.into(),
+                subject: target.mid.clone(),
+                event: "로그인 필요".into(),
+                summary: format!(
+                    "Gemini {} · {} 로그인 필요. 설정 → 계정에서 다시 로그인한다",
+                    target.subscription, target.machine
+                ),
+                body: String::new(),
+                seen: false,
+                done: false,
+                created_at_ms: util::now_ms(),
+                done_at_ms: None,
+            };
+            // 직접 닫거나 host를 다시 시작해도 동일한 로그인 필요 상태는 한 번만 알린다.
+            if self.db.inbox_insert_marked(&item, &key, "required", false)? {
+                if !project.is_empty() {
+                    self.inbox_publish(&item);
+                }
+                self.send_notice(NoticeView {
+                    kind: NoticeKind::AgyLoginRequired,
+                    pane: None,
+                    machine: target.mid.clone(),
+                    project: (!project.is_empty()).then(|| project.to_string()),
+                    thread: None,
+                    title: format!("Gemini · {}", target.machine),
+                    agent: None,
+                    turn_ms: None,
+                    long: true,
+                    at_ms: item.created_at_ms,
+                });
             }
+        } else if self.db.meta(&key)?.is_some() {
+            if let Some(item) = self.db.inbox_latest(None, LOGIN_NOTICE_KIND, &target.mid)?.filter(|item| !item.done) {
+                if item.project.is_empty() {
+                    self.db.inbox_finish("", &item.id, util::now_ms(), None)?;
+                } else {
+                    let project = item.project.clone();
+                    self.inbox_finish(&project, vec![item], "host", false)?;
+                }
+            }
+            self.db.del_meta(&key)?;
         }
-        self.refresh_agy_usage(false).await;
+        Ok(())
     }
 
     pub(crate) fn agy_accounts(&self, show_login_command: bool) -> Vec<AgyAccountView> {
@@ -218,6 +268,7 @@ impl Host {
             let usage = target.report(&entries, now);
             let login_matches = target.conn.as_ref().and_then(|_| target.entry(&entries)?.login_matches);
             let machine = AgyAccountMachine {
+                machine_id: Some(target.mid),
                 machine: target.machine,
                 login_matches,
                 problem: usage.problem,
@@ -251,6 +302,14 @@ impl Host {
     }
 
     pub(crate) async fn refresh_agy_usage(&self, refresh: bool) -> Vec<AgyMachineUsage> {
+        self.refresh_agy_usage_for(refresh, None).await
+    }
+
+    async fn refresh_agy_usage_for(
+        &self,
+        refresh: bool,
+        after_login: Option<(&str, u64, bool)>,
+    ) -> Vec<AgyMachineUsage> {
         let _refresh = self.agy_usage.refresh.lock().await;
         let targets = self.agy_usage_targets();
         let now = util::now_ms();
@@ -258,7 +317,13 @@ impl Host {
             let entries = self.agy_usage.entries.lock().unwrap();
             targets
                 .iter()
-                .filter(|t| t.supported && t.conn.is_some() && t.entry(&entries).is_none_or(|e| due(e, now, refresh)))
+                .filter(|t| {
+                    t.supported
+                        && t.conn.as_ref().is_some_and(|conn| match after_login {
+                            Some((mid, generation, _)) => t.mid == mid && conn.generation == generation,
+                            None => t.entry(&entries).is_none_or(|e| due(e, now, refresh)),
+                        })
+                })
                 .collect()
         };
         let match_key = reads.iter().any(|t| t.account_match).then(|| self.agy_account_match_key()).and_then(|key| {
@@ -314,11 +379,28 @@ impl Host {
                         problem,
                     },
                 );
-                changed.push(target.mid.clone());
+                let notice = match problem {
+                    Some(UsageProblem::Expired) => Some(true),
+                    _ if login_matches != Some(false)
+                        && (problem.is_none() || after_login.is_some_and(|(_, _, signed_in)| signed_in)) =>
+                    {
+                        Some(false)
+                    }
+                    _ => None,
+                };
+                changed.push((target, notice));
             }
             (targets.iter().map(|t| t.report(&entries, now)).collect::<Vec<_>>(), changed)
         };
         if !changed.is_empty() {
+            let project = self.instance_project().unwrap_or_default();
+            for (target, notice) in &changed {
+                if let Some(required) = notice
+                    && let Err(error) = self.agy_login_notice(&project, target, *required)
+                {
+                    tracing::warn!(machine = %target.machine, %error, "Gemini 로그인 알림 갱신 실패");
+                }
+            }
             self.accounts_bump();
             let panes: Vec<_> = self
                 .inner
@@ -326,7 +408,10 @@ impl Host {
                 .unwrap()
                 .panes
                 .iter()
-                .filter(|(_, p)| p.info.harness.as_deref() == Some("agy") && changed.contains(&p.machine_id))
+                .filter(|(_, p)| {
+                    p.info.harness.as_deref() == Some("agy")
+                        && changed.iter().any(|(target, _)| target.mid == p.machine_id)
+                })
                 .map(|(id, _)| id.clone())
                 .collect();
             for pane in panes {
@@ -388,8 +473,12 @@ fn selection(usage: &AgyMachineUsage) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::front::agy_login::{Login, Machine};
     use aaa_common::conn::{FrameOut, frame_channel};
-    use aaa_proto::{AGENT_LINK, AgentHello, DeviceRole, FrontRequest, FrontResponse, LinkMsg, Outcome};
+    use aaa_proto::{
+        AGENT_LINK, AgentHello, AgyLoginAction, AgyLoginState, DeviceRole, FrontRequest, FrontResponse, LinkMsg,
+        Outcome,
+    };
 
     struct Temp(std::path::PathBuf);
     impl Drop for Temp {
@@ -399,14 +488,21 @@ mod tests {
     }
 
     fn connect(host: &std::sync::Arc<Host>, mid: &str, name: &str, supported: bool) -> (AgentConn, FrameOut) {
+        let supported_features =
+            [AGY_LOGIN_FEATURE, AGY_USAGE_FEATURE, AGY_USAGE_ACCOUNT_FEATURE, AGY_USAGE_AUTH_FEATURE];
+        connect_with_features(host, mid, name, if supported { &supported_features } else { &[] })
+    }
+
+    fn connect_with_features(
+        host: &std::sync::Arc<Host>,
+        mid: &str,
+        name: &str,
+        extra: &[&str],
+    ) -> (AgentConn, FrameOut) {
         let (tx, frames) = frame_channel();
         let conn = AgentConn::new(tx, host.next_gen());
         let mut features = vec![format!("{AGY_SUBSCRIPTION_PREFIX}personal")];
-        if supported {
-            features.push(AGY_LOGIN_FEATURE.into());
-            features.push(AGY_USAGE_FEATURE.into());
-            features.push(AGY_USAGE_ACCOUNT_FEATURE.into());
-        }
+        features.extend(extra.iter().map(|feature| feature.to_string()));
         host.agent_connected(
             &AgentHello {
                 proto: AGENT_LINK,
@@ -467,6 +563,23 @@ mod tests {
             login_matches,
         };
         conn.pending.lock().unwrap().remove(&id).unwrap().send(Outcome::Ok(response)).unwrap();
+    }
+
+    async fn reply_login(
+        frames: &mut FrameOut,
+        conn: &AgentConn,
+        expect: AgyLoginAction,
+        login: AgyLoginState,
+    ) -> String {
+        let (_, frame) = frames.recv().await.unwrap();
+        let LinkMsg::Req { id, body: AgentRequest::AgyLogin { id: flow, action }, .. } =
+            serde_json::from_slice(&frame).unwrap()
+        else {
+            panic!("agy 로그인 요청을 기대했다");
+        };
+        assert_eq!(action, expect);
+        conn.pending.lock().unwrap().remove(&id).unwrap().send(Outcome::Ok(AgentResponse::AgyLogin { login })).unwrap();
+        flow
     }
 
     #[test]
@@ -539,6 +652,109 @@ mod tests {
         assert!(reason.contains("마지막 관측 잔량 주간 82.0%"), "{reason}");
         assert!(reason.contains("초기화") && reason.ends_with("로그인 필요"), "{reason}");
         assert_eq!(after.iter().find(|u| u.machine == "mac-b"), Some(&report[1]));
+    }
+
+    #[tokio::test]
+    async fn login_notice_is_once_per_machine_until_recovery() {
+        let temp = Temp(std::env::temp_dir().join(format!("aaa-agy-notice-{}", util::new_id())));
+        let mut cfg = aaa_config::HostConfig::default();
+        cfg.projects.root = temp.0.join("projects").to_string_lossy().into();
+        let host = Host::open(cfg, temp.0.join("host")).unwrap();
+        let (a, mut a_frames) = connect(&host, "machine-a", "mac-a", true);
+        let (b, mut b_frames) = connect(&host, "machine-b", "mac-b", true);
+        let (old, mut old_frames) = connect_with_features(
+            &host,
+            "old-machine",
+            "mac-c",
+            &[AGY_LOGIN_FEATURE, AGY_USAGE_FEATURE, AGY_USAGE_ACCOUNT_FEATURE],
+        );
+        let mut events = host.notice_events.subscribe();
+        let login = "same@example.com";
+        let (report, (), (), ()) = tokio::join!(
+            host.refresh_agy_usage(false),
+            reply(&mut a_frames, &a, None, login, None),
+            reply(&mut b_frames, &b, None, login, None),
+            reply(&mut old_frames, &old, None, login, None),
+        );
+        assert_eq!(report.iter().find(|m| m.machine == "mac-c").unwrap().problem, Some(UsageProblem::Failed));
+        assert!(host.db.inbox_latest(None, LOGIN_NOTICE_KIND, "old-machine").unwrap().is_none());
+        let mut machines = [events.try_recv().unwrap(), events.try_recv().unwrap()].map(|event| {
+            assert_eq!(event.kind, NoticeKind::AgyLoginRequired);
+            event.machine
+        });
+        machines.sort();
+        assert_eq!(machines, ["machine-a", "machine-b"]);
+
+        let item = host.db.inbox_latest(None, LOGIN_NOTICE_KIND, "machine-a").unwrap().unwrap();
+        host.db.inbox_finish("", &item.id, util::now_ms(), None).unwrap();
+        host.agent_disconnected("machine-a", a.generation);
+        let report = host.refresh_agy_usage(false).await;
+        assert_eq!(report.iter().find(|m| m.machine == "mac-a").unwrap().problem, Some(UsageProblem::Disconnected));
+        let (a, mut a_frames) = connect(&host, "machine-a", "mac-a", true);
+        tokio::join!(host.refresh_agy_usage(false), reply(&mut a_frames, &a, None, login, None));
+        assert!(events.try_recv().is_err(), "알림을 직접 닫거나 다시 연결해도 같은 오류는 한 번만 알린다");
+
+        tokio::select! {
+            biased;
+            _ = b_frames.recv() => panic!("재로그인한 머신만 바로 다시 읽는다"),
+            _ = async {
+                tokio::join!(
+                    host.refresh_agy_after_login("machine-a", a.generation, true),
+                    reply(&mut a_frames, &a, Some(18.0), login, Some(true)),
+                );
+            } => {}
+        }
+        assert!(!host.db.inbox_latest(None, LOGIN_NOTICE_KIND, "machine-b").unwrap().unwrap().done);
+        tokio::join!(
+            host.refresh_agy_after_login("machine-a", a.generation, false),
+            reply(&mut a_frames, &a, None, login, None),
+        );
+        let event = events.try_recv().unwrap();
+        assert_eq!(event.machine, "machine-a");
+        assert_eq!(event.kind, NoticeKind::AgyLoginRequired);
+        let new = host.db.inbox_latest(None, LOGIN_NOTICE_KIND, "machine-a").unwrap().unwrap();
+        assert_ne!(new.id, item.id);
+        assert!(!new.done);
+    }
+
+    #[tokio::test]
+    async fn agy_login_uses_machine_id_and_refreshes_when_close_receives_signed_in() {
+        let temp = Temp(std::env::temp_dir().join(format!("aaa-agy-close-{}", util::new_id())));
+        let mut cfg = aaa_config::HostConfig::default();
+        cfg.projects.root = temp.0.join("projects").to_string_lossy().into();
+        let host = Host::open(cfg, temp.0.join("host")).unwrap();
+        let (agent, mut frames) = connect(&host, "machine-a", "new-name", true);
+        let email = "same@example.com";
+        tokio::join!(host.refresh_agy_usage(false), reply(&mut frames, &agent, None, email, None));
+        assert!(!host.db.inbox_latest(None, LOGIN_NOTICE_KIND, "machine-a").unwrap().unwrap().done);
+        let (_other, mut other_frames) = connect(&host, "machine-b", "machine-a", true);
+        let mut events = host.accounts_changed.subscribe();
+        let mut login = Login::default();
+        let flow = tokio::select! {
+            biased;
+            _ = other_frames.recv() => panic!("머신 ID와 같은 이름의 다른 머신에서 로그인을 시작했다"),
+            flow = async {
+                let (started, flow) = tokio::join!(
+                    login.call(&host, "device:control", Some(Machine::Id("machine-a")), AgyLoginAction::Start),
+                    reply_login(&mut frames, &agent, AgyLoginAction::Start, AgyLoginState::Starting),
+                );
+                assert!(matches!(started.unwrap(), FrontResponse::AgyLogin { login: AgyLoginState::Starting }));
+                flow
+            } => flow,
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            tokio::join!(login.close(&host), async {
+                assert_eq!(
+                    reply_login(&mut frames, &agent, AgyLoginAction::Cancel, AgyLoginState::SignedIn).await,
+                    flow
+                );
+                reply(&mut frames, &agent, Some(12.5), email, Some(true)).await;
+                events.changed().await.unwrap();
+            });
+        })
+        .await
+        .expect("연결 종료가 수신한 로그인 완료 뒤 머신 사용량을 다시 읽는다");
+        assert!(host.db.inbox_latest(None, LOGIN_NOTICE_KIND, "machine-a").unwrap().unwrap().done);
     }
 
     #[tokio::test]

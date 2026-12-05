@@ -95,7 +95,11 @@ refresh_failure?: AccountRefreshFailure, };
 
 export type AgyAccountView = { subscription: string, machines: Array<AgyAccountMachine>, usage_machine: string | null, windows: Array<UsageWindow>, };
 
-export type AgyAccountMachine = { machine: string,
+export type AgyAccountMachine = {
+/**
+ * 웹은 이름 변경의 영향을 받지 않도록 등록된 머신 ID로 로그인을 시작한다.
+ */
+machine_id?: string, machine: string,
 /**
  * 공식 로그인 또는 상태줄에서 마지막으로 대조한 결과.
  */
@@ -1611,7 +1615,11 @@ untracked_omitted: boolean,
  */
 full_context?: boolean, };
 
-export type FrontRequest = { "op": "workspace_dashboard", query: WorkspaceQuery, } | { "op": "install_approve", request: InstallApprovalRequest, } | { "op": "account_import", name: string, harness: string, email?: SecretText, secret: SecretText, } | { "op": "account_list" } | { "op": "account_plans" } | { "op": "account_plan", name: string, plan: string | null, } | { "op": "account_defaults" } | { "op": "account_pool" } | { "op": "account_pool_member", revision: string, account: string, member: AccountPoolMember | null, } | { "op": "account_pool_project", revision: string, project: string, enabled: boolean, } | { "op": "account_starts", project?: string, } | { "op": "account_start_cancel", project?: string, id: string, } | { "op": "thread_start_pool", id: string, size: AccountTaskSize, start: FrontRequest, } | { "op": "account_default", harness: string, account: string | null, } | { "op": "account_usage_login", name: string, remote: boolean, email?: SecretText, } | { "op": "account_login", name: string, harness: string, email?: SecretText, } | { "op": "account_login_remote", name: string, harness: string, email?: SecretText, } | { "op": "account_login_interaction", id: string | null, } | { "op": "account_login_code", id: string, code: SecretText, } | { "op": "account_login_status", id: string, } | { "op": "account_login_cancel", id: string, } | { "op": "agy_login", machine?: string, action: AgyLoginAction, } | { "op": "account_login_confirm", id: string, switch: boolean, } | { "op": "account_rename", name: string, to: string, } | { "op": "account_image_jobs", name: string, } | { "op": "account_image_dismiss", name: string, id: string, } | { "op": "account_email", name: string, email: SecretText, } | { "op": "account_remove", name: string, } | { "op": "thread_start_account", account: string, start: FrontRequest, } | { "op": "debug_input", pane: string | null, thread: string | null, since_ms: bigint, } | { "op": "rollout_start", id: string, spec: RolloutSpec, } | { "op": "rollout_status", id: string, } | { "op": "deploy_context" } | { "op": "deploy_start", machine: string | null, id: string, action: DeployAction, } | { "op": "deploy_status", machine: string | null, id: string, } | { "op": "rollout_plan", source_machine: string, path: string,
+export type FrontRequest = { "op": "workspace_dashboard", query: WorkspaceQuery, } | { "op": "install_approve", request: InstallApprovalRequest, } | { "op": "account_import", name: string, harness: string, email?: SecretText, secret: SecretText, } | { "op": "account_list" } | { "op": "account_plans" } | { "op": "account_plan", name: string, plan: string | null, } | { "op": "account_defaults" } | { "op": "account_pool" } | { "op": "account_pool_member", revision: string, account: string, member: AccountPoolMember | null, } | { "op": "account_pool_project", revision: string, project: string, enabled: boolean, } | { "op": "account_starts", project?: string, } | { "op": "account_start_cancel", project?: string, id: string, } | { "op": "thread_start_pool", id: string, size: AccountTaskSize, start: FrontRequest, } | { "op": "account_default", harness: string, account: string | null, } | { "op": "account_usage_login", name: string, remote: boolean, email?: SecretText, } | { "op": "account_login", name: string, harness: string, email?: SecretText, } | { "op": "account_login_remote", name: string, harness: string, email?: SecretText, } | { "op": "account_login_interaction", id: string | null, } | { "op": "account_login_code", id: string, code: SecretText, } | { "op": "account_login_status", id: string, } | { "op": "account_login_cancel", id: string, } | { "op": "agy_login",
+/**
+ * 로컬 CLI에서는 머신 선택자, 웹에서는 계정 목록이 준 머신 ID.
+ */
+machine?: string, action: AgyLoginAction, } | { "op": "account_login_confirm", id: string, switch: boolean, } | { "op": "account_rename", name: string, to: string, } | { "op": "account_image_jobs", name: string, } | { "op": "account_image_dismiss", name: string, id: string, } | { "op": "account_email", name: string, email: SecretText, } | { "op": "account_remove", name: string, } | { "op": "thread_start_account", account: string, start: FrontRequest, } | { "op": "debug_input", pane: string | null, thread: string | null, since_ms: bigint, } | { "op": "rollout_start", id: string, spec: RolloutSpec, } | { "op": "rollout_status", id: string, } | { "op": "deploy_context" } | { "op": "deploy_start", machine: string | null, id: string, action: DeployAction, } | { "op": "deploy_status", machine: string | null, id: string, } | { "op": "rollout_plan", source_machine: string, path: string,
 /**
  * 비었으면 등록된 모든 머신
  */
@@ -2819,7 +2827,7 @@ body: string | null, options: Array<MenuOption>, multi_select: boolean,
  */
 custom_option_index: number | null, };
 
-export type NoticeKind = "host_issue" | "host_recovered" | "rollout_finished" | "rollout_failed" | "finished" | "post_muted" | "automation" | "report";
+export type NoticeKind = "host_issue" | "host_recovered" | "agy_login_required" | "rollout_finished" | "rollout_failed" | "finished" | "post_muted" | "automation" | "report";
 
 export type NoticeView = { kind: NoticeKind,
 /**

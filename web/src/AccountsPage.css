@@ -15,6 +15,8 @@
 .acct-agy-facts { grid-template-columns: fit-content(35%) minmax(0, 1fr); }
 .acct-agy-facts dt { overflow-wrap: anywhere; }
 .acct-agy-command { margin-bottom: 6px; font-size: var(--fs-xs); color: var(--text-dim); }
+.acct-agy-actions { margin-block: 4px 8px; }
+.acct-gemini-login { margin-bottom: 12px; }
 .acct-actions { margin-top: 8px; }
 .acct-actions .btn { min-height: 32px; }
 .acct-new { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) max-content max-content; align-items: end; gap: 8px; }

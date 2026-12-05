@@ -24,7 +24,7 @@ impl std::fmt::Debug for SecretText {
     }
 }
 
-/// agy 실행 머신의 공식 로그인. 코드는 같은 CLI 연결이 한 번만 제출한다.
+/// agy 실행 머신의 공식 로그인. 코드는 시작한 연결에서 한 번만 제출한다.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AgyLoginAction {
@@ -57,6 +57,10 @@ pub struct AgyAccountView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct AgyAccountMachine {
+    /// 웹은 이름 변경의 영향을 받지 않도록 등록된 머신 ID로 로그인을 시작한다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub machine_id: Option<String>,
     pub machine: String,
     /// 공식 로그인 또는 상태줄에서 마지막으로 대조한 결과.
     pub login_matches: Option<bool>,

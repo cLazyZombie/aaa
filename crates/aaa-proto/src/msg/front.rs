@@ -98,8 +98,9 @@ pub enum FrontRequest {
     AccountLoginCancel {
         id: String,
     },
-    /// FRONT_API 1.200. 머신은 Start에서만 지정하며, 인증은 같은 로컬 CLI 연결에 묶는다.
+    /// 로컬 CLI(1.200)·조작 기기의 인증 전용 WebSocket(1.202). 머신은 Start에서만 지정한다.
     AgyLogin {
+        /// 로컬 CLI에서는 머신 선택자, 웹에서는 계정 목록이 준 머신 ID.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         machine: Option<String>,

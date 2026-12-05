@@ -232,6 +232,7 @@ pub fn hello(agent: &Agent) -> AgentHello {
         hello.features.push(aaa_proto::AGY_YOLO_FEATURE.into());
         hello.features.push(aaa_proto::AGY_USAGE_FEATURE.into());
         hello.features.push(aaa_proto::AGY_USAGE_ACCOUNT_FEATURE.into());
+        hello.features.push(aaa_proto::AGY_USAGE_AUTH_FEATURE.into());
         hello.features.push(format!("{}{}", aaa_proto::AGY_SUBSCRIPTION_PREFIX, account.subscription));
     }
     hello

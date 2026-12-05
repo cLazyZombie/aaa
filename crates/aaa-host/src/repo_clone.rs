@@ -215,7 +215,7 @@ impl Host {
         let detail: String = detail.chars().take(300).collect();
         if self
             .db
-            .inbox_latest(project, KIND, subject)
+            .inbox_latest(Some(project), KIND, subject)
             .is_ok_and(|last| last.is_some_and(|i| i.event == event && i.summary == detail))
         {
             return;

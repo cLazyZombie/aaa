@@ -1,4 +1,4 @@
-//! 로그인 요청은 한 로컬 Front 연결과 그때 선택한 agent 연결에 묶인다.
+//! 로그인 요청은 시작한 Front 또는 웹 연결과 그때 선택한 agent 연결에 묶인다.
 
 use std::{sync::Arc, time::Duration};
 
@@ -7,7 +7,12 @@ use aaa_proto::{AgentRequest, AgentResponse, AgyLoginAction, AgyLoginState, Erro
 use crate::{AgentConn, Host, err, util};
 
 #[derive(Default)]
-pub(super) struct Login(Option<Target>);
+pub(crate) struct Login(Option<Target>);
+
+pub(crate) enum Machine<'a> {
+    Selector(&'a str),
+    Id(&'a str),
+}
 
 struct Target {
     id: String,
@@ -22,19 +27,22 @@ impl Target {
 }
 
 impl Login {
-    pub(super) async fn call(
+    pub(crate) async fn call(
         &mut self,
         host: &Arc<Host>,
         actor: &str,
-        machine: Option<&str>,
+        machine: Option<Machine<'_>>,
         action: AgyLoginAction,
     ) -> Result<FrontResponse, ErrorBody> {
         if let AgyLoginAction::Start = action {
             if self.0.is_some() {
                 return Err(err(ErrorCode::Conflict, "이 연결에서 agy 로그인을 이미 시작했다"));
             }
-            let name = machine.ok_or_else(|| err(ErrorCode::BadRequest, "agy를 실행할 머신을 지정한다"))?;
-            let machine = host.resolve_machine(Some(name))?;
+            let machine = match machine.ok_or_else(|| err(ErrorCode::BadRequest, "agy를 실행할 머신을 지정한다"))?
+            {
+                Machine::Selector(name) => host.resolve_machine(Some(name))?,
+                Machine::Id(id) => id.to_owned(),
+            };
             let conn = {
                 let inner = host.inner.lock().unwrap();
                 let target = inner
@@ -57,21 +65,31 @@ impl Login {
         }
         let target =
             self.0.as_ref().ok_or_else(|| err(ErrorCode::NotFound, "이 연결에서 agy 로그인을 먼저 시작한다"))?;
-        let AgentResponse::AgyLogin { login } = target.conn.request(target.request(action)).await? else {
+        let response = target.conn.request(target.request(action)).await?;
+        self.response(host, response)
+    }
+
+    fn response(&mut self, host: &Arc<Host>, response: AgentResponse) -> Result<FrontResponse, ErrorBody> {
+        let AgentResponse::AgyLogin { login } = response else {
             return Err(err(ErrorCode::Internal, "agy 로그인 응답 종류가 다르다"));
         };
         if matches!(login, AgyLoginState::SignedIn | AgyLoginState::Cancelled | AgyLoginState::Failed { .. }) {
             let target = self.0.take().expect("로그인을 시작한 머신");
+            let signed_in = matches!(login, AgyLoginState::SignedIn);
             let host = host.clone();
-            tokio::spawn(async move { host.refresh_agy_after_login(&target.machine, target.conn.generation).await });
+            tokio::spawn(async move {
+                host.refresh_agy_after_login(&target.machine, target.conn.generation, signed_in).await
+            });
         }
         Ok(FrontResponse::AgyLogin { login })
     }
 
-    pub(super) async fn close(self) {
-        if let Some(target) = self.0 {
-            // CLI가 끊기면 같은 agent 연결에 취소를 보낸다. agent가 끊긴 경우 자체 시한이 회수한다.
-            let _ = target.conn.request_timeout(target.request(AgyLoginAction::Cancel), Duration::from_secs(2)).await;
+    pub(crate) async fn close(mut self, host: &Arc<Host>) {
+        if let Some(target) = self.0.as_ref()
+            // Front가 끊기면 같은 agent 연결에 취소를 보낸다. agent가 끊긴 경우 자체 시한이 회수한다.
+            && let Ok(response) = target.conn.request_timeout(target.request(AgyLoginAction::Cancel), Duration::from_secs(2)).await
+        {
+            let _ = self.response(host, response);
         }
     }
 }

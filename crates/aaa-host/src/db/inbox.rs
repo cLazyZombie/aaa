@@ -173,13 +173,13 @@ impl Db {
 
     pub(crate) fn inbox_latest(
         &self,
-        project: &str,
+        project: Option<&str>,
         kind: &str,
         subject: &str,
     ) -> Result<Option<aaa_proto::InboxItem>> {
         let c = self.conn.lock().unwrap();
         let row: Option<String> = c.query_row(
-            "SELECT data FROM inbox WHERE project=?1 AND kind=?2 AND subject=?3 ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            "SELECT data FROM inbox WHERE (?1 IS NULL OR project=?1) AND kind=?2 AND subject=?3 ORDER BY created_at DESC, rowid DESC LIMIT 1",
             params![project, kind, subject],
             |r| r.get(0),
         ).optional()?;

@@ -79,7 +79,7 @@ async function checkSettings(engine, width) {
     await weekly.waitFor();
     assert.equal(await weekly.getAttribute("value"), "82.5");
     assert.match(await gemini.innerText(), /sample-gemini[\s\S]*등록됨 · 로그인됨 · 일치 미확인/);
-    assert.match(await gemini.innerText(), /aaa account agy-login --machine labA/);
+    await gemini.getByRole("button", { name: "labA 다시 로그인" }).waitFor();
     const list = aaa("account", "list");
     assert.equal(list.gemini[0].windows[0].used_percent, 17.5);
     assert.equal(list.gemini[0].machines[0].login_matches, null);

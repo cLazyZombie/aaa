@@ -251,7 +251,7 @@ impl Host {
             automation::check_web_mutation(self, &req)?;
         }
         match req {
-            FrontRequest::AgyLogin { .. } => Err(err(ErrorCode::Forbidden, "agy 로그인은 host의 일반 터미널에서 한다")),
+            FrontRequest::AgyLogin { .. } => Err(err(ErrorCode::Forbidden, "agy 로그인은 전용 연결에서 한다")),
             FrontRequest::InstallApprove { request } => self.install_approve(role, actor, *request),
             FrontRequest::InstallPublish { installation_id } => {
                 self.install_publish(front.and_then(|f| f.peer_pid), &installation_id).await

@@ -274,8 +274,7 @@ async fn origin_must_match_the_whole_origin() {
             ("cookie", t.as_str()),
         ]
     };
-    // 다른 기기 TUI의 Front API(`/api/v1/front`, plan §6.2)도 같은 규칙이다
-    for path in ["/api/v1/events", "/api/v1/front"] {
+    for path in ["/api/v1/events", "/api/v1/front", "/api/v1/agy-login"] {
         for bad in ["https://mac-a.example.ts.net:9999", "https://mac-a.example.ts.net"] {
             assert_eq!(code(&l.0, "GET", path, PUBLIC, &ws(bad)).await, StatusCode::FORBIDDEN, "{path} {bad}");
         }
