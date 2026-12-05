@@ -2702,6 +2702,68 @@ fn project_open_follows_coordinator_safety() {
     assert!(argv.contains("--dangerously-skip-permissions"), "yolo는 coordinator에도 닿는다: {argv}");
 }
 
+#[test]
+fn agy_thread_and_coordinator_follow_project_yolo() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (w, env) = world_files(
+        "\n[safety.demo]\nthread_profiles = [\"gemini\"]\n[profiles.gemini]\nagent = \"agy\"\nmodel = \"test-high\"\neffort = \"high\"\n",
+        None,
+        false,
+        |root| vec![("HOME".into(), path_str(&root.join("agy-home")).into())],
+    );
+    let home = w.lab.root.join("agy-home");
+    let settings = home.join(".gemini/antigravity-cli");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(settings.join("settings.json"), r#"{"toolPermission":"request-review","useG1Credits":false}"#)
+        .unwrap();
+    aaa_agent::integration::configure_agy(&home, Path::new(lab::BIN), false).unwrap();
+    let agy = w.scripts.join("agy");
+    std::fs::write(
+        &agy,
+        "#!/bin/sh\nif [ \"$1\" = models ]; then printf 'test-high\\tTest High\\n'; exit; fi\nwhile read -r line; do :; done\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let agent_toml = w.h.cfg.join("agent.toml");
+    let agent = std::fs::read_to_string(&agent_toml).unwrap();
+    std::fs::write(
+        agent_toml,
+        format!(
+            "{agent}\n[harnesses.agy]\ncommand = [{agy:?}]\n[agy]\nsubscription = \"test-personal\"\nlogin_sha256 = \"{}\"\n",
+            "a".repeat(64)
+        ),
+    )
+    .unwrap();
+    let w = world_start(w, env);
+    let task = w.task("agy.txt", "인자 확인");
+    let host_toml = w.h.cfg.join("host.toml");
+    let host = std::fs::read_to_string(&host_toml).unwrap();
+    let mut watch = HostWatch::new(&w.h, T);
+    let check_args = |pane: &Value, yolo: bool| {
+        let argv = pane["argv"].as_array().unwrap();
+        assert!(argv.iter().any(|arg| arg == "--sandbox"), "{argv:?}");
+        assert_eq!(argv.iter().filter(|arg| *arg == "--dangerously-skip-permissions").count(), usize::from(yolo));
+        assert!(!argv.iter().any(|arg| arg == "--mode"), "{argv:?}");
+    };
+    for yolo in [false, true] {
+        if yolo {
+            std::fs::write(&host_toml, format!("{host}\n[safety]\nyolo = true\n")).unwrap();
+            let show = w.h.run(&["safety", "show", "demo"]);
+            assert!(show.status.success());
+            assert!(String::from_utf8_lossy(&show.stdout).contains("agy: --dangerously-skip-permissions"));
+        }
+        let worker = w.start(&["--title", "Gemini", "--profile", "gemini", "--kind", "dir", "--task-file", &task]);
+        let pane = worker["pane"].as_str().unwrap();
+        check_args(&w.h.pane(pane), yolo);
+        let coordinator = w.h.ok(&["coordinator", "open", "--profile", "gemini", "--new"]);
+        check_args(&coordinator["pane"], yolo);
+        w.h.ok(&["pane", "kill", coordinator["pane"]["id"].as_str().unwrap()]);
+        w.h.ok(&["pane", "kill", pane]);
+        watch.wait("agy worker 종료", |s| s.pane(pane).is_some_and(|p| !p.state.is_running()).then_some(()));
+    }
+}
+
 /// 사람이 띄운 가짜 Claude(실행 파일 이름이 `claude`라 aaa가 화면으로 상태를 본다, hook settings 없음). 띄운 인자를 보이고
 /// SessionStart hook으로 대화 ID를 알린 뒤, Claude처럼 입력 상자를 그려 Enter마다 받은 줄을 남긴다. brief 안내를 받으면
 /// 보고를 report.md에 쓴다.

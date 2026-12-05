@@ -90,6 +90,9 @@ impl Host {
             if !self.machine_feature(mid, aaa_proto::AGY_WORKER_FEATURE) {
                 return Err(bad("그 머신 agent는 agy 자동 thread를 지원하지 않는다"));
             }
+            if !profile.args.is_empty() && !self.machine_feature(mid, aaa_proto::AGY_YOLO_FEATURE) {
+                return Err(bad("그 머신 agent는 agy yolo를 지원하지 않는다. agent를 갱신한 뒤 시작한다"));
+            }
             self.agy_subscription(mid)?;
         }
         Ok(profile)
@@ -129,24 +132,16 @@ impl Host {
         name: &str,
     ) -> Result<aaa_proto::ResolvedProfile, ErrorBody> {
         let s = self.safety(project);
-        self.resolve_launch(
-            mid,
+        self.require_host_profiles(mid)?;
+        let profile = self.profile_definition(
             name,
             Some((self.default_coordinator_profile(project), s.coordinator_agent_args, s.yolo)),
-        )
-    }
-
-    /// `safety`: (그 역할의 프로젝트 기본 profile, 기본 profile에 붙일 인자, yolo)
-    pub(super) fn resolve_launch(
-        &self,
-        mid: &str,
-        name: &str,
-        safety: Option<(String, Vec<String>, bool)>,
-    ) -> Result<aaa_proto::ResolvedProfile, ErrorBody> {
-        self.require_host_profiles(mid)?;
-        let profile = self.profile_definition(name, safety)?;
+        )?;
         if profile.harness == "agy" {
-            return Err(bad("agy는 자동 thread profile로 사용한다"));
+            if !self.machine_feature(mid, aaa_proto::AGY_YOLO_FEATURE) {
+                return Err(bad("그 머신 agent는 agy coordinator를 지원하지 않는다. agent를 갱신한 뒤 시작한다"));
+            }
+            self.agy_subscription(mid)?;
         }
         Ok(profile)
     }
@@ -175,7 +170,7 @@ impl Host {
             })?;
         if let Some((default, agent_args, yolo)) = safety {
             if p.harness == "agy" {
-                aaa_config::profile_edit::validate_agy_policy(&p, yolo).map_err(bad)?;
+                aaa_config::profile_edit::validate_agy_policy(&p, false).map_err(bad)?;
             }
             let legacy = cfg
                 .profiles

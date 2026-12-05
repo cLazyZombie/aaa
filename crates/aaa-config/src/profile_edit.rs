@@ -76,12 +76,10 @@ pub fn validate_agy_command(command: &[String]) -> Result<(), String> {
     }
 }
 
-pub fn validate_agy_policy(p: &Profile, yolo: bool) -> Result<(), String> {
-    if yolo {
-        return Err("유효 yolo가 켜져 있어 agy를 시작할 수 없다".into());
-    }
-    if !p.args.is_empty() {
-        return Err("agy profile의 args는 비워야 한다. sandbox·모델·대화 인자는 aaa가 구성한다".into());
+/// 저장하는 profile에는 인자를 받지 않는다. 실행 직전에 host safety가 붙인 권한 인자만 허용한다.
+pub fn validate_agy_policy(p: &Profile, resolved: bool) -> Result<(), String> {
+    if !p.args.is_empty() && !(resolved && p.args == crate::safety::yolo_flags("agy").unwrap_or_default()) {
+        return Err("agy profile의 args는 비워야 한다. sandbox·모델·대화·권한 인자는 aaa가 구성한다".into());
     }
     if !p.env.is_empty() {
         return Err("agy의 개인 로그인 환경을 profile이나 머신 env로 덮어쓸 수 없다".into());
@@ -428,7 +426,7 @@ mod tests {
     }
 
     #[test]
-    fn agy_profile_requires_a_model_and_refuses_yolo_and_profile_overrides() {
+    fn agy_profile_requires_a_model_and_refuses_profile_overrides() {
         let profile = Profile {
             harness: "agy".into(),
             model: "Gemini 4 Argon (Medium)".into(),
@@ -436,7 +434,6 @@ mod tests {
             ..Profile::default()
         };
         assert!(validate_profile("gemini", &profile).is_ok());
-        assert!(validate_agy_policy(&profile, true).unwrap_err().contains("yolo"));
         for changed in [
             Profile { model: String::new(), ..profile.clone() },
             Profile { effort: "ultra".into(), ..profile.clone() },

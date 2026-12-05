@@ -580,9 +580,6 @@ impl Host {
         let launch = rec.launch.clone().ok_or_else(|| internal("launch 기록이 없다"))?;
         let run = format!("{}/{}", rec.project, rec.id);
         if launch.harness == "agy" {
-            if self.safety(&rec.project).yolo {
-                return Err(bad("유효 yolo가 켜져 있어 agy를 시작할 수 없다"));
-            }
             if !self.machine_feature(&rec.machine_id, aaa_proto::AGY_WORKER_FEATURE) {
                 return Err(bad("그 머신 agent는 agy 자동 thread를 지원하지 않는다"));
             }

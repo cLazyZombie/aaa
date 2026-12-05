@@ -82,8 +82,9 @@ impl Agent {
         }
         if spec.harness.as_deref() == Some("agy") && spec.role.is_some() {
             anyhow::ensure!(
-                spec.role == Some(aaa_proto::Role::Worker) && credential.is_none(),
-                "agy는 실행 머신의 개인 로그인으로 worker를 시작한다"
+                matches!(spec.role, Some(aaa_proto::Role::Worker | aaa_proto::Role::Coordinator))
+                    && credential.is_none(),
+                "agy는 실행 머신의 개인 로그인으로 worker 또는 coordinator를 시작한다"
             );
             let home = aaa_config::paths::home();
             agy::check_local_settings(&home)?;

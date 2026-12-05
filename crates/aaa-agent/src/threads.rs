@@ -230,7 +230,7 @@ pub fn resolve(name: &str, p: &Profile) -> Result<Launch> {
         }
         "agy" => {
             use aaa_config::profile_edit as edit;
-            edit::validate_agy_policy(p, false).map_err(anyhow::Error::msg)?;
+            edit::validate_agy_policy(p, true).map_err(anyhow::Error::msg)?;
             edit::validate_agy_command(&p.command).map_err(anyhow::Error::msg)?;
             let mut argv = p.command.clone();
             argv.extend(edit::launch_flags(p));
@@ -1283,7 +1283,14 @@ fn agy_argv_keeps_model_as_one_arg_and_resumes_only_by_id() {
     assert_eq!(&run.resume_argv[..run.argv.len()], run.argv.as_slice());
     assert_eq!(&run.resume_argv[run.argv.len()..], ["--conversation", "{session}"]);
     assert!(run.session_key.is_none());
-    for arg in ["--conversation=another", "-c", "-i", "--dangerously-skip-permissions"] {
+    p.args = aaa_config::safety::apply_yolo(true, "agy", &[]);
+    let yolo = resolve("gemini-argon", &p).unwrap();
+    let mut expected = run.argv;
+    expected.push("--dangerously-skip-permissions".into());
+    assert_eq!(yolo.argv, expected);
+    expected.extend(["--conversation".into(), "{session}".into()]);
+    assert_eq!(yolo.resume_argv, expected);
+    for arg in ["--conversation=another", "-c", "-i", "--mode=auto", "--dangerously-skip-permissions=true"] {
         p.args = vec![arg.into()];
         assert!(resolve("gemini-argon", &p).is_err());
     }
