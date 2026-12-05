@@ -123,9 +123,22 @@ async fn run(exe: &str, home: &Path) -> io::Result<(std::process::ExitStatus, Ve
 fn command_problem(stdout: &[u8], stderr: &[u8]) -> UsageProblem {
     if [stdout, stderr].iter().any(|bytes| {
         let text = String::from_utf8_lossy(bytes).to_ascii_lowercase();
-        ["not logged in", "not signed in", "login required", "authentication required"]
-            .iter()
-            .any(|phrase| text.contains(phrase))
+        text.lines().any(|line| {
+            let line = line.trim();
+            let line = line.strip_prefix("error: ").unwrap_or(line);
+            let line = line.strip_prefix("welcome back! ").unwrap_or(line);
+            let sentence = line.split_once(". ").map_or(line, |(first, _)| first);
+            let sentence = sentence.split_once(": ").map_or(sentence, |(first, _)| first);
+            matches!(
+                sentence.trim_end_matches(['.', ':']),
+                "not logged in"
+                    | "not signed in"
+                    | "login required"
+                    | "authentication required"
+                    | "you are not logged into antigravity"
+                    | "you are currently not signed in"
+            )
+        })
     }) {
         UsageProblem::Expired
     } else {
@@ -202,8 +215,20 @@ mod tests {
         }
         let line = "Gemini Models\tWeekly Limit Remaining\t100%\t2026-12-12T01:08:42Z";
         assert!(parse(&format!("{line}\n{line}"), now).is_empty());
-        assert_eq!(command_problem(b"", b"Not logged in"), UsageProblem::Expired);
-        assert_eq!(command_problem(b"", b"command failed"), UsageProblem::Failed);
+    }
+
+    #[test]
+    fn distinguishes_official_sign_in_from_lookup_failures() {
+        for message in [
+            "Not logged in",
+            "You are not logged into Antigravity.",
+            "Error: authentication required. Run 'agy' to log in.",
+        ] {
+            assert_eq!(command_problem(b"", message.as_bytes()), UsageProblem::Expired);
+        }
+        for message in ["command failed", "HTTP 407 Proxy Authentication Required", "Not signed in to github.com."] {
+            assert_eq!(command_problem(b"", message.as_bytes()), UsageProblem::Failed);
+        }
     }
 
     #[cfg(unix)]

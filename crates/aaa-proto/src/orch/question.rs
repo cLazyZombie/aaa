@@ -76,6 +76,8 @@ pub enum NoticeKind {
     /// host 내부 감시의 이상·회복. 웹 앱 안 알림.
     HostIssue,
     HostRecovered,
+    /// 공식 agy CLI가 실행 머신의 로그인이 필요하다고 답했다.
+    AgyLoginRequired,
     /// 배포의 최종 성공/중단. 웹 앱 안 알림만 보낸다.
     RolloutFinished,
     RolloutFailed,

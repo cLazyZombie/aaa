@@ -42,6 +42,7 @@ use super::{FrontRef, Host, PaneEvent};
 use crate::chatwatch::ChatNote;
 use crate::output::{OUTPUT_HARD_BYTES, OUTPUT_STALLED_CLOSE_CODE, OutputWindow, Verdict, check_unacked};
 
+mod agy_login;
 mod assets;
 #[cfg(test)]
 mod events_tests;
@@ -166,6 +167,7 @@ pub fn router(host: Arc<Host>) -> Router {
         .route("/api/v1/passkey/approve", post(passkey_approve))
         .route("/api/v1/events", get(events_ws))
         .route("/api/v1/front", get(front_ws))
+        .route("/api/v1/agy-login", get(agy_login::upgrade))
         .route("/api/v1/app-badge", get(app_badge))
         .route("/api/v1/push", get(push_info))
         .route("/api/v1/push/subscribe", post(push_subscribe))

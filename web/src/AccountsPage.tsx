@@ -9,6 +9,7 @@ import "./AccountsPage.css";
 import { openAccountLogin } from "./AccountRenewal";
 import { AccountQuotaCard, useAccountQuota } from "./AccountQuota";
 import { AccountAutoAssign, useAccountPool } from "./AccountPoolPanel";
+import { GeminiLogin } from "./GeminiLogin";
 import { apiAtLeast } from "./automationModel";
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -22,7 +23,8 @@ import { usageProblemLabel } from "./usageProblem";
 
 const say = (e: unknown) => (e instanceof ApiError ? e.message : e instanceof Error ? e.message : String(e));
 
-type Loaded = { plans: AccountPlanOption[] | null; emailEdit: boolean; usageLogin: boolean; remote: boolean; accounts: AccountView[]; gemini: AgyAccountView[]; defaults: AccountDefault[]; full: boolean; quota: boolean; pool: boolean; rename: boolean; imageJobs: boolean };
+type GeminiTarget = { id: string; name: string };
+type Loaded = { plans: AccountPlanOption[] | null; emailEdit: boolean; usageLogin: boolean; remote: boolean; accounts: AccountView[]; gemini: AgyAccountView[]; geminiLogin: boolean; defaults: AccountDefault[]; full: boolean; quota: boolean; pool: boolean; rename: boolean; imageJobs: boolean };
 
 /** 목록·기본과 보던 로그인을 함께 읽는다. 겹친 읽기는 마지막 것만 반영한다 */
 function useAccounts(loginId: string | null) {
@@ -54,6 +56,7 @@ function useAccounts(loginId: string | null) {
         remote: apiAtLeast(m?.front_api, 1, 151),
         accounts: list.kind === "accounts" ? list.accounts : [],
         gemini: list.kind === "accounts" ? list.gemini ?? [] : [],
+        geminiLogin: apiAtLeast(m?.front_api, 1, 202),
         defaults: defaults.kind === "account_defaults" ? defaults.defaults : [],
         full,
         quota: apiAtLeast(m?.front_api, 1, 83),
@@ -77,6 +80,7 @@ function useAccounts(loginId: string | null) {
 
 export function AccountsPage({ role }: { role: DeviceRole }) {
   const [loginId, setLoginId] = useState<string | null>(null);
+  const [geminiMachine, setGeminiMachine] = useState<GeminiTarget | null>(null);
   const { data, login, setLogin, error, reload } = useAccounts(loginId);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -285,10 +289,12 @@ export function AccountsPage({ role }: { role: DeviceRole }) {
           </div>
         </SettingsGroup>
       ))}
-      {data.gemini.length > 0 && <SettingsGroup title="Gemini" section="accounts-agy">
+      {(data.gemini.length > 0 || geminiMachine) && <SettingsGroup title="Gemini" section="accounts-agy">
         <div className="settings-item">
+          {canEdit && geminiMachine && <GeminiLogin machineId={geminiMachine.id} machineName={geminiMachine.name} onClose={() => setGeminiMachine(null)} />}
           <ul className="acct-list" data-testid="accounts-agy">
-            {data.gemini.map(account => <GeminiAccount key={account.machines[0]?.machine} account={account} canEdit={canEdit} now={usage.now} />)}
+            {data.gemini.map(account => <GeminiAccount key={account.machines[0]?.machine} account={account} canEdit={canEdit}
+              startLogin={data.geminiLogin ? setGeminiMachine : undefined} loginOpen={geminiMachine !== null} now={usage.now} />)}
           </ul>
         </div>
       </SettingsGroup>}
@@ -334,7 +340,9 @@ function geminiStatus(machine: AgyAccountMachine): string {
   return machine.problem ? usageProblemLabel(machine) : "로그인됨";
 }
 
-function GeminiAccount({ account, canEdit, now }: { account: AgyAccountView; canEdit: boolean; now: number }) {
+function GeminiAccount({ account, canEdit, startLogin, loginOpen, now }: {
+  account: AgyAccountView; canEdit: boolean; startLogin?: (machine: GeminiTarget) => void; loginOpen: boolean; now: number;
+}) {
   const matched = account.machines.some(m => m.login_matches === true && m.problem === null);
   const needsLogin = account.machines.some(m => m.login_matches === false || m.problem === "expired");
   return <li data-testid="gemini-account" data-account={account.subscription}>
@@ -344,7 +352,7 @@ function GeminiAccount({ account, canEdit, now }: { account: AgyAccountView; can
       {matched && !needsLogin && <span className="acct-badge is-ok">로그인 확인</span>}
     </div>
     <dl className="acct-facts acct-agy-facts">
-      {account.machines.map(machine => <GeminiMachine key={machine.machine} machine={machine} canEdit={canEdit} />)}
+      {account.machines.map(machine => <GeminiMachine key={machine.machine_id ?? machine.machine} machine={machine} canEdit={canEdit} startLogin={startLogin} loginOpen={loginOpen} />)}
     </dl>
     <section className="acct-quota" aria-label="구독 남은 사용량">
       <h4>남은 사용량</h4>
@@ -366,16 +374,22 @@ function GeminiAccount({ account, canEdit, now }: { account: AgyAccountView; can
   </li>;
 }
 
-function GeminiMachine({ machine, canEdit }: { machine: AgyAccountMachine; canEdit: boolean }) {
+function GeminiMachine({ machine, canEdit, startLogin, loginOpen }: {
+  machine: AgyAccountMachine; canEdit: boolean; startLogin?: (machine: GeminiTarget) => void; loginOpen: boolean;
+}) {
+  const id = machine.machine_id;
   const match = machine.login_matches === true ? "등록 계정과 일치" : machine.login_matches === false ? "등록 계정과 불일치" : "일치 미확인";
   const separator = machine.machine.startsWith("-") ? "=" : " ";
   return <>
     <dt>{machine.machine}</dt>
     <dd>
       등록됨 · {geminiStatus(machine)} · {match}
-      {canEdit && machine.can_login && <div className="acct-agy-command">
+      {canEdit && machine.can_login && (startLogin && id ? <div className="op-buttons acct-agy-actions">
+        <button type="button" className="btn small" aria-label={`${machine.machine} 다시 로그인`}
+          disabled={loginOpen} onClick={() => startLogin({ id, name: machine.machine })}>다시 로그인</button>
+      </div> : <div className="acct-agy-command">
         <span>다시 로그인</span> <code className="mono">aaa account agy-login --machine{separator}{machine.machine}</code>
-      </div>}
+      </div>)}
     </dd>
   </>;
 }

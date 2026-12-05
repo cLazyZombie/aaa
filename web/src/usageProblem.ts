@@ -1,9 +1,9 @@
 import type { UsageEntry } from "./usage";
 
 /** 수치가 없는 칩에도 읽지 못한 까닭을 남긴다. */
-export function usageProblemLabel(usage: Pick<UsageEntry, "problem">): string {
+export function usageProblemLabel(usage: Pick<UsageEntry, "problem"> & Partial<Pick<UsageEntry, "id">>): string {
   switch (usage.problem) {
-    case "expired": return "인증 만료";
+    case "expired": return usage.id === "agy" ? "로그인 필요" : "인증 만료";
     case "rate_limited": return "조회 제한";
     case "locked": return "인증 잠김";
     case "unobserved": return "관측 대기";
@@ -18,7 +18,7 @@ export function usageProblemLabel(usage: Pick<UsageEntry, "problem">): string {
 
 export function usageProblemText(usage: UsageEntry): string | null {
   switch (usage.problem) {
-    case "expired": return usage.id === "claude"
+    case "expired": return usage.id === "agy" ? "이 머신의 Gemini 로그인이 필요하다." : usage.id === "claude"
       ? "사용량 조회 인증이 만료됐다. Claude Code의 인증 갱신이 필요하다."
       : "로그인이 끝났다.";
     case "rate_limited": return "사용량 조회가 제한됐다.";

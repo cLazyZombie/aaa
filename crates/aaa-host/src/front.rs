@@ -3,7 +3,7 @@
 //!
 //! 연결 하나가 front 하나다. 「지금 쓰는 화면」(lease)은 이 연결에 묶이고, 다른 front가 입력하면 옮겨 가며, 연결이 끝나면 풀린다.
 
-mod agy_login;
+pub(crate) mod agy_login;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -325,7 +325,7 @@ async fn serve_conn(host: Arc<Host>, tx: FrameTx, mut rx: impl FrontIn, conn: Co
                     },
                     n = notices.recv() => match n {
                         // 새 앱 전용 종류를 옛 CLI의 enum으로 보내지 않는다. CLI는 Welcome 경고를 읽는다.
-                        Ok(n) if matches!(n.kind, aaa_proto::NoticeKind::HostIssue | aaa_proto::NoticeKind::HostRecovered | aaa_proto::NoticeKind::PostMuted | aaa_proto::NoticeKind::RolloutFinished | aaa_proto::NoticeKind::RolloutFailed) => continue,
+                        Ok(n) if matches!(n.kind, aaa_proto::NoticeKind::HostIssue | aaa_proto::NoticeKind::HostRecovered | aaa_proto::NoticeKind::AgyLoginRequired | aaa_proto::NoticeKind::PostMuted | aaa_proto::NoticeKind::RolloutFinished | aaa_proto::NoticeKind::RolloutFailed) => continue,
                         Ok(n) => FrontEvent::Notice(n),
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                         Err(source_error) => { aaa_common::diagnostic::observe(&source_error, "오류 뒤 기존 복구·거부 분기를 따른다"); break },
@@ -439,7 +439,7 @@ async fn serve_conn(host: Arc<Host>, tx: FrameTx, mut rx: impl FrontIn, conn: Co
             match body {
                 FrontRequest::AgyLogin { machine, action } => {
                     let result = if role == DeviceRole::Local && actor.starts_with("local:") && !in_session(&actor) {
-                        Box::pin(agy_login.call(&host, &actor, machine.as_deref(), action)).await
+                        Box::pin(agy_login.call(&host, &actor, machine.as_deref().map(agy_login::Machine::Selector), action)).await
                     } else {
                         Err(ErrorBody::new(ErrorCode::Forbidden, "agy 로그인은 host의 일반 터미널에서 한다"))
                     };
@@ -524,7 +524,7 @@ async fn serve_conn(host: Arc<Host>, tx: FrameTx, mut rx: impl FrontIn, conn: Co
         t.abort();
     }
     host.front_gone(&front.id);
-    Box::pin(agy_login.close()).await;
+    Box::pin(agy_login.close(&host)).await;
     result
 }
 

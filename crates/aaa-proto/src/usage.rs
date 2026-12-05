@@ -10,6 +10,8 @@ use ts_rs::TS;
 pub const AGY_QUOTA_FEATURE: &str = "agy_quota.v1";
 pub const AGY_USAGE_FEATURE: &str = "agy_usage.v1";
 pub const AGY_USAGE_ACCOUNT_FEATURE: &str = "agy_usage_account.v1";
+/// `Expired`는 공식 CLI의 개인 로그인 필요 응답이다. 구판의 부분 문자열 판정과 구별한다.
+pub const AGY_USAGE_AUTH_FEATURE: &str = "agy_usage_auth.v1";
 
 /// agy 상태줄이 알린 버킷. 비율과 절대량을 서로 환산하지 않는다.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

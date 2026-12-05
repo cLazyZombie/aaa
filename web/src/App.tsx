@@ -56,7 +56,7 @@ import { UsageMeters } from "./UsageMeters";
 import { AccountRenewal } from "./AccountRenewal";
 import { SettingsDialog } from "./SettingsDialog";
 import { isSettingsRewind, onSettingsHistory, outsideSettings, recordSettings, settingsEntry, settingsFromUrl } from "./herdr/settingsHistory.ts";
-import { currentSidebarShared, updateSidebarShared, useKeepScreenOn, useSidebarShared } from "./settings";
+import { alertSetting, currentSidebarShared, updateSidebarShared, useKeepScreenOn, useSidebarShared } from "./settings";
 import { useScreenWakeLock } from "./herdr/wakeLock.ts";
 import { justWoke, raiseAlert, unableSince, useAlerts, useAlertSoundUnlock } from "./alerts";
 import { Droplet } from "./herdr/Droplet.tsx";
@@ -65,7 +65,7 @@ import { useFileViewer } from "./herdr/useFileViewer.ts";
 import { FileViewer } from "./FileViewer.tsx";
 import { NewSessionDialog } from "./NewSessionDialog";
 import { RecentSwitcher } from "./RecentSwitcher";
-import { paletteTargets } from "./palette";
+import { paletteTargets, requestSettingsPage } from "./palette";
 import { CommandPalette, type PaletteActions } from "./CommandPalette";
 import { currentAppearance, updateAppearance, useAppearance } from "./theme";
 import { passingFolder, recentDirectories } from "./herdr/recent-directories.ts";
@@ -652,6 +652,13 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
   // 모름)만 띄운다. 휴대폰 push는 없다. 새 보고는 위 thread 길이, 입력 필요는 질문 길이 맡는다. 기록하지 않는 사건이라 다시
   // 붙을 때 놓친 것을 읽지 않는다(참고 `seedStatuses`: 목록은 알리지 않는다)
   const noticeNews = (n: NoticeView) => {
+    if (n.kind === "agy_login_required") {
+      if (alertSetting("alertsOn") && alertSetting("alertInApp") && alertSetting("alertInput") && !document.hidden) {
+        showDroplet({ target: `agy-login=${encodeURIComponent(n.machine)}`, topic: "machines", label: "로그인 필요",
+          title: n.title, kind: "blocked", machine: null, agent: null });
+      }
+      return;
+    }
     if (n.kind === "host_issue" || n.kind === "host_recovered") {
       showDroplet({ target: "threads", topic: "workspace", label: n.kind === "host_recovered" ? "host 정상" : "host 확인", title: n.title, kind: n.kind === "host_recovered" ? "done" : "blocked", machine: null, agent: null });
       return;
@@ -2101,6 +2108,9 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
             setPanel("machines");
             setCollapsed(false);
             if (!wideScreen) setDrawerOpen(true);
+          } else if (target.startsWith("agy-login=")) {
+            requestSettingsPage("accounts");
+            openSettings();
           } else location.hash = target;
         }}
       />
