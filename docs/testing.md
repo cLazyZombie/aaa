@@ -1,3 +1,4 @@
+- t-2599 [coordinator 대화창의 inbox 안내 표시 검증](testing-chat-inbox-visibility-t-2599.md)
 - t-2595 [Windows 자동 답의 스택 넘침 수리](testing-auto-answer-stack-t-2595.md)
 - t-2591 [웹 Gemini 재로그인과 로그인 필요 알림 검증](testing-gemini-relogin-t-2591.md)
 - t-2587 [Gemini 계정과 모델 목록 검증](testing-gemini-accounts-t-2587.md)

@@ -247,6 +247,7 @@ function DevicesPage({ role, device, onSignOut }: { role: DeviceRole; device: st
 function ChatPage() {
   const view = useDefaultView();
   const { showThinking, autoSendQueued, quickReplies, showQuickReplies } = useChatShared();
+  const showInboxNotices = useTerminalToggle("showInboxNotices");
   const enterSends = useTerminalToggle("enterSends");
   const wrapCode = useTerminalToggle("wrapCode");
   const markdownWidth = useMarkdownWidth();
@@ -274,6 +275,9 @@ function ChatPage() {
         </SettingsRow>
         <SettingsRow label="생각 표시">
           <Toggle label="생각 표시" checked={showThinking} onChange={(on) => updateChatShared({ showThinking: on })} />
+        </SettingsRow>
+        <SettingsRow label="aaa inbox 안내 표시">
+          <Toggle label="aaa inbox 안내 표시" checked={showInboxNotices} onChange={(on) => setTerminalToggle("showInboxNotices", on)} />
         </SettingsRow>
         {/* 참고 「Chat font size」(이 기기, 차이 목록 T4): 고르지 않으면 인터페이스 크기를 따른다 */}
         <SettingsRow label="채팅 글자 크기">

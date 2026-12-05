@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { execFile } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
-import { root, AA, env, aaa, until, step, browser, webkit, pairPage, waitOutput, domIs } from "../lib/harness.mjs";
+import { root, AA, env, aaa, until, step, browser, webkit, pairPage, waitOutput, domIs, openSettings } from "../lib/harness.mjs";
 
 const config = `${root}/c/host.toml`;
 fs.writeFileSync(config, fs.readFileSync(config, "utf8")
@@ -59,6 +59,7 @@ function seed() {
     const item = { id, project: "demo", item_kind: "thread-state", subject: "t-0001", event: "new report", summary: "새 보고", body: "", done: false, seen: false, created_at_ms: Date.now(), done_at_ms: null };
     db.prepare("INSERT INTO inbox(id,project,kind,subject,event,done,created_at,data) VALUES(?,'demo','thread-state','t-0001','new report',0,?,?)").run(id, item.created_at_ms, JSON.stringify(item));
   } finally { db.close(); }
+  return id;
 }
 async function openChat(p, id, count) {
   await p.evaluate(id => { location.hash = `pane=${id}`; }, id);
@@ -183,6 +184,88 @@ async function reportScenario(engine, width) {
   } finally { await p.context().close(); }
 }
 
+async function inboxVisibility() {
+  const client = await typingClient(browser, 1280);
+  const p = client.page;
+  const chat = p.getByTestId("chat");
+  const notices = chat.locator(".chat-turn.is-inbox");
+  const deliver = async () => {
+    const before = read().length;
+    const id = seed();
+    const ticking = tick().then(tick);
+    await waitOutput(main, `INBOX_RECEIVED_${before + 1}`);
+    await ticking;
+    const item = aaa("inbox", "list", "demo", "--peek").items.find(item => item.id === id);
+    assert.equal(item?.done, false, "아직 처리하지 않은 inbox 항목이 남는다");
+    assert.ok(item.short_id && read()[before].includes(item.short_id), "coordinator가 새 안내를 받는다");
+    return item.short_id;
+  };
+  const idle = async () => {
+    fs.writeFileSync(control, "idle\n");
+    await waitOutput(main, `INBOX_IDLE_${read().length}`);
+    await until("coordinator 입력 대기", () => aaa("pane", "list").panes.find(pane => pane.id === main)?.agent?.activity === "idle");
+  };
+  const flip = async (wasShown) => {
+    const settings = await openSettings(p, "채팅");
+    const toggle = settings.getByRole("switch", { name: "aaa inbox 안내 표시" });
+    assert.equal(await toggle.getAttribute("aria-checked"), String(wasShown));
+    await toggle.click();
+    await settings.getByRole("button", { name: "설정 닫기", exact: true }).click();
+    await chat.waitFor();
+  };
+  try {
+    await openChat(p, main, 20);
+    const transcript = `${records}/main.jsonl`;
+    const tool = (command) => JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: { command } }] } }) + "\n";
+    fs.appendFileSync(transcript, tool("echo before-notice"));
+    const firstId = await deliver();
+    fs.appendFileSync(transcript, tool("echo after-notice"));
+    const tools = ["before-notice", "after-notice"].map(name => chat.locator(".chat-row-tool").filter({ hasText: name }));
+    await notices.filter({ hasText: firstId }).waitFor();
+    await Promise.all(tools.map(row => row.waitFor()));
+    await idle();
+    await flip(true);
+    assert.equal(await notices.count(), 0);
+    await chat.getByText("앞선 요청", { exact: true }).waitFor();
+    await Promise.all(tools.map(row => row.waitFor()));
+
+    const id = await deliver();
+    const question = "[aaa inbox] 이 문구가 왜 뜨나요?";
+    const reply = "안내를 받고 새 보고를 읽었습니다.";
+    fs.appendFileSync(transcript, line("user", question) + line("assistant", reply));
+    await chat.getByText(question, { exact: true }).waitFor();
+    await chat.getByText(reply, { exact: true }).waitFor();
+    assert.equal(await notices.count(), 0, "새 대화 기록에서도 안내가 숨겨진다");
+    await p.getByTestId("chat-find-open").click();
+    const find = p.getByTestId("chat-find");
+    const query = find.getByRole("searchbox", { name: "대화에서 찾기" });
+    await query.fill(reply);
+    await find.and(p.locator('[data-find-count="1"]')).waitFor();
+    await query.fill(id);
+    await find.and(p.locator('[data-find-count="0"]')).waitFor();
+    await find.getByRole("button", { name: "찾기 닫기" }).click();
+
+    await p.reload();
+    await openChat(p, main, 21);
+    await chat.getByText(reply, { exact: true }).waitFor();
+    assert.equal(await notices.count(), 0, "같은 브라우저에서 새로 고쳐도 숨김을 유지한다");
+    const other = await typingClient(browser, 1280);
+    try {
+      await openChat(other.page, main, 21);
+      await other.page.getByTestId("chat").locator(".chat-turn.is-inbox").filter({ hasText: id }).waitFor();
+    } finally { await other.page.context().close(); }
+
+    await flip(false);
+    await notices.filter({ hasText: id }).waitFor();
+    await notices.filter({ hasText: firstId }).waitFor();
+    await chat.getByText(reply, { exact: true }).waitFor();
+    assert.deepEqual(client.errors, []);
+  } finally {
+    await p.context().close();
+    await idle();
+  }
+}
+
 export default async function () {
   await step("다른 pane inbox 입력 실험실 준비", async () => {
     aaa("project", "create", "demo");
@@ -195,6 +278,7 @@ export default async function () {
     typing = aaa("pane", "list").panes.find(p => p.name === "inbox-typing").id;
     await waitOutput(typing, "typing-ready");
   }, { always: true });
+  await step("coordinator 안내 숨김, 알림 전달 및 브라우저별 표시 복원", inboxVisibility);
   await step("다른 pane inbox 타이핑: Chromium 데스크톱", () => scenario(browser, 1280));
   await step("다른 pane inbox 타이핑: Chromium 휴대폰", () => scenario(browser, 390));
   const safari = await webkit.launch({ headless: true });
