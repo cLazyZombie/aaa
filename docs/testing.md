@@ -1,4 +1,5 @@
 - t-2581 [agy 폴더 신뢰 뒤 brief 전달 검증](testing-agy-trust-t-2581.md)
+- t-2576 [Gemini 잔량의 계정별 표시 검증](testing-gemini-usage-dedup-t-2576.md)
 - t-2577 [agy yolo 실행 검증](testing-agy-yolo-t-2577.md)
 - t-2576 [머신별 Gemini 잔량 검증](testing-gemini-usage-t-2576.md)
 - t-2571 [질문 본문의 키 설명과 짧은 ID 검증](testing-question-body-t-2571.md)

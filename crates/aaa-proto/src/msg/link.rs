@@ -147,6 +147,9 @@ pub enum AgentRequest {
     /// agy_usage.v1: 이 머신에 등록된 개인 agy 로그인의 Gemini 한도.
     AgyUsage {
         subscription: String,
+        /// agy_usage_account.v1: 이 host에서만 쓰는 구독 일치 확인 키.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        match_key: Option<crate::SecretText>,
     },
     /// agy_login.v1: 같은 Front CLI 연결이 열고 끝내는 공식 agy 로그인.
     AgyLogin {
@@ -722,6 +725,9 @@ pub enum AgentResponse {
     AgyUsage {
         windows: Vec<crate::QuotaWindow>,
         problem: Option<crate::UsageProblem>,
+        /// 등록 별칭과 로그인 해시를 조회 키로 계산한 HMAC. 원문은 보내지 않는다.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account_tag: Option<[u8; 32]>,
     },
     AgyLogin {
         login: crate::AgyLoginState,

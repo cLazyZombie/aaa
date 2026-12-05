@@ -1222,9 +1222,17 @@ impl crate::Host {
     pub(crate) async fn sidebar_usage(self: &Arc<Self>, refresh: bool) -> UsageReport {
         let (agy_machines, mut report) =
             tokio::join!(self.refresh_agy_usage(refresh), self.sidebar_provider_usage(refresh));
-        report.agy_machines = agy_machines;
-        let usage = self.agy_usage();
-        report.agy = (!usage.is_empty()).then_some(usage);
+        let legacy: Vec<_> = self
+            .agy_usage()
+            .into_iter()
+            .filter(|sample| {
+                !agy_machines
+                    .iter()
+                    .any(|usage| usage.machine == sample.machine && usage.subscription == sample.subscription)
+            })
+            .collect();
+        report.agy_machines = crate::agy_usage::newest_per_account(agy_machines);
+        report.agy = (!legacy.is_empty()).then_some(legacy);
         report
     }
 

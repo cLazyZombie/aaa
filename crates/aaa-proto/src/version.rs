@@ -55,6 +55,7 @@ impl std::fmt::Display for Version {
 // 같은 1.11의 선택 기능 agy_worker.v1·agy_quota.v1: agy worker 기동과 구독 상태줄 표본(t-2116).
 // 같은 1.11의 선택 기능 agy_usage.v1: 실행 머신의 로컬 Gemini 구독 잔량 조회(t-2576).
 // 같은 1.11의 선택 기능 agy_login.v1: 실행 머신의 공식 agy OAuth를 로컬 CLI에서 조작한다(t-2578).
+// agy_usage_account.v1: 같은 Gemini 구독을 쓰는 머신의 조회 결과를 한 계정으로 묶는다.
 pub const AGENT_LINK: Version = Version { major: 1, minor: 11 };
 /// front ↔ host. 1.4: CLI pane·tab·workspace(plan §8.75), 1.5: 새 탭 이름(`NewTab.label`)·cwd 따라가기(`NewTab.from`)(plan §8.76),
 /// 1.6: `routine_toggle`·`ThreadView.pr`(plan §8.80), 1.7: `devices`·`device_rename`·`device_revoke`, 웹 기기의 `web_pair`(plan §8.81),
