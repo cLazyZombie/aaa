@@ -802,7 +802,7 @@ impl Host {
         };
         if matches.len() == 1 {
             if agy {
-                self.db.bind_agy_slot(&rec.machine_id, &run, &matches[0]).map_err(internal)?;
+                self.db.bind_agy_launch(&rec.machine_id, &run, &matches[0]).map_err(internal)?;
             }
             return self.update_rec(&rec.project, &rec.id, |r| {
                 r.pane = matches.first().cloned();
@@ -811,7 +811,7 @@ impl Host {
             });
         }
         if !rec.launch_sent {
-            self.db.cancel_unspawned_agy_slot(&rec.machine_id, &run).map_err(internal)?;
+            self.db.cancel_agy_launch(&rec.machine_id, &run).map_err(internal)?;
             return self.update_rec(&rec.project, &rec.id, |r| {
                 r.status = if r.launch_existing_slot { ThreadStatus::Open } else { ThreadStatus::Failed };
                 r.error = Some("host가 기동 전에 중단됨 · 원래 자리 보존 · 명시 재예약/재시작 필요".into());

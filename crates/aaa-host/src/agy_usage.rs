@@ -272,7 +272,7 @@ impl Host {
         let pane = r.pane.as_deref()?;
         r.launch.as_ref().filter(|p| p.harness == "agy")?;
         let target = Target::new(&r.machine_id, self.inner.lock().unwrap().machines.get(&r.machine_id)?)?;
-        let subscription = self.db.agy_slot_subscription(&r.machine_id, pane).ok()??;
+        let subscription = self.db.agy_pane_subscription(&r.machine_id, pane).ok()??;
         if subscription != target.subscription {
             return None;
         }

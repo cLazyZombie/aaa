@@ -379,7 +379,7 @@ impl Host {
                         rec.account_allocation = Some(allocation);
                     }
                     if let Some(alias) = &agy_subscription {
-                        crate::db::agy_slot::reserve(tx, alias, &mid, &format!("{}/{id}", a.project))?;
+                        crate::db::agy_runs::record_launch(tx, alias, &mid, &format!("{}/{id}", a.project))?;
                     }
                     guard = Some(self.claim_thread(&a.project, id).map_err(|error| {
                         let message = error.message.clone();
@@ -424,7 +424,7 @@ impl Host {
                 r.status = ThreadStatus::Failed;
                 r.error = Some(error.message.clone());
             })?;
-            self.db.cancel_unspawned_agy_slot(&mid, &format!("{}/{id}", a.project)).map_err(internal)?;
+            self.db.cancel_agy_launch(&mid, &format!("{}/{id}", a.project)).map_err(internal)?;
             return Err(error);
         }
         if let Some(change) = profile_change {
@@ -460,7 +460,7 @@ impl Host {
                 r.status = ThreadStatus::Failed;
                 r.error = Some(e.to_string());
             })?;
-            self.db.cancel_unspawned_agy_slot(&mid, &format!("{}/{id}", a.project)).map_err(internal)?;
+            self.db.cancel_agy_launch(&mid, &format!("{}/{id}", a.project)).map_err(internal)?;
             return Err(internal(e));
         }
         let brief = self.brief(&dir, &rec, &a.task, false);
@@ -588,7 +588,7 @@ impl Host {
             }
             let alias = self.agy_subscription(&rec.machine_id)?;
             self.db
-                .reserve_agy_slot(&alias, &rec.machine_id, &run)
+                .record_agy_launch(&alias, &rec.machine_id, &run)
                 .map_err(|e| err(ErrorCode::Unavailable, e.to_string()))?;
         }
         let old_pane = rec.pane.clone();
@@ -653,12 +653,12 @@ impl Host {
             self.spawn_on(&rec.machine_id, spec, actor).await?
         };
         if launch.harness == "agy" {
-            self.db.bind_agy_slot(&rec.machine_id, &run, &pane).map_err(internal)?;
+            self.db.bind_agy_launch(&rec.machine_id, &run, &pane).map_err(internal)?;
             let exited = self.inner.lock().unwrap().panes.get(&pane).is_some_and(|p| {
                 matches!(p.info.state, aaa_proto::SessionState::Exited { .. } | aaa_proto::SessionState::Interrupted)
             });
             if exited {
-                self.db.release_agy_pane(&rec.machine_id, &pane).map_err(internal)?;
+                self.db.remove_agy_pane(&rec.machine_id, &pane).map_err(internal)?;
             }
         }
         *rec = self.update_rec(&rec.project, &rec.id, |r| {

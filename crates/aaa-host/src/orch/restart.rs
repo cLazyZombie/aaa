@@ -621,7 +621,7 @@ impl Host {
             r.error = Some(error.message.clone());
         })?;
         if rec.status != ThreadStatus::Starting {
-            self.db.cancel_unspawned_agy_slot(&rec.machine_id, &format!("{project}/{id}")).map_err(internal)?;
+            self.db.cancel_agy_launch(&rec.machine_id, &format!("{project}/{id}")).map_err(internal)?;
         }
         self.tick_wake.notify_one();
         Ok(rec)
