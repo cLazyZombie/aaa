@@ -1,7 +1,7 @@
 id = "agy"
-version = "2026.12.05.1"
+version = "2026.12.07.1"
 min_engine_version = 1
-updated_at = "2026-12-05T00:00:00Z"
+updated_at = "2026-12-07T00:00:00Z"
 aliases = ["antigravity", "antigravity-cli"]
 
 # Evidence: Antigravity CLI 1.2.17 live pane reads, plus reporter captures
@@ -88,11 +88,11 @@ region = "bottom_non_empty_lines(12)"
 visible_working = true
 line_regex = ['^\s*[\u2801-\u28FF]+\s+\S']
 
-# agy 1.5.24: 신뢰 창과 시작 배너를 지난 뒤 나타나는 빈 입력창.
+# agy 1.5.25: 첫 빈 입력창은 실행 모드 안내를 표시하기도 한다.
 [[rules]]
 id = "idle_prompt"
 state = "idle"
 priority = 90
 region = "bottom_non_empty_lines(4)"
 visible_idle = true
-regex = ['(?m)^[ \t]*─{10,}[ \t]*\r?\n[ \t]*>[ \t]*\r?\n[ \t]*─{10,}[ \t]*\r?\n[ \t]*\? for shortcuts\b[^\r\n]*[ \t\r\n]*\z']
+regex = ['(?m)^[ \t]*─{10,}[ \t]*\r?\n[ \t]*>[ \t]*(?:Auto mode: edits & safe commands auto-approved \(shift\+tab to cycle\)|Plan mode: research & plan only \(shift\+tab to cycle\)|Accept-edits mode: file edits auto-approved \(shift\+tab to cycle\))?[ \t]*\r?\n[ \t]*─{10,}[ \t]*\r?\n[ \t]*\? for shortcuts\b[^\r\n]*[ \t\r\n]*\z']

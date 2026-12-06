@@ -1864,11 +1864,28 @@ async fn agy_waits_for_the_complete_draft_and_sends_at_most_one_enter() {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Case {
         Scroll,
+        Segmented,
+        Collapsed,
         Confirm,
         Manual,
+        AlreadySent,
+        BeforePasteConfirm,
+        NoOverlap,
     }
-    let body = "첫 줄\n둘째 줄\n셋째 줄\n    끝";
-    for case in [Case::Scroll, Case::Confirm, Case::Manual] {
+    let short = "첫 줄\n둘째 줄\n셋째 줄\n    끝";
+    let long = "첫 줄\n둘째 줄\n셋째 줄\n\n다섯째 줄\n여섯째 줄\n일곱째 줄\n    여덟째 줄\n아홉째 줄\n끝";
+    for case in [
+        Case::Scroll,
+        Case::Segmented,
+        Case::Collapsed,
+        Case::Confirm,
+        Case::Manual,
+        Case::AlreadySent,
+        Case::BeforePasteConfirm,
+        Case::NoOverlap,
+    ] {
+        let message = if matches!(case, Case::Segmented | Case::Collapsed) { long } else { short };
+        let submit = matches!(case, Case::Scroll | Case::Segmented);
         let (h, _lab) = host_with_pane();
         agy_test_pane(&h, "idle");
         let (outgoing, mut frames) = aaa_common::conn::frame_channel();
@@ -1878,14 +1895,33 @@ async fn agy_waits_for_the_complete_draft_and_sends_at_most_one_enter() {
         let fake = tokio::spawn(async move {
             let mut writes = vec![];
             let mut redraws = 0;
+            let mut before_paste = 0;
             while let Some((_, bytes)) = frames.recv().await {
                 let LinkMsg::Req { id, body, .. } = serde_json::from_slice(&bytes).unwrap() else { panic!("요청") };
                 let reply = match body {
                     AgentRequest::Screen { .. } => {
                         let page = match writes.as_slice() {
-                            [] => agy_test_screen("", false),
+                            [] => {
+                                before_paste += 1;
+                                if case == Case::BeforePasteConfirm && before_paste > 1 {
+                                    "명령을 승인할까요?\n↑/↓ Navigate · enter Confirm".into()
+                                } else {
+                                    agy_test_screen("Plan mode: research & plan only (shift+tab to cycle)", false)
+                                }
+                            }
+                            [_] if case == Case::AlreadySent => {
+                                format!("> {message}\n모델 응답 완료\n{}", agy_test_screen("", false))
+                            }
+                            [_] if case == Case::Collapsed => agy_test_screen("[Pasted text #1 +10 lines]", true),
+                            [_] if case == Case::Segmented => agy_test_screen(&message.replace('\n', "\n  "), true),
+                            [_] if case == Case::NoOverlap => {
+                                agy_test_screen("↑ 2 more lines\n  셋째 줄\n      끝", true)
+                            }
                             [_] if case == Case::Confirm => {
-                                "명령을 승인할까요?\n↑/↓ Navigate · enter Confirm".to_owned()
+                                format!(
+                                    "> {message}\n모델 응답 완료\n{}\n명령을 승인할까요?\n↑/↓ Navigate · enter Confirm",
+                                    agy_test_screen("사용자가 직접 쓴 초안", true)
+                                )
                             }
                             [_] if redraws == 0 => {
                                 redraws += 1;
@@ -1906,6 +1942,9 @@ async fn agy_waits_for_the_complete_draft_and_sends_at_most_one_enter() {
                                 agy_test_screen("↑ 1 more line\n  둘째 줄\n  셋째 줄\n      끝", true)
                             }
                             [_] => agy_test_screen("↑ 1 more line\n  둘째 줄\n  셋째 줄\n      끝", true),
+                            [_, key] if case == Case::NoOverlap && key == b"\x1b[1;5H" => {
+                                agy_test_screen("첫 줄\n  둘째 줄\n  ↓ 2 more lines", true)
+                            }
                             [_, key] if key == b"\x1b[1;5H" => {
                                 agy_test_screen("첫 줄\n  둘째 줄\n  셋째 줄\n  ↓ 1 more line", true)
                             }
@@ -1914,8 +1953,17 @@ async fn agy_waits_for_the_complete_draft_and_sends_at_most_one_enter() {
                         AgentResponse::Screen(agy_test_snapshot(page))
                     }
                     AgentRequest::Input { data, .. } => {
+                        assert_ne!(case, Case::BeforePasteConfirm, "확인창에 입력했다");
+                        if case == Case::Segmented && writes.is_empty() {
+                            let paste = std::str::from_utf8(&data.0).unwrap();
+                            let paste = paste.strip_prefix("\x1b[200~").unwrap().strip_suffix("\x1b[201~").unwrap();
+                            let parts: Vec<_> = paste.split("\x1b[201~\x1b[200~").collect();
+                            assert_eq!(parts.len(), 2);
+                            assert!(parts[1].starts_with('\n'));
+                            assert_eq!(parts.concat(), message);
+                        }
                         if data.0 == b"\r" {
-                            assert!(case == Case::Scroll, "{case:?}에 Enter를 보냈다");
+                            assert!(submit && writes.iter().all(|w| w != b"\r"), "{case:?}에 Enter를 더 보냈다");
                             agy_test_activity(&agent, "working", 4);
                         }
                         if case == Case::Manual && writes.is_empty() {
@@ -1942,18 +1990,35 @@ async fn agy_waits_for_the_complete_draft_and_sends_at_most_one_enter() {
             writes
         });
         let mut sub = Submission::new("fixture");
-        let sent = h.submit_traced("m", "s", Some(body), None, &mut sub).await;
-        if case == Case::Scroll {
+        let sent = h.submit_traced("m", "s", Some(message), None, &mut sub).await;
+        let events = h.db.input_events(Some("s"), None, 0).unwrap();
+        let reasons: &[&str] = match case {
+            Case::Scroll => &["prompt_unreadable", "body_mismatch", "activity_changed", "joined_match"],
+            Case::Segmented => &["full_match"],
+            Case::Collapsed => &["collapsed_preview"],
+            Case::Confirm => &["modal"],
+            Case::Manual => &[],
+            Case::AlreadySent => &["empty_editor"],
+            Case::BeforePasteConfirm => &["before_paste"],
+            Case::NoOverlap => &["no_overlap"],
+        };
+        for reason in reasons {
+            assert!(
+                events.iter().any(|e| e.detail.split_whitespace().next() == Some(&format!("result={reason}"))),
+                "{case:?}: {reason}"
+            );
+        }
+        assert!(events.iter().all(|e| !e.detail.contains("첫 줄") && !e.detail.contains("Plan mode")));
+        assert_eq!(events.iter().filter(|e| e.event == "enter_written").count(), usize::from(submit));
+        if submit {
             assert!(sent.as_ref().is_ok_and(|ok| *ok), "{}", sent.err().map_or(String::new(), |e| e.msg));
             assert_eq!(sub.input, MessageInput::Submitted);
-            let events = h.db.input_events(Some("s"), None, 0).unwrap();
-            for reason in ["prompt_unreadable", "body_mismatch", "activity_changed"] {
-                assert!(events.iter().any(|e| e.event == "agy_draft_wait" && e.detail == reason), "{reason}");
-            }
-            assert_eq!(events.iter().filter(|e| e.event == "enter_written").count(), 1);
         } else {
             assert!(sent.is_err());
-            assert_eq!(sub.input, MessageInput::DraftWritten);
+            assert_eq!(
+                sub.input,
+                if case == Case::BeforePasteConfirm { MessageInput::NotWritten } else { MessageInput::DraftWritten }
+            );
         }
         fake.abort();
     }
