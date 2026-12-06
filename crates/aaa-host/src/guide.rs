@@ -70,9 +70,7 @@ pub const TOPICS: &[GuideTopic] = &[
     GuideTopic {
         name: "plan", audience: Audience::Coordinator, when: "아이디어·기획 요청을 받을 때", text: PLAN
     },
-    GuideTopic {
-        name: "ci", audience: Audience::Coordinator, when: "inbox `ci`·`ci_fixed`를 받았을 때", text: CI
-    },
+    GuideTopic { name: "ci", audience: Audience::Coordinator, when: "착지 알림·inbox `ci`·`ci_fixed`", text: CI },
     GuideTopic {
         name: "deploy",
         audience: Audience::Coordinator,
@@ -685,6 +683,7 @@ const TASKS: &str = r#"# TASKS.md(coordinator와 사용자가 고친다)
 const CI: &str = r#"# 착지 뒤 GitHub CI
 
 착지 병합 첫 줄은 `병합: <요약> (t-NNNN)`으로 끝낸다. 착지 thread는 필수 로컬 검증과 main push 뒤 GitHub CI를 기다리지 않고 바로 보고한다.
+coordinator에게 보내는 착지 알림 명령은 작업 brief의 「착지」 절을 따른다.
 CI routine이 지정 branch를 감시한다. inbox 종류 `ci`는 실패 job·단계·로그와 주인 thread의 보고 사본을 담은 자료다.
 임무의 분류와 수리 brief 초안을 보고 필요하면 새 수리 thread를 만든다. 끝난 thread는 되살리지 않는다.
 `ci_fixed`면 이미 회복한 것이므로 간헐 여부만 확인한다. rerun·revert·착지 중단을 자동 승인하지 않는다.

@@ -3510,6 +3510,49 @@ fn flow_events_go_out_in_seq_order() {
 }
 
 #[test]
+fn landing_notice_from_brief_is_accepted() {
+    let w = report_shell_world();
+    let task = w.task("landing-notice.txt", "noreport");
+    let t = w.start(&["--title", "착지 알림 시험", "--profile", "fake", "--kind", "dir", "--task-file", &task]);
+    let id = t["id"].as_str().unwrap();
+    let pane = t["pane"].as_str().unwrap();
+    let view = w.wait_show("brief 받음", id, |t| t["brief"] == "delivered");
+    let brief = Path::new(view["work_dir"].as_str().unwrap()).join("brief.md");
+    let brief = std::fs::read_to_string(brief).unwrap();
+    let (_, landing) = brief.split_once("\n## 착지\n").expect("brief의 착지 절");
+    let (_, example) = landing.split_once("```sh\n").expect("착지 알림 예시");
+    let (example, _) = example.split_once("\n```").expect("착지 알림 예시 끝");
+    let args = example.strip_prefix("aaa ").expect("착지 알림 CLI");
+    let body = "착지: main 1a2b3c4d · push함 · 실패 없음";
+    let receipt = w.lab.root.join("landing-notice-receipt");
+    let script = w.task(
+        "landing-notice.sh",
+        &format!(
+            "set -e\nprintf '%s' {body} > \"${{AAA_THREAD_TMP:?}}/landing-result.md\"\n{bin} {args} > {receipt} 2>&1\nprintf 'rc=0\\n' >> {receipt}\n",
+            body = lab::shell_word(body),
+            bin = lab::shell_word(lab::BIN),
+            receipt = lab::shell_word(path_str(&receipt)),
+        ),
+    );
+    w.h.ok(&["pane", "run", pane, &format!("post-probe {script}")]);
+    w.h.wait_output(pane, "post-probe-done", T);
+    let output = std::fs::read_to_string(receipt).unwrap();
+    let post_id = output
+        .strip_prefix("ok ")
+        .and_then(|text| text.strip_suffix("\nrc=0\n"))
+        .unwrap_or_else(|| panic!("접수 영수증: {output}"));
+    let posts = w.h.ok(&["post", "list", "demo"]);
+    let posts = posts["posts"].as_array().unwrap();
+    let post = posts.iter().find(|post| post["id"] == post_id).expect("접수한 post");
+    assert_eq!(post["from"]["thread"], id);
+    assert_eq!(post["to"], "coordinator");
+    assert_eq!(post["post_type"], "notice");
+    assert_eq!(post["topic"], "landing");
+    assert_eq!(post["title"], "착지 결과");
+    assert_eq!(post["body"], body);
+}
+
+#[test]
 fn post_sender_is_judged_not_claimed() {
     let w = report_shell_world();
     let t = w.start(&[
