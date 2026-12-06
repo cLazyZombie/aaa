@@ -1,9 +1,9 @@
 //! Codex app-server를 격리 홈에서 열고 host 금고의 access token으로 한 turn만 실행한다.
 use super::{
-    INSTRUCTIONS, Runner, command, controlled, provider_error, result, schema, stop_child, workspace::Workspace,
+    INSTRUCTIONS, Runner, Timeline, command, controlled, provider_error, result, schema, workspace::Workspace,
 };
 use aaa_common::{child_process::TokioCommandExt as _, util};
-use aaa_proto::{ReviewAuth, ReviewResult, ReviewRun};
+use aaa_proto::{ReviewAuth, ReviewResult, ReviewRun, ReviewStage};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{path::Path, process::Stdio};
@@ -73,12 +73,14 @@ pub(super) async fn run(
         .stderr(Stdio::null())
         .spawn_guarded()
         .context("Codex 검수 실행기 시작 실패")?;
+    runner.timeline.advance(ReviewStage::SetupSession);
     let mut rpc = Rpc {
         input: child.stdin.take().context("Codex 검수 입력 pipe 없음")?,
         output: BufReader::new(child.stdout.take().context("Codex 검수 출력 pipe 없음")?),
     };
-    let mut used = false;
     let mut cancel = runner.cancel.clone();
+    let remaining = runner.remaining();
+    let Runner { timeline, used, output_received, .. } = runner;
     let exchange = async {
         rpc.request(
             1,
@@ -110,25 +112,22 @@ pub(super) async fn run(
         );
         let model = thread["model"].as_str().context("Codex 검수 모델 응답 없음")?.to_string();
         let thread = thread.pointer("/thread/id").and_then(Value::as_str).context("Codex 검수 thread 응답 없음")?;
-        used = true;
-        let turn = rpc
-            .request(
-                4,
-                "turn/start",
-                json!({
-                    "threadId": thread, "model": model,
-                    "effort": (!request.effort.is_empty()).then_some(&request.effort),
-                    "outputSchema": schema(), "input": [{"type":"text","text":input}],
-                }),
-            )
-            .await?;
+        timeline.advance(ReviewStage::SendInput);
+        *used = true;
+        rpc.send(json!({"id":4,"method":"turn/start","params":{
+            "threadId": thread, "model": model,
+            "effort": (!request.effort.is_empty()).then_some(&request.effort),
+            "outputSchema": schema(), "input": [{"type":"text","text":input}],
+        }}))
+        .await?;
+        timeline.advance(ReviewStage::WaitOutput);
+        let turn = rpc.response(4, "turn/start").await?;
         let turn = turn.pointer("/turn/id").and_then(Value::as_str).context("Codex 검수 turn 응답 없음")?;
-        rpc.finish(thread, turn, model).await
+        rpc.finish(thread, turn, model, timeline, output_received).await
     };
-    let answer = controlled(&mut cancel, runner.remaining(), exchange).await;
-    runner.used = used;
+    let answer = controlled(&mut cancel, remaining, exchange).await;
     drop(rpc);
-    stop_child(&mut child).await?;
+    runner.reap(&mut child, &answer).await?;
     answer
 }
 
@@ -174,6 +173,10 @@ impl Rpc {
 
     async fn request(&mut self, id: u64, method: &str, params: Value) -> Result<Value> {
         self.send(json!({"id":id,"method":method,"params":params})).await?;
+        self.response(id, method).await
+    }
+
+    async fn response(&mut self, id: u64, method: &str) -> Result<Value> {
         loop {
             let mut msg = self.next().await?;
             Self::check(&msg)?;
@@ -188,7 +191,14 @@ impl Rpc {
         }
     }
 
-    async fn finish(&mut self, thread: &str, turn: &str, model: String) -> Result<ReviewResult> {
+    async fn finish(
+        &mut self,
+        thread: &str,
+        turn: &str,
+        model: String,
+        timeline: &mut Timeline,
+        output_received: &mut bool,
+    ) -> Result<ReviewResult> {
         let mut output = None;
         loop {
             let msg = self.next().await?;
@@ -198,10 +208,20 @@ impl Rpc {
                 continue;
             }
             match msg["method"].as_str() {
+                Some("item/agentMessage/delta") if params["turnId"].as_str() == Some(turn) => {
+                    *output_received |= params["delta"].as_str().is_some_and(|delta| !delta.is_empty());
+                }
                 Some("item/completed") if params["turnId"].as_str() == Some(turn) => {
                     let item = &params["item"];
-                    if item["type"] == "agentMessage" && item["phase"] != "commentary" {
-                        output = item["text"].as_str().map(str::to_owned);
+                    if item["type"] == "agentMessage" {
+                        let text = item["text"].as_str();
+                        *output_received |= text.is_some_and(|text| !text.is_empty());
+                        if item["phase"] != "commentary" {
+                            if text.is_some() {
+                                timeline.advance(ReviewStage::FinishTurn);
+                            }
+                            output = text.map(str::to_owned);
+                        }
                     }
                 }
                 Some("turn/completed") if params["turn"]["id"].as_str() == Some(turn) => {

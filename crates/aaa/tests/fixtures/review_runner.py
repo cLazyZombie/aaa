@@ -83,6 +83,15 @@ else:
     matches_secret(os.environ["CLAUDE_CODE_OAUTH_TOKEN"], "claude")
     cwd = os.getcwd()
     check_candidate(cwd, sys.stdin.read())
+    if (fixture / "review-timeout-port").exists():
+        port = int((fixture / "review-timeout-port").read_text())
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as peer:
+            print("review-private-output", flush=True)
+            os.close(1)
+            os.close(2)
+            peer.sendall(b"ready")
+            peer.settimeout(None)
+            raise AssertionError(peer.recv(1))
     runs = (fixture / "review-runs.jsonl").read_text().count('"claude"')
     record("claude", cwd)
     if runs == 0:

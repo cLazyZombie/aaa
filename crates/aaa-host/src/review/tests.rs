@@ -22,6 +22,7 @@ fn job(state: ReviewState) -> Job {
             state,
             account: (state == ReviewState::Running).then(|| "review-account".into()),
             reason: "fixture".into(),
+            timeout: None,
         },
         start,
         project: "demo".into(),
@@ -57,15 +58,32 @@ fn host_restart_keeps_sent_reservation_and_resumes_only_pre_dispatch_waiting() {
     let state = lab.0.join("host");
     let running = job(ReviewState::Running);
     let queued = job(ReviewState::Queued);
+    let mut failed = job(ReviewState::Failed);
+    let trace = ReviewTimeout {
+        last_completed: Some(ReviewStage::SendInput),
+        stages: vec![
+            ReviewStageTime { stage: ReviewStage::SendInput, elapsed_ms: 300 },
+            ReviewStageTime { stage: ReviewStage::WaitOutput, elapsed_ms: 599_700 },
+        ],
+        elapsed_ms: 600_000,
+        output_received: false,
+        child_exited_at_timeout: Some(false),
+        child_exit_confirmed: true,
+    };
+    failed.view.reason = timeout_reason(&trace);
+    failed.view.timeout = Some(trace);
     let h = Host::open(cfg.clone(), state.clone()).unwrap();
     h.review_save(&running, None).unwrap();
     h.review_save(&queued, None).unwrap();
+    h.review_save(&failed, None).unwrap();
     drop(h);
 
     let h = Host::open(cfg, state).unwrap();
     let load = |job: &Job| h.review_load(&job.start.id).unwrap().unwrap();
     assert_eq!(load(&running).view.state, ReviewState::Unknown);
     assert_eq!(load(&queued).view.state, ReviewState::Waiting);
+    assert!(load(&queued).view.timeout.is_none());
+    assert_eq!(load(&failed).view, failed.view);
     h.review_recover().unwrap();
     assert_eq!(load(&running).view.state, ReviewState::Unknown);
     let reservations = h.db.image_transaction(pool_reservations).unwrap();

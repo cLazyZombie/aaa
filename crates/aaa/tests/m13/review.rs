@@ -5,6 +5,16 @@ use std::{fs, os::unix::fs::PermissionsExt};
 
 #[test]
 fn remote_review_is_pinned_owned_and_cancellable() {
+    remote_review(false);
+}
+
+#[test]
+#[ignore = "가짜 Claude의 실제 600초 실행 상한을 재현한다"]
+fn remote_review_records_production_timeout() {
+    remote_review(true);
+}
+
+fn remote_review(wall_clock: bool) {
     let (mut w, env) = world_files("", Some("0"), true, |_| vec![]);
     let host_config = w.h.cfg.join("host.toml");
     let config = fs::read_to_string(&host_config)
@@ -140,21 +150,26 @@ fn remote_review_is_pinned_owned_and_cancellable() {
     assert!(change["actor"].as_str().unwrap().ends_with(cpane));
     assert!(change["at_ms"].as_u64().unwrap() >= show["updated_at_ms"].as_u64().unwrap());
 
-    run_probe(&w, pane, &base, "changed");
+    run_probe(&w, pane, &base, if wall_clock { "timeout" } else { "changed" });
     assert_eq!(git(cwd, &["rev-parse", "HEAD"]), candidate);
     assert_eq!(fs::read_to_string(cwd.join("dirty.txt")).unwrap(), "live-only\n");
     assert_eq!(fs::read_dir(remote.state.join("agent/review-work")).unwrap().count(), 0);
     assert!(!w.h.state.join("agent/review-work").exists());
     let events = w.h.ok(&["events", "demo"]);
-    assert_eq!(
-        events["events"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|e| e["kind"] == "review_finished" && e["thread"] == id)
-            .count(),
-        4
-    );
+    let finished: Vec<_> = events["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["kind"] == "review_finished" && e["thread"] == id)
+        .collect();
+    if wall_clock {
+        assert_eq!(finished.len(), 2);
+        let events = serde_json::to_string(&finished).unwrap();
+        assert!(events.contains("자식 종료 대기"));
+        assert!(!events.contains("review-private-output"));
+        return;
+    }
+    assert_eq!(finished.len(), 4);
 
     let other = w.start(&[
         "--title",
@@ -181,6 +196,10 @@ fn run_probe(w: &World, pane: &str, base: &str, mode: &str) {
         &format!("python3 {python:?} {:?} {:?} {base} {mode} > {output:?} 2>&1\nprintf '%s' \"$?\" > {done:?}\necho review-probe-{mode}-done\n", lab::BIN, w.scripts),
     );
     w.h.ok(&["pane", "run", pane, &format!("post-probe {script}")]);
-    w.h.wait_output(pane, &format!("review-probe-{mode}-done"), T);
+    let timeout = if mode == "timeout" { Duration::from_secs(650) } else { T };
+    w.h.wait_output(pane, &format!("review-probe-{mode}-done"), timeout);
     assert_eq!(fs::read_to_string(done).unwrap(), "0", "{}", fs::read_to_string(output).unwrap());
+    if mode == "timeout" {
+        println!("{}", fs::read_to_string(output).unwrap());
+    }
 }
