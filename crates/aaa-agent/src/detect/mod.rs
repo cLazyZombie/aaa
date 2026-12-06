@@ -201,10 +201,13 @@ mod tests {
         let ready = format!("{trust}\nAuto is now the default agent mode\n{prompt}\n");
         let found = sample(&ready);
         assert_eq!((found.state, found.visible_idle, found.rule.as_deref()), (State::Idle, true, Some("idle_prompt")));
+        let plan = prompt.replace("\n>\n", "\n> Plan mode: research & plan only (shift+tab to cycle)\n");
+        assert!(sample(&plan).visible_idle);
         for screen in [
             "Auto is now the default agent mode".to_string(),
             format!("{prompt}\n↑/↓ Navigate · enter Select · tab Complete"),
             prompt.replace("\n>\n", "\n> someone is typing\n"),
+            plan.replace("? for shortcuts", "              plan ·"),
             format!("⣷ Signing in...\n{prompt}"),
         ] {
             assert_ne!(sample(&screen).state, State::Idle, "{screen}");

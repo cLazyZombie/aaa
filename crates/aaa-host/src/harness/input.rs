@@ -1,6 +1,58 @@
 //! pane 입력: brief·안내·메시지를 치고 받았는지 확인한다.
 
 use super::*;
+use crate::prompt_box::AgyDraft;
+
+fn agy_frame(screen: Option<&aaa_proto::ScreenText>, draft: Option<&AgyDraft>, result: &str) -> String {
+    let Some(screen) = screen else { return format!("result={result} screen=unavailable") };
+    let size = format!("result={result} cols={} screen_rows={}", screen.cols, screen.rows);
+    let Some(draft) = draft else { return format!("{size} prompt=unreadable") };
+    format!(
+        "{size} prompt={} start_row={} visible_rows={} range={}..{} total_rows={} above={} below={} mode_hint={} collapsed={}",
+        if draft.empty() { "empty" } else { "draft" },
+        draft.screen_start,
+        draft.rows.len(),
+        draft.above,
+        draft.end(),
+        draft.end() + draft.below,
+        draft.above,
+        draft.below,
+        draft.mode_hint,
+        draft.collapsed(),
+    )
+}
+
+fn agy_segmented_paste(modes: &aaa_vt::KeyModes, text: &str) -> Option<Vec<u8>> {
+    // agy 1.5.25는 큰 붙여넣기를 원문 대신 요약으로 표시하며, 각 붙여넣기 끝의 개행을 버린다.
+    // 개행은 다음 조각의 시작에 둔다. 모든 조각은 같은 감시된 PTY 쓰기 한 번에 들어간다.
+    const MAX_BYTES: usize = 512;
+    const MAX_NEWLINES: usize = 7;
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut newlines = 0;
+    for (at, ch) in text.char_indices() {
+        let newline = usize::from(ch == '\n');
+        if at + ch.len_utf8() - start > MAX_BYTES || newlines + newline > MAX_NEWLINES {
+            let end = start + text[start..at].trim_end_matches(['\r', '\n']).len();
+            // 긴 빈 행 묶음은 빈 조각 없이 나눌 수 없다. 원래 붙여넣기와 전체 대조를 유지한다.
+            if end == start || at + ch.len_utf8() - end > MAX_BYTES {
+                return None;
+            }
+            newlines = text[end..at].bytes().filter(|&b| b == b'\n').count();
+            if newlines + newline > MAX_NEWLINES {
+                return None;
+            }
+            parts.extend(modes.paste(&text[start..end]));
+            start = end;
+        }
+        newlines += newline;
+    }
+    if start == 0 {
+        return None;
+    }
+    parts.extend(modes.paste(&text[start..]));
+    Some(parts)
+}
 
 impl Host {
     // ───────────── 입력(brief 안내·메시지) ─────────────
@@ -101,6 +153,13 @@ impl Host {
         let agy_pane = if agy { Some(self.delivery_pane(mid, pane).map_err(|e| before(e.message))?) } else { None };
         let input_stamp = (agy && submission.message).then(|| conn.input_stamp(pane));
         let screen = self.screen(mid, pane).await;
+        let agy_draft = if agy {
+            let draft = screen.as_ref().and_then(AgyDraft::read);
+            self.input_event(pane, trace, "agy_prompt_check", &agy_frame(screen.as_ref(), draft.as_ref(), "initial"));
+            draft
+        } else {
+            None
+        };
         if submission.nudge {
             let agent = self.pane_agent(pane);
             let empty = screen.as_ref().is_some_and(|s| crate::inbox::nudge_prompt_empty(s, agent.as_ref()));
@@ -118,6 +177,10 @@ impl Host {
         }
         if let Some((_, q)) = shown.and_then(modal_of) {
             submission.nudge_input.reason = Some("modal");
+            if agy {
+                self.input_event(pane, trace, "agy_prompt_blocked", "result=modal");
+                return Err(before("agy에 선택 창이 떠 있어 입력하지 않았다".into()));
+            }
             return Err(before(format!("선택 창이 떠 있어 입력하지 않았다: {q}")));
         }
         let agent = self.pane_agent(pane);
@@ -127,19 +190,19 @@ impl Host {
             return Err(before("확인창이 떠 있어 입력하지 않았다".into()));
         }
         if agy {
-            let draft = screen.as_ref().and_then(crate::prompt_box::AgyDraft::read);
             let activity = agent.as_ref().map(|a| a.activity);
             if let Some(stamp) = input_stamp
                 && let Some(target) = agy_pane.as_ref()
                 && activity == Some(AgentActivity::Working)
                 && watch.as_ref().is_some_and(|w| *w.borrow())
                 && screen.is_some()
-                && draft.as_ref().is_none_or(crate::prompt_box::AgyDraft::empty)
+                && agy_draft.as_ref().is_none_or(AgyDraft::empty)
             {
                 submission.agy_busy = Some((target.clone(), stamp));
                 return Err(before("agy가 작업 중이라 입력을 시작하지 않았다".into()));
             }
-            if text.is_none() || activity != Some(AgentActivity::Idle) || !draft.is_some_and(|d| d.empty()) {
+            if text.is_none() || activity != Some(AgentActivity::Idle) || !agy_draft.is_some_and(|d| d.empty()) {
+                self.input_event(pane, trace, "agy_prompt_blocked", &format!("activity={activity:?}"));
                 return Err(before("agy의 빈 입력창을 확인하지 못했다".into()));
             }
         }
@@ -211,6 +274,19 @@ impl Host {
                 probe.is_some()
             ),
         );
+        if agy && submission.card.is_none() {
+            let latest = tokio::time::timeout_at(deadline, self.screen(mid, pane)).await.ok().flatten();
+            if !latest.as_ref().is_some_and(|s| self.delivery_screen_ready(pane, s)) {
+                let draft = latest.as_ref().and_then(AgyDraft::read);
+                self.input_event(
+                    pane,
+                    trace,
+                    "agy_prompt_blocked",
+                    &agy_frame(latest.as_ref(), draft.as_ref(), "before_paste"),
+                );
+                return Err(before("입력하기 전에 agy의 빈 입력창이 바뀌었다".into()));
+            }
+        }
         if let Some(card) = submission.card {
             if let CardSend::Resume(pending) = card
                 && !self.pending_report_current(pending).await.map_err(|e| before(e.message))?
@@ -227,6 +303,16 @@ impl Host {
                 || self.pane_agent(pane).is_some_and(|a| a.activity == AgentActivity::Question)
             {
                 return Err(before("카드 답을 보내기 전에 확인창이 열렸다".into()));
+            }
+            if agy && !self.delivery_screen_ready(pane, &screen) {
+                let draft = AgyDraft::read(&screen);
+                self.input_event(
+                    pane,
+                    trace,
+                    "agy_prompt_blocked",
+                    &agy_frame(Some(&screen), draft.as_ref(), "before_card_paste"),
+                );
+                return Err(before("카드 답을 보내기 전에 agy의 빈 입력창이 바뀌었다".into()));
             }
             if !self.card_submission_current(card, mid, pane) {
                 return Err(before("카드 답의 보고나 실행 중인 pane이 바뀌었다".into()));
@@ -268,9 +354,14 @@ impl Host {
             submission.resume_claimed = true;
         }
         if let Some(text) = text {
+            let text = text.trim_end();
+            let paste = modes.paste(text);
+            let meta = crate::input_log::submit_meta(&String::from_utf8_lossy(&paste), false);
+            let segmented = agy.then(|| agy_segmented_paste(&modes, text)).flatten();
+            let separated = segmented.is_some();
             submission.input = MessageInput::PasteUnconfirmed;
             conn.request_watched(
-                AgentRequest::Input { session: pane.to_string(), data: B64(modes.paste(text.trim_end())) },
+                AgentRequest::Input { session: pane.to_string(), data: B64(segmented.unwrap_or(paste)) },
                 crate::REQUEST_TIMEOUT,
                 watch.as_ref(),
                 guard_input,
@@ -285,12 +376,10 @@ impl Host {
             if submission.nudge {
                 submission.nudge_input.pasted = Some(Instant::now());
             }
-            self.input_event(
-                pane,
-                trace,
-                "paste_written",
-                &crate::input_log::submit_meta(&String::from_utf8_lossy(&modes.paste(text.trim_end())), false),
-            );
+            self.input_event(pane, trace, "paste_written", &meta);
+            if separated {
+                self.input_event(pane, trace, "agy_paste_segmented", "one_write=true");
+            }
         }
         let typed = if agy {
             Some(
@@ -486,67 +575,88 @@ impl Host {
         watch: &crate::InputWatch,
         trace: &str,
     ) -> Result<Vec<String>, String> {
-        use crate::prompt_box::AgyDraft;
-
         let mut tail = None::<(u16, AgyDraft)>;
-        let mut last = "";
+        let mut last = ("no_frame", String::new());
         loop {
-            let reason = if !*watch.borrow() {
+            let (reason, detail) = if !*watch.borrow() {
+                self.input_event(pane, trace, "agy_draft_blocked", "result=manual_input");
                 return Err("다른 입력이 와 agy에 Enter를 보내지 않았다".into());
             } else if tokio::time::Instant::now() >= deadline {
-                return Err(format!("agy 입력 확인 시한이 지나 Enter를 보내지 않았다 ({last})"));
+                return Err(format!("agy 입력 확인 시한이 지나 Enter를 보내지 않았다 ({})", last.0));
             } else if let Ok(Some(screen)) = tokio::time::timeout_at(deadline, self.screen(mid, pane)).await {
+                let draft = AgyDraft::read(&screen);
+                let frame = |result| agy_frame(Some(&screen), draft.as_ref(), result);
                 if limit_wait_screen(&screen.lines)
                     || modal_of(&screen.lines).is_some()
                     || self.pane_agent(pane).is_some_and(|a| a.activity == AgentActivity::Question)
                 {
-                    self.input_event(pane, trace, "agy_draft_blocked", "modal");
+                    self.input_event(pane, trace, "agy_draft_blocked", &frame("modal"));
                     return Err("치는 동안 agy 확인창이 떠 Enter를 보내지 않았다".into());
                 }
-                let draft = AgyDraft::read(&screen);
-                if !self.pane_agent(pane).is_some_and(|a| a.activity == AgentActivity::Idle) {
+                let reason = if !self.pane_agent(pane).is_some_and(|a| a.activity == AgentActivity::Idle) {
+                    tail = None;
                     "activity_changed"
-                } else if let Some(draft) = draft {
-                    if draft.above == 0 && draft.below == 0 && AgyDraft::matches_rows(&draft.rows, text) {
-                        return Ok(screen.lines);
-                    }
-                    if let Some((cols, end)) = &tail {
-                        // agy는 긴 입력의 양끝을 다른 화면에 그린다. 겹치는 행과 전체 행 수를 확인한다.
-                        if draft.above == 0
-                            && screen.cols == *cols
-                            && draft.end() + draft.below == end.end()
-                            && draft.end() >= end.above
-                            && draft.rows[end.above..] == end.rows[..draft.end() - end.above]
-                            && AgyDraft::matches_rows(
-                                draft.rows.iter().chain(&end.rows[draft.end() - end.above..]),
-                                text,
-                            )
-                        {
-                            return Ok(screen.lines);
+                } else if let Some(draft) = draft.as_ref() {
+                    if draft.empty() {
+                        "empty_editor"
+                    } else if draft.collapsed() {
+                        "collapsed_preview"
+                    } else if draft.above == 0 && draft.below == 0 {
+                        if AgyDraft::matches_rows(&draft.rows, text) { "full_match" } else { "body_mismatch" }
+                    } else if let Some((cols, end)) = &tail {
+                        if draft.above != 0 {
+                            "awaiting_head"
+                        } else if screen.cols != *cols || draft.end() + draft.below != end.end() {
+                            "range_changed"
+                        } else if draft.end() <= end.above {
+                            "no_overlap"
+                        } else {
+                            let overlap = draft.end() - end.above;
+                            if draft.rows[end.above..] != end.rows[..overlap] {
+                                "overlap_mismatch"
+                            } else if AgyDraft::matches_rows(draft.rows.iter().chain(&end.rows[overlap..]), text) {
+                                "joined_match"
+                            } else {
+                                "body_mismatch"
+                            }
                         }
                     } else if draft.above > 0 && draft.below == 0 {
-                        // Ctrl+Home은 agy 편집기의 첫 행으로 이동하며 본문을 고치지 않는다.
-                        conn.request_watched(
-                            AgentRequest::Input { session: pane.into(), data: B64(b"\x1b[1;5H".to_vec()) },
-                            deadline.saturating_duration_since(tokio::time::Instant::now()),
-                            Some(watch),
-                            true,
-                        )
-                        .await
-                        .map_err(|e| e.message)?
-                        .ok_or("다른 입력이 와 agy 초안 확인을 멈췄다")?;
-                        tail = Some((screen.cols, draft));
+                        "reading_head"
+                    } else {
+                        "partial_range"
                     }
-                    "body_mismatch"
                 } else {
                     "prompt_unreadable"
+                };
+                let mut detail = frame(reason);
+                if let Some((cols, end)) = &tail {
+                    use std::fmt::Write as _;
+                    let _ = write!(detail, " tail_range={}..{} tail_cols={cols}", end.above, end.end());
                 }
+                if matches!(reason, "full_match" | "joined_match") {
+                    self.input_event(pane, trace, "agy_draft_verified", &detail);
+                    return Ok(screen.lines);
+                }
+                if reason == "reading_head" {
+                    // Ctrl+Home은 agy 편집기의 첫 행으로 이동하며 본문을 고치지 않는다.
+                    conn.request_watched(
+                        AgentRequest::Input { session: pane.into(), data: B64(b"\x1b[1;5H".to_vec()) },
+                        deadline.saturating_duration_since(tokio::time::Instant::now()),
+                        Some(watch),
+                        true,
+                    )
+                    .await
+                    .map_err(|e| e.message)?
+                    .ok_or("다른 입력이 와 agy 초안 확인을 멈췄다")?;
+                    tail = draft.map(|draft| (screen.cols, draft));
+                }
+                (reason, detail)
             } else {
-                "screen_unavailable"
+                ("screen_unavailable", agy_frame(None, None, "screen_unavailable"))
             };
-            if last != reason {
-                self.input_event(pane, trace, "agy_draft_wait", reason);
-                last = reason;
+            if last.1 != detail {
+                self.input_event(pane, trace, "agy_draft_wait", &detail);
+                last = (reason, detail);
             }
             crate::text::pane_change(changes, deadline.min(tokio::time::Instant::now() + Duration::from_millis(100)))
                 .await;

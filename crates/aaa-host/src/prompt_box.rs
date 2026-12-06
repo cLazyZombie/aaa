@@ -183,7 +183,7 @@ fn input_box(kind: &str, lines: &[Line]) -> Option<(usize, Vec<Line>)> {
             Some((at, rows))
         }
         "codex" => last(&|_, l| trimmed_starts(l, "›")).and_then(|at| Some((at, vec![after(&lines[at], '›')?]))),
-        "agy" => agy_box(lines),
+        "agy" => agy_box(lines).map(|(at, rows, _)| (at, rows)),
         "cursor" => last(&|_, l| trimmed_starts(l, "→")).and_then(|at| Some((at, vec![after(&lines[at], '→')?]))),
         // `│ > ` (or `!` shell mode, `*` yolo mode) in a bordered box.
         "gemini" => {
@@ -237,7 +237,7 @@ fn input_box(kind: &str, lines: &[Line]) -> Option<(usize, Vec<Line>)> {
 }
 
 // 슬래시 목록·사용량 창은 상자 아래에 별도 줄을 그린다. 글이 있으면 단축키 대신 모델을 표시한다.
-fn agy_box(lines: &[Line]) -> Option<(usize, Vec<Line>)> {
+fn agy_box(lines: &[Line]) -> Option<(usize, Vec<Line>, bool)> {
     let filled = || (0..lines.len()).rev().filter(|&i| !text(&lines[i]).trim().is_empty());
     let footer = filled().next()?;
     let model_hint = |hint: &str| hint.starts_with("  ") && hint.contains(" · ") && !hint.contains("esc");
@@ -272,11 +272,19 @@ fn agy_box(lines: &[Line]) -> Option<(usize, Vec<Line>)> {
     if !shortcuts && rows.iter().all(|row| typed(row).trim().is_empty()) {
         return None;
     }
-    Some((at, rows))
+    Some((at, rows, shortcuts))
 }
+
+const AGY_MODE_HINTS: &[&str] = &[
+    "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+    "Plan mode: research & plan only (shift+tab to cycle)",
+    "Accept-edits mode: file edits auto-approved (shift+tab to cycle)",
+];
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct AgyDraft {
+    pub(crate) screen_start: usize,
+    pub(crate) mode_hint: bool,
     pub(crate) above: usize,
     pub(crate) below: usize,
     pub(crate) rows: Vec<String>,
@@ -286,7 +294,7 @@ impl AgyDraft {
     pub(crate) fn read(screen: &aaa_proto::ScreenText) -> Option<Self> {
         // ANSI 사본은 빈 칸을 커서 이동으로 인코딩한다. 화면 사본의 줄에는 편집기 들여쓰기와 칸 위치가 남는다.
         let lines = screen.lines.join("\n");
-        let (_, rows) = agy_box(&parse(&lines))?;
+        let (screen_start, rows, shortcuts) = agy_box(&parse(&lines))?;
         let mut rows: Vec<_> = rows.iter().map(|row| typed(row)).collect();
         let above = rows.first().and_then(|row| agy_hidden_rows(row, '↑')).unwrap_or(0);
         let below = rows.last().and_then(|row| agy_hidden_rows(row, '↓')).unwrap_or(0);
@@ -297,7 +305,7 @@ impl AgyDraft {
             rows.pop();
         }
         // 한 칸은 프롬프트 기호 뒤, 나머지 행은 그 아래 두 칸을 상자가 들여 쓴다.
-        let rows = rows
+        let rows: Vec<_> = rows
             .iter()
             .enumerate()
             .map(|(i, row)| {
@@ -305,11 +313,31 @@ impl AgyDraft {
                 row.strip_prefix(indent).unwrap_or(row).trim_end().to_owned()
             })
             .collect();
-        Some(Self { above, below, rows })
+        // 같은 글을 직접 붙여넣으면 단축키 대신 모델 상태줄이 표시된다.
+        let mode_hint =
+            shortcuts && above == 0 && below == 0 && rows.len() == 1 && AGY_MODE_HINTS.contains(&rows[0].as_str());
+        Some(Self { screen_start, mode_hint, above, below, rows })
     }
 
     pub(crate) fn empty(&self) -> bool {
-        self.above == 0 && self.below == 0 && self.rows.iter().all(String::is_empty)
+        self.above == 0 && self.below == 0 && (self.mode_hint || self.rows.iter().all(String::is_empty))
+    }
+
+    pub(crate) fn collapsed(&self) -> bool {
+        self.rows.iter().any(|row| {
+            row.split("[Pasted text #").skip(1).any(|part| {
+                let Some((hint, _)) = part.split_once(']') else { return false };
+                let Some((id, size)) = hint.split_once(' ') else { return false };
+                let Some((count, unit)) = size.split_once(' ') else { return false };
+                let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+                digits(id)
+                    && match unit {
+                        "line" | "lines" => count.strip_prefix('+').is_some_and(digits),
+                        "char" | "chars" => digits(count),
+                        _ => false,
+                    }
+            })
+        })
     }
 
     pub(crate) fn end(&self) -> usize {
@@ -452,6 +480,41 @@ mod tests {
         assert_eq!(draft.below, 0);
         assert_eq!(draft.rows, ["third line"]);
         assert!(!AgyDraft::matches_rows(&draft.rows, "first\nsecond\nthird line"));
+    }
+
+    #[test]
+    fn agy_mode_hint_requires_the_shortcuts_footer() {
+        let rule = "─".repeat(80);
+        for hint in AGY_MODE_HINTS {
+            for (footer, empty) in [("? for shortcuts", true), ("    plan · Gemini 4 Neon · high", false)] {
+                let screen = format!("{rule}\n> {hint}\n{rule}\n{footer}");
+                let draft = AgyDraft::read(&aaa_proto::ScreenText {
+                    session: "s".into(),
+                    cols: 80,
+                    rows: 24,
+                    lines: screen.lines().map(str::to_owned).collect(),
+                    cursor_row: 0,
+                    cursor_col: 0,
+                    ansi: screen,
+                })
+                .unwrap();
+                assert_eq!(draft.empty(), empty);
+            }
+        }
+    }
+
+    #[test]
+    fn agy_distinguishes_paste_summaries_from_other_text() {
+        let mut draft = AgyDraft { screen_start: 7, mode_hint: false, above: 0, below: 0, rows: Vec::new() };
+        for (row, collapsed) in [
+            ("[Pasted text #1 1261 chars]", true),
+            ("first [Pasted text #2 +27 lines] last", true),
+            ("[Pasted text #]로 시작하는 표지", false),
+            ("예제 [Pasted text #1의 구조]를 기록", false),
+        ] {
+            draft.rows = vec![row.into()];
+            assert_eq!(draft.collapsed(), collapsed, "{row}");
+        }
     }
 
     fn fixture(name: &str) -> String {
