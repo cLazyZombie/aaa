@@ -12,8 +12,8 @@
  * - it joins a spacing mark (Thai SARA AM in น้ำ, a Devanagari vowel sign) to the letter
  *   before it as one cell, where herdr gives the mark its own cell, so a spacing mark starts
  *   a cell of its own;
- * - its tables predate Unicode 14 emoji (🫠), which it counts as one cell, so an emoji the
- *   browser knows as emoji-presentation takes two cells, and joins like any other emoji;
+ * - its tables count some emoji (🫠) as one cell, so a character with the emoji-presentation
+ *   property takes two cells, and joins like any other emoji;
  * - it gives invisible format characters (zero-width space, direction marks, word joiner,
  *   Hangul filler) a cell, where herdr gives them none, so they join the cell before them.
  *   Characters that build emoji sequences (ZWJ, variation selectors, tags) and the Hangul
@@ -22,15 +22,14 @@
 import type { IUnicodeVersionProvider, Terminal } from "@xterm/xterm";
 import { UnicodeGraphemesAddon } from "@xterm/addon-unicode-graphemes";
 
+import * as properties from "./terminalWidthProperties.ts";
+
 export const HERDR_UNICODE_VERSION = "15-herdr";
 
-const SPACING_MARK = /[\p{Mc}\u0e33\u0eb3]/u;
-const EMOJI_PRESENTATION = /\p{Emoji_Presentation}/u;
-const INVISIBLE = /(?![\u00ad\u1100-\u11ff\u200d\ufe00-\ufe0f\u{e0000}-\u{e0fff}])\p{Default_Ignorable_Code_Point}/u;
-/** Below these, the tests above cannot match. */
-const FIRST_INVISIBLE = 0x034f;
-const FIRST_SPACING_MARK = 0x0903;
-const FIRST_EMOJI_PRESENTATION = 0x231a;
+// 웹과 Rust 표 생성기가 같은 Unicode 속성 범위로 xterm의 폭을 보정한다.
+const SPACING_MARK = new RegExp(String.raw`[${properties.SPACING_MARK}\u0e33\u0eb3]`, "u");
+const EMOJI_PRESENTATION = new RegExp(`[${properties.EMOJI_PRESENTATION}]`, "u");
+const INVISIBLE = new RegExp(String.raw`(?![\u00ad\u1100-\u11ff\u200d\ufe00-\ufe0f\u{e0000}-\u{e0fff}])[${properties.DEFAULT_IGNORABLE}]`, "u");
 /** Regional indicators are emoji-presentation one at a time, but only a pair is a (two-cell) flag. */
 const REGIONAL_INDICATORS = [0x1f1e6, 0x1f1ff] as const;
 /** A two-cell emoji the addon's tables know, standing in for a newer one with the same joining. */
@@ -58,20 +57,18 @@ export function herdrWidthProvider(): IUnicodeVersionProvider {
   new UnicodeGraphemesAddon().activate(registrar);
   if (!graphemes) throw new Error("the grapheme addon registered no 15-graphemes provider");
   const inner = graphemes;
-  // per code point above FIRST_INVISIBLE, which correction it needs
   const kinds = new Map<number, Kind>();
   const kindOf = (codepoint: number): Kind => {
-    if (codepoint < FIRST_INVISIBLE) return "plain";
+    if (codepoint < 0x80) return "plain";
     let kind = kinds.get(codepoint);
     if (kind === undefined) {
       const char = String.fromCodePoint(codepoint);
       if (INVISIBLE.test(char)) kind = "invisible";
-      else if (codepoint >= FIRST_SPACING_MARK && SPACING_MARK.test(char)) kind = "spacing-mark";
+      else if (SPACING_MARK.test(char)) kind = "spacing-mark";
       else if (
-        codepoint >= FIRST_EMOJI_PRESENTATION
+        EMOJI_PRESENTATION.test(char)
         && (codepoint < REGIONAL_INDICATORS[0] || codepoint > REGIONAL_INDICATORS[1])
         && inner.wcwidth(codepoint) === 1
-        && EMOJI_PRESENTATION.test(char)
       ) kind = "newer-emoji";
       else kind = "plain";
       kinds.set(codepoint, kind);

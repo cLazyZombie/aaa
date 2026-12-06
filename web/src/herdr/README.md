@@ -136,3 +136,12 @@ SOFTWARE.
 `../compositionView.ts`로 이동했고 그 MutationObserver는 제거했다. 미리보기와 textarea의
 위치·높이·색·글꼴을 같은 adapter가 적용해 서로 덮어쓰지 않게 한다. 이 부분은 위의
 “바꾸지 않고 옮긴 파일”에서 예외다. 이동한 계산의 MIT 고지를 유지한다.
+## 터미널 폭의 Unicode 속성 갱신
+
+`terminalWidths.ts`는 Unicode 17.0의 `Mc`, `Emoji_Presentation`, `Default_Ignorable_Code_Point`를
+`terminalWidthProperties.ts`의 범위로 읽는다. 웹과 Rust 폭 표 생성기가 같은 범위를 쓴다.
+
+1. 목표 Unicode 버전으로 `web/scripts/vt-width-properties.mjs`의 `unicodeVersion`을 바꾼다.
+2. 그 버전의 Unicode가 포함된 Node에서 `node web/scripts/vt-width-properties.mjs`를 실행한다.
+3. `node web/scripts/vt-widths.ts`로 Rust 표와 시험 사례를 다시 만들고 변경을 확인한다.
+4. `node --test web/test/vtWidths.test.mjs`로 저장한 출력이 웹 폭 규칙과 일치하는지 확인한다.
