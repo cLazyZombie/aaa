@@ -9,8 +9,8 @@ aaa, root, base = sys.argv[1:4]
 fixture = pathlib.Path(root)
 
 
-def call(*args, fail=False):
-    p = subprocess.run([aaa, "--json", "review", *args], capture_output=True, timeout=12)
+def call(*args, fail=False, timeout=12):
+    p = subprocess.run([aaa, "--json", "review", *args], capture_output=True, timeout=timeout)
     assert (p.returncode != 0) == fail, (args, p.returncode, p.stdout, p.stderr)
     return p.stderr.decode() if fail else json.loads(p.stdout)
 
@@ -40,6 +40,33 @@ else:
         (fixture / "review-owner-id").write_text(codex)
         pathlib.Path("dirty.txt").write_text("live-only\n")
         assert call("fetch", codex)["earlier"] is True
+        sys.exit()
+
+    if sys.argv[-1] == "timeout":
+        with socket.socket() as server:
+            server.bind(("127.0.0.1", 0))
+            server.listen()
+            server.settimeout(8)
+            (fixture / "review-timeout-port").write_text(str(server.getsockname()[1]))
+            job = start()
+            peer, _ = server.accept()
+            with peer:
+                peer.settimeout(625)
+                assert peer.recv(5, socket.MSG_WAITALL) == b"ready"
+                failed = call("status", job, "--wait", timeout=630)["job"]
+                assert peer.recv(1) == b"", "시간 초과 뒤 실행기가 종료한다"
+        assert failed["state"] == "failed", failed
+        trace = failed["timeout"]
+        assert trace["last_completed"] == "wait_output", trace
+        assert [stage["stage"] for stage in trace["stages"]] == [
+            "prepare_candidate", "start_harness", "send_input", "wait_output", "wait_child_exit",
+        ], trace
+        assert 600000 <= trace["elapsed_ms"] < 620000, trace
+        assert trace["output_received"] and trace["child_exited_at_timeout"] is False, trace
+        assert trace["child_exit_confirmed"], trace
+        assert call("status", job)["job"] == failed
+        assert "review-private-output" not in json.dumps(failed)
+        print(json.dumps(trace))
         sys.exit()
 
     codex = (fixture / "review-owner-id").read_text()

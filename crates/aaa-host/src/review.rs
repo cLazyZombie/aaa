@@ -53,6 +53,38 @@ fn clean(text: &str) -> String {
     aaa_common::redact::text(text).chars().filter(|c| !c.is_control() || *c == ' ').take(512).collect()
 }
 
+fn timeout_reason(timeout: &ReviewTimeout) -> String {
+    fn stage_name(stage: ReviewStage) -> &'static str {
+        match stage {
+            ReviewStage::PrepareCandidate => "후보 준비",
+            ReviewStage::StartHarness => "실행기 시작",
+            ReviewStage::SetupSession => "세션 준비",
+            ReviewStage::SendInput => "입력 전송",
+            ReviewStage::WaitOutput => "출력 대기·수집",
+            ReviewStage::FinishTurn => "턴 완료 대기",
+            ReviewStage::WaitChildExit => "자식 종료 대기",
+        }
+    }
+    let completed = timeout.last_completed.map_or("없음", stage_name);
+    let stages = timeout
+        .stages
+        .iter()
+        .map(|stage| format!("{} {}ms", stage_name(stage.stage), stage.elapsed_ms))
+        .collect::<Vec<_>>()
+        .join(" / ");
+    let output = if timeout.output_received { "있음" } else { "없음" };
+    let exit = match timeout.child_exited_at_timeout {
+        Some(true) => "종료됨",
+        Some(false) => "실행 중",
+        None => "확인 못함",
+    };
+    let reaped = if timeout.child_exit_confirmed { "확인" } else { "미확인" };
+    format!(
+        "검수 실행 시간 상한을 넘었다 ({}ms) · 마지막 완료 {completed} · {stages} · 출력 {output} · 당시 자식 {exit} · 종료 회수 {reaped}",
+        timeout.elapsed_ms
+    )
+}
+
 pub(crate) fn pool_reservations(db: &Connection) -> anyhow::Result<Vec<TaskReservation>> {
     let mut statement = db.prepare(
         "SELECT value FROM meta WHERE key GLOB 'review-job:*' AND json_extract(value, '$.allocation.released') = 0",
@@ -236,6 +268,7 @@ impl Host {
                 state: ReviewState::Queued,
                 account: None,
                 reason: String::new(),
+                timeout: None,
             };
             Job {
                 start,
@@ -515,13 +548,15 @@ impl Host {
             Ok(AgentResponse::ReviewFinished(ReviewExecution::Done(_))) => {
                 (ReviewState::Failed, "검수 결과 형식 오류".into(), true, None)
             }
-            Ok(AgentResponse::ReviewFinished(ReviewExecution::Failed { reason, used })) => {
+            Ok(AgentResponse::ReviewFinished(ReviewExecution::Failed { reason, used, timeout })) => {
+                job.view.timeout = timeout;
                 (ReviewState::Failed, reason, used, None)
             }
             Ok(AgentResponse::ReviewFinished(ReviewExecution::Cancelled { used })) => {
                 (ReviewState::Cancelled, "검수 실행 종료 확인".into(), used, None)
             }
-            Ok(AgentResponse::ReviewFinished(ReviewExecution::Unknown { reason })) => {
+            Ok(AgentResponse::ReviewFinished(ReviewExecution::Unknown { reason, timeout })) => {
+                job.view.timeout = timeout;
                 (ReviewState::Unknown, reason, true, None)
             }
             other => {
@@ -530,7 +565,7 @@ impl Host {
             }
         };
         job.view.state = state;
-        job.view.reason = clean(&reason);
+        job.view.reason = clean(&job.view.timeout.as_ref().map_or(reason, timeout_reason));
         if let Some(allocation) = &mut job.allocation
             && state != ReviewState::Unknown
         {

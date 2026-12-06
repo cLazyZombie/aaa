@@ -1,5 +1,5 @@
 //! 등록 저장소의 객체에서 사본만 만든다. 원본 Git 설정·hook·filter·작업 파일을 물려받지 않는다.
-use super::{Runner, command, controlled, executable, read_bounded, stop_child};
+use super::{Runner, command, controlled, executable, read_bounded};
 use aaa_common::{child_process::TokioCommandExt as _, util};
 use aaa_proto::ReviewRun;
 use anyhow::{Context, Result, ensure};
@@ -27,7 +27,7 @@ impl Workspace {
         Ok(ws)
     }
 
-    pub(super) async fn prepare(&self, runner: &Runner, run: &ReviewRun) -> Result<String> {
+    pub(super) async fn prepare(&self, runner: &mut Runner, run: &ReviewRun) -> Result<String> {
         let git = executable("git")?;
         let repo = canonical_dir(&run.repo)?;
         let source = canonical_dir(&run.thread_cwd)?;
@@ -94,7 +94,7 @@ impl Workspace {
 
     async fn git(
         &self,
-        runner: &Runner,
+        runner: &mut Runner,
         exe: &Path,
         path: &Path,
         args: &[&str],
@@ -128,7 +128,7 @@ impl Workspace {
             String::from_utf8(data).context("검수 Git 출력이 UTF-8이 아니다")
         })
         .await;
-        stop_child(&mut child).await?;
+        runner.reap(&mut child, &answer).await?;
         answer
     }
 }

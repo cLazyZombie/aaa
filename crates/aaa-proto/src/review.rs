@@ -79,6 +79,39 @@ pub struct ReviewView {
     pub state: ReviewState,
     pub account: Option<String>,
     pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<ReviewTimeout>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewStage {
+    PrepareCandidate,
+    StartHarness,
+    SetupSession,
+    SendInput,
+    WaitOutput,
+    FinishTurn,
+    WaitChildExit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewStageTime {
+    pub stage: ReviewStage,
+    pub elapsed_ms: u64,
+}
+
+/// 시간 초과 시점의 관측값. 단계 목록의 마지막은 끝나지 않은 단계다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewTimeout {
+    pub last_completed: Option<ReviewStage>,
+    pub stages: Vec<ReviewStageTime>,
+    pub elapsed_ms: u64,
+    pub output_received: bool,
+    /// 종료 요청 전의 자식 상태. 조회 실패는 null이다.
+    pub child_exited_at_timeout: Option<bool>,
+    /// 종료 요청 뒤 자식을 회수했는지 여부.
+    pub child_exit_confirmed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,7 +190,18 @@ pub struct ReviewRun {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum ReviewExecution {
     Done(ReviewResult),
-    Failed { reason: String, used: bool },
-    Cancelled { used: bool },
-    Unknown { reason: String },
+    Failed {
+        reason: String,
+        used: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timeout: Option<ReviewTimeout>,
+    },
+    Cancelled {
+        used: bool,
+    },
+    Unknown {
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timeout: Option<ReviewTimeout>,
+    },
 }

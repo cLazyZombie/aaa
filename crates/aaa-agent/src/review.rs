@@ -1,5 +1,6 @@
 //! 검수 hook과 thread 머신의 일회 실행. 사용자 설정·인증과 원본 checkout을 실행기에 넘기지 않는다.
 mod codex;
+mod timing;
 mod workspace;
 
 use crate::{Agent, hooks::HookMsg};
@@ -17,6 +18,7 @@ use std::{
     process::{ExitStatus, Stdio},
     time::{Duration, Instant},
 };
+use timing::{RunTimeout, Timeline};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     process::{Child, Command},
@@ -104,7 +106,9 @@ impl Agent {
     pub(crate) async fn run_review(&self, run: ReviewRun) -> ReviewExecution {
         if !review_id_ok(&run.id) || !run.target.valid() {
             return ReviewExecution::Failed {
-                reason: "검수 작업 ID·후보 판 형식 오류".into(), used: false
+                reason: "검수 작업 ID·후보 판 형식 오류".into(),
+                used: false,
+                timeout: None,
             };
         }
         let cancel = {
@@ -113,18 +117,16 @@ impl Agent {
             let slot = slots.entry(run.id.clone()).or_insert_with(Slot::new);
             if slot.started {
                 return ReviewExecution::Failed {
-                    reason: "이미 실행기에 보낸 검수 작업 ID다".into(), used: true
+                    reason: "이미 실행기에 보낸 검수 작업 ID다".into(),
+                    used: true,
+                    timeout: None,
                 };
             }
             slot.active = true;
             slot.started = true;
             slot.stop.subscribe()
         };
-        let mut runner = Runner {
-            cancel,
-            used: false,
-            deadline: tokio::time::Instant::now() + Duration::from_secs(REVIEW_RUN_SECS),
-        };
+        let mut runner = Runner::new(cancel);
         let result = runner.run(&self.state, &run).await;
         if let Some(slot) = self.review_slots.lock().unwrap().get_mut(&run.id) {
             slot.active = false;
@@ -136,11 +138,12 @@ impl Agent {
                 ReviewExecution::Cancelled { used: runner.used }
             }
             Err(error) if runner.used && error.downcast_ref::<StopError>().is_some() => {
-                ReviewExecution::Unknown { reason: error.to_string() }
+                ReviewExecution::Unknown { reason: error.to_string(), timeout: runner.timeout }
             }
             Err(error) => ReviewExecution::Failed {
                 reason: aaa_common::redact::text(&format!("{error:#}")).chars().take(512).collect(),
                 used: runner.used,
+                timeout: runner.timeout,
             },
         }
     }
@@ -168,9 +171,24 @@ struct Runner {
     cancel: watch::Receiver<bool>,
     used: bool,
     deadline: tokio::time::Instant,
+    timeline: Timeline,
+    output_received: bool,
+    timeout: Option<ReviewTimeout>,
 }
 
 impl Runner {
+    fn new(cancel: watch::Receiver<bool>) -> Self {
+        let started = tokio::time::Instant::now();
+        Self {
+            cancel,
+            used: false,
+            deadline: started + Duration::from_secs(REVIEW_RUN_SECS),
+            timeline: Timeline::new(started),
+            output_received: false,
+            timeout: None,
+        }
+    }
+
     fn remaining(&self) -> Duration {
         self.deadline.saturating_duration_since(tokio::time::Instant::now())
     }
@@ -199,6 +217,7 @@ impl Runner {
             "Review the candidate {} against base {}.\n\nGit patch:\n{patch}",
             run.target.commit, run.target.base
         );
+        self.timeline.advance(ReviewStage::StartHarness);
         let result = match &run.auth {
             ReviewAuth::Codex { .. } => codex::run(self, &workspace, &exe, run, &input).await?,
             ReviewAuth::Claude { token } => self.claude(&workspace, &exe, run, token, &input).await?,
@@ -253,24 +272,47 @@ impl Runner {
             .stderr(Stdio::piped())
             .spawn_guarded()
             .context("Claude 검수 실행기 시작 실패")?;
+        self.timeline.advance(ReviewStage::SendInput);
         let mut stdin = child.stdin.take().context("Claude 검수 입력 pipe 없음")?;
         let stdout = child.stdout.take().context("Claude 검수 출력 pipe 없음")?;
         let stderr = child.stderr.take().context("Claude 검수 오류 pipe 없음")?;
         let mut cancel = self.cancel.clone();
-        let mut used = false;
+        let remaining = self.remaining();
+        let Self { timeline, output_received, used, .. } = self;
         let work = async {
-            used = true;
-            stdin.write_all(input.as_bytes()).await.context("Claude 검수 입력 전송")?;
-            drop(stdin);
-            let (out, error) =
-                tokio::try_join!(read_bounded(stdout, MAX_ENVELOPE), read_bounded(stderr, MAX_ENVELOPE))?;
+            let send = async {
+                *used = true;
+                stdin.write_all(input.as_bytes()).await.context("Claude 검수 입력 전송")?;
+                drop(stdin);
+                timeline.advance(ReviewStage::WaitOutput);
+                Ok(())
+            };
+            let ((), out, error) = tokio::try_join!(
+                send,
+                read_bounded_observed(stdout, MAX_ENVELOPE, || *output_received = true),
+                read_bounded(stderr, MAX_ENVELOPE),
+            )?;
+            timeline.advance(ReviewStage::WaitChildExit);
             let status = child.wait().await.context("Claude 검수 종료 회수")?;
             claude_result(status, &out, &error)
         };
-        let answer = controlled(&mut cancel, self.remaining(), work).await;
-        self.used = used;
-        stop_child(&mut child).await?;
+        let answer = controlled(&mut cancel, remaining, work).await;
+        self.reap(&mut child, &answer).await?;
         answer
+    }
+
+    async fn reap<T>(&mut self, child: &mut Child, answer: &Result<T>) -> Result<()> {
+        let timeout = answer.as_ref().is_err_and(|error| error.is::<RunTimeout>());
+        if timeout {
+            let mut trace = self.timeline.snapshot(self.output_received);
+            trace.child_exited_at_timeout = child.try_wait().ok().map(|status| status.is_some());
+            self.timeout = Some(trace);
+        }
+        let stopped = stop_child(child).await;
+        if let Some(trace) = &mut self.timeout {
+            trace.child_exit_confirmed = stopped.is_ok();
+        }
+        stopped
     }
 }
 
@@ -384,7 +426,7 @@ async fn controlled<T>(
     tokio::select! {
         biased;
         _ = cancel.wait_for(|stop| *stop) => Err(Cancelled.into()),
-        output = tokio::time::timeout(time, work) => output.context("검수 실행 시간 상한을 넘었다")?,
+        output = tokio::time::timeout(time, work) => output.map_err(|_| RunTimeout)?,
     }
 }
 
@@ -397,8 +439,20 @@ async fn stop_child(child: &mut Child) -> Result<()> {
 }
 
 async fn read_bounded(read: impl AsyncRead + Unpin, limit: usize) -> Result<Vec<u8>> {
+    read_bounded_observed(read, limit, || {}).await
+}
+
+async fn read_bounded_observed(
+    read: impl AsyncRead + Unpin,
+    limit: usize,
+    first_bytes: impl FnOnce(),
+) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    read.take(limit as u64 + 1).read_to_end(&mut bytes).await?;
+    let mut read = read.take(limit as u64 + 1);
+    if read.read_buf(&mut bytes).await? != 0 {
+        first_bytes();
+        read.read_to_end(&mut bytes).await?;
+    }
     ensure!(bytes.len() <= limit, "검수 입력·출력 크기 상한을 넘었다({limit}바이트)");
     Ok(bytes)
 }
