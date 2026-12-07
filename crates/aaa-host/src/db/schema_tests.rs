@@ -9,7 +9,10 @@ fn schema_upgrade_commits_once_and_rolls_back_on_failure() {
     let old = Connection::open(&path).unwrap();
     old.execute_batch(
         "CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
-            INSERT INTO meta VALUES('schema','999');",
+            INSERT INTO meta VALUES('schema','999');
+            CREATE TABLE messages(id TEXT PRIMARY KEY, project TEXT NOT NULL, thread TEXT NOT NULL,
+                state TEXT NOT NULL, data TEXT NOT NULL, created_at INTEGER NOT NULL);
+            INSERT INTO messages VALUES('m-legacy','demo','t-0001','message_waiting','{}',1);",
     )
     .unwrap();
     assert!(Db::open(&path).is_err(), "모르는 schema는 거부한다");
@@ -23,6 +26,8 @@ fn schema_upgrade_commits_once_and_rolls_back_on_failure() {
     old.execute("UPDATE meta SET value=?1 WHERE key='schema'", [SCHEMA_VERSION.to_string()]).unwrap();
     drop(old);
     let db = Db::open(&path).unwrap();
+    assert!(matches!(db.withdraw_waiting_message("demo", "m-legacy").unwrap(), MessageWithdrawal::Ineligible));
+    assert_eq!(db.pending_deliveries("demo").unwrap(), [("message_waiting".to_owned(), "{}".to_owned())]);
     {
         let conn = db.conn.lock().unwrap();
         assert!(conn.is_autocommit(), "schema transaction은 open 안에서 끝낸다");

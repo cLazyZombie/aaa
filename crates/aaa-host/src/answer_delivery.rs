@@ -8,6 +8,7 @@ use aaa_proto::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::db::MessageWithdrawal;
 use crate::orch::{ThreadRec, internal};
 use crate::{Host, err};
 
@@ -94,6 +95,12 @@ pub(crate) struct PendingAnswer {
 pub(crate) enum CardSend<'a> {
     Initial(&'a AnswerTarget, &'a str),
     Resume(&'a PendingAnswer),
+}
+
+pub(crate) enum MessageOrigin<'a> {
+    Ordinary,
+    Coordinator,
+    Card(CardSend<'a>),
 }
 
 impl CardSend<'_> {
@@ -378,6 +385,8 @@ impl Host {
     ) -> Result<(), ErrorBody> {
         let data =
             serde_json::to_string(&PendingMessage { message: m.clone(), target, input_stamp }).map_err(internal)?;
+        // 철회가 대기 알림의 생성과 파일 쓰기 사이에 끼지 않게 한다.
+        let _projection = self.inbox_projection.lock().unwrap();
         self.db.rec_put("messages", &m.id, "message_waiting", &data, (&m.project, &m.thread)).map_err(internal)?;
         self.inbox_add(
             &m.project,
@@ -387,6 +396,36 @@ impl Host {
             &format!("{}: {} · 메시지 전달 대기", m.thread, m.id),
         );
         Ok(())
+    }
+
+    pub(crate) fn withdraw_thread_message(&self, project: &str, id: &str, actor: &str) -> Result<(), ErrorBody> {
+        if self.coordinator_project_of_actor(actor).as_deref() != Some(project) {
+            return Err(err(ErrorCode::Forbidden, "이 프로젝트의 coordinator만 대기 지시를 거둔다"));
+        }
+        let _projection = self.inbox_projection.lock().unwrap();
+        match self.db.withdraw_waiting_message(project, id).map_err(internal)? {
+            MessageWithdrawal::Withdrawn(item) => {
+                self.db.audit(actor, "thread_message_withdraw", &format!("{project} {id}"));
+                if let Some(item) = item {
+                    self.update_inbox_projection(&item);
+                }
+                Ok(())
+            }
+            MessageWithdrawal::Ineligible => {
+                Err(err(ErrorCode::NotFound, "철회 가능한 coordinator 지시를 찾지 못했다"))
+            }
+            MessageWithdrawal::NotWaiting(state) => {
+                let reason = match state.as_str() {
+                    "queued" => "전송 처리가 이미 시작됐다",
+                    "accepted" => "이미 전달됐다",
+                    "unknown" => "수락 여부를 확인하지 못했다",
+                    "message_held" => "전달이 이미 보류됐다",
+                    "message_withdrawn" => "이미 철회됐다",
+                    _ => "전달 대기 중인 지시가 아니다",
+                };
+                Err(err(ErrorCode::Conflict, format!("{id}: {reason}")))
+            }
+        }
     }
 
     async fn resume_pending_message(self: &Arc<Self>, pending: &PendingMessage) -> Result<(), ErrorBody> {

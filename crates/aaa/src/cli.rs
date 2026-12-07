@@ -1092,6 +1092,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
                         FrontRequest::ThreadMessage { project: project.clone(), thread: thread.clone(), text, mode };
                     return with_summary(json, req, project, Some(thread), summary, None);
                 }
+                ThreadCmd::MessageWithdraw { message } => {
+                    FrontRequest::ThreadMessageWithdraw { project: String::new(), message }
+                }
             },
         ),
         Cmd::Image { cmd } => crate::image::run(json, cmd),

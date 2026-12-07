@@ -1,3 +1,4 @@
+- t-2716 [coordinator 대기 지시 철회 검증](testing-message-withdraw-t-2716.md)
 - t-2634 [inbox 안내와 명령·도구 표시 전환 검증](testing-chat-inbox-tools-t-2634.md)
 - t-2611 [미답 질문을 누락한 보고 회수 검증](testing-question-report-guard-t-2611.md)
 - t-2599 [coordinator 대화창의 inbox 안내 표시 검증](testing-chat-inbox-visibility-t-2599.md)

@@ -149,12 +149,15 @@ host는 프로젝트 하나만 맡으므로 명령의 프로젝트 인자는 생
 | `aaa task add "…" --profile codex --machine mac-b --repo '작업 폴더'` → `aaa thread start --from-task d-0001 --link-task` | 새 작업은 할 일을 먼저 기록하고 thread로 시작한다. `--from-task`는 연결 옵션을 생략해도 자동 연결한다. 옛 `--title … --task-file …` 직접 시작도 host가 할 일을 먼저 만든다. 자동화 do.start는 예외다 |
 | `aaa thread adopt --pane <ID> --title "…"` | 이미 띄운 Claude·Codex pane(셸에서 친 것은 감지된 뒤)을 thread로 데려오기(pane은 그대로, 다시 시작·resolve가 pane을 끝내지 않음) |
 | `aaa thread list` · `aaa thread show <id>` | thread 목록 · 보고·Next 보기 |
+| `aaa thread message-withdraw <메시지 ID>` | 같은 프로젝트 coordinator가 아직 pane 입력을 시작하지 않은 일반 지시를 철회합니다(FRONT_API 1.205). |
 | `aaa thread ack <id>` · `aaa thread resolve <id>` | 보고 확인 · 끝내기(worktree 정리) |
 | `aaa thread park <id> [--now] [--note "…"]` · `aaa thread unpark <id> [--machine M] [--dry-run]` | 보류: 자리·pane을 돌려주고 worktree·대화·보고는 남긴다(기본은 thread가 커밋·push·`## Handoff`를 쓴 `[보류 준비됨]` 뒤 닫는다, `--now`는 바로, `--cancel`은 거두기). 이어 하기: 같은 머신은 같은 대화, 다른 머신은 push된 branch로 새 worktree와 요약 brief의 새 대화(§8.426). 웹은 thread 화면 「관리 → 보류·이어 하기」 |
 | `aaa inbox list` · `aaa inbox done <id>` | 보고·질문·끊김 같은 놓치면 안 되는 항목 |
 | `aaa routine list` · `aaa routine runs <이름>` · `aaa routine toggle <이름> --off` | 일정·thread·CI·Git 사건 자동화 |
 
 모든 명령은 `--json`으로 기계가 읽는 출력을 줍니다. `pane`·`tab`·`workspace`는 늘 JSON 한 줄이고, 실패하면 stderr에 `{"error":…}`를 쓰고 종료 코드 1입니다(herdr와 같다). 셸 완성은 `aaa completion zsh`(bash·fish·elvish·powershell)입니다. 자세한 것은 `aaa <명령> --help`입니다.
+
+coordinator가 `aaa thread message`로 보낸 지시가 host에서 전달 대기 중이면 응답에 나온 `m-` ID로 거둘 수 있습니다. 성공하면 기존 대기 알림이 「메시지 철회됨」으로 바뀝니다. pane 입력을 위한 전송이 시작됐으면 명령이 실패하고 현재 전달 상태를 알려 줍니다. 질문 카드 답과 host 자동 메시지는 계속 기존 전달 절차를 따릅니다. 이 기능보다 앞선 버전에서 쌓인 지시는 발신 출처가 검증된 기록이 없어 철회 대상에서 빠집니다.
 ### 로컬 CLI 시간 초과
 
 로컬 host와 통신하다 시간이 초과되면 오류에 연결 준비·첫 응답·요청 전송·요청 처리 중 해당 단계와 경과 시간을 표시한다.

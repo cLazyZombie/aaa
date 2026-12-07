@@ -2,7 +2,62 @@
 
 use super::*;
 
+pub(crate) enum MessageWithdrawal {
+    Withdrawn(Option<aaa_proto::InboxItem>),
+    Ineligible,
+    NotWaiting(String),
+}
+
 impl Db {
+    pub(crate) fn insert_queued_message(
+        &self,
+        message: &aaa_proto::MessageView,
+        coordinator_instruction: bool,
+    ) -> Result<()> {
+        let data = serde_json::to_string(message)?;
+        let c = self.conn.lock().unwrap();
+        c.execute(
+            "INSERT INTO messages(id,project,thread,state,data,created_at,coordinator_instruction)
+             VALUES(?1,?2,?3,'queued',?4,?5,?6)",
+            params![message.id, message.project, message.thread, data, message.created_at_ms, coordinator_instruction],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn withdraw_waiting_message(&self, project: &str, id: &str) -> Result<MessageWithdrawal> {
+        let mut c = self.conn.lock().unwrap();
+        let tx = c.transaction()?;
+        // 전송 직전의 claim과 같은 대기 상태에서 출발한다. 먼저 바꾼 쪽만 성공한다.
+        let thread: Option<String> = tx
+            .query_row(
+                "UPDATE messages SET state='message_withdrawn'
+                 WHERE project=?1 AND id=?2 AND state='message_waiting' AND coordinator_instruction=1 RETURNING thread",
+                params![project, id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(thread) = thread else {
+            let state = tx
+                .query_row(
+                    "SELECT state FROM messages WHERE project=?1 AND id=?2 AND coordinator_instruction=1",
+                    params![project, id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            return Ok(state.map_or(MessageWithdrawal::Ineligible, MessageWithdrawal::NotWaiting));
+        };
+        let item = Self::update_waiting_input_notice(
+            &tx,
+            project,
+            &thread,
+            id,
+            "message withdrawn",
+            &format!("{thread}: {id} · 메시지 철회됨"),
+        )?;
+        tx.commit()?;
+        Ok(MessageWithdrawal::Withdrawn(item))
+    }
+
     pub(crate) fn advance_waiting_answer(&self, id: &str, state: &str) -> Result<bool> {
         let c = self.conn.lock().unwrap();
         Ok(c.execute("UPDATE messages SET state=?2 WHERE id=?1 AND state='answer_waiting'", params![id, state])? == 1)
@@ -41,7 +96,18 @@ impl Db {
         summary: &str,
     ) -> Result<Option<aaa_proto::InboxItem>> {
         let c = self.conn.lock().unwrap();
-        let data: Option<String> = c
+        Self::update_waiting_input_notice(&c, project, thread, message, event, summary)
+    }
+
+    fn update_waiting_input_notice(
+        conn: &Connection,
+        project: &str,
+        thread: &str,
+        message: &str,
+        event: &str,
+        summary: &str,
+    ) -> Result<Option<aaa_proto::InboxItem>> {
+        let data: Option<String> = conn
             .query_row(
                 "UPDATE inbox SET event=?5, data=json_set(data,'$.event',?5,'$.summary',?6)
                  WHERE project=?1 AND subject=?2 AND kind='thread-state' AND event IN (?3,?7)
@@ -123,5 +189,57 @@ impl Db {
         let item = data.map(|data| serde_json::from_str(&data)).transpose()?;
         tx.commit()?;
         Ok(item)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Barrier;
+
+    #[test]
+    fn withdrawal_and_delivery_exclude_each_other() {
+        let db = Db::open(Path::new(":memory:")).unwrap();
+        let instruction = aaa_proto::MessageView {
+            id: "m-instruction".into(),
+            project: "demo".into(),
+            thread: "t-0001".into(),
+            mode: aaa_proto::MessageMode::Queue,
+            state: aaa_proto::DeliveryState::Queued,
+            input: Some(aaa_proto::MessageInput::NotWritten),
+            text: "대기 지시".into(),
+            created_at_ms: 1,
+        };
+        db.insert_queued_message(&instruction, true).unwrap();
+        for (id, state) in
+            [("m-instruction", "message_waiting"), ("m-automatic", "message_waiting"), ("m-answer", "answer_waiting")]
+        {
+            db.rec_put("messages", id, state, "{}", ("demo", "t-0001")).unwrap();
+        }
+        for (project, id) in [("other", "m-instruction"), ("demo", "m-automatic"), ("demo", "m-answer")] {
+            assert!(matches!(db.withdraw_waiting_message(project, id).unwrap(), MessageWithdrawal::Ineligible));
+        }
+        assert_eq!(db.pending_deliveries("demo").unwrap().len(), 3);
+
+        // 두 호출이 같은 대기 행을 동시에 차지하려 한다. 어느 쪽이 먼저여도 결과는 하나다.
+        let gate = Barrier::new(3);
+        let (withdrawal, delivery) = std::thread::scope(|scope| {
+            let withdraw = scope.spawn(|| {
+                gate.wait();
+                db.withdraw_waiting_message("demo", "m-instruction").unwrap()
+            });
+            let deliver = scope.spawn(|| {
+                gate.wait();
+                db.advance_waiting_message("m-instruction", "queued").unwrap()
+            });
+            gate.wait();
+            (withdraw.join().unwrap(), deliver.join().unwrap())
+        });
+        if delivery {
+            assert!(matches!(withdrawal, MessageWithdrawal::NotWaiting(state) if state == "queued"));
+        } else {
+            assert!(matches!(withdrawal, MessageWithdrawal::Withdrawn(_)));
+        }
+        assert_eq!(db.pending_deliveries("demo").unwrap().len(), 2);
     }
 }

@@ -292,7 +292,7 @@ impl Host {
             return Err(err(ErrorCode::BadRequest, "다른 곳이 먼저 고쳤다. 다시 읽고 고친다"));
         }
         if let Some(t) = &thread
-            && let Err(e) = self.thread_message_inner(project, t, to_thread, MessageMode::Queue, actor, None).await
+            && let Err(e) = self.thread_message(project, t, to_thread, MessageMode::Queue, actor).await
         {
             // 보내지 못했다: 고친 자리를 되돌린다(그사이 또 고쳤으면 그대로 둔다)
             aaa_common::diagnostic::ignored(

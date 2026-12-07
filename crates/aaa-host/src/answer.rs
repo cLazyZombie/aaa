@@ -265,7 +265,7 @@ impl Host {
                 to_thread,
                 MessageMode::Queue,
                 actor,
-                Some(CardSend::Initial(&target, &to_inbox)),
+                crate::answer_delivery::MessageOrigin::Card(CardSend::Initial(&target, &to_inbox)),
             )
             .await;
         let delivery = match result {

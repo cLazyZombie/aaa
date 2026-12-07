@@ -1570,6 +1570,13 @@ pub enum FrontRequest {
         #[serde(default)]
         mode: MessageMode,
     },
+    /// FRONT_API 1.205. 같은 프로젝트 coordinator가 pane 입력을 시작하지 않은 일반 지시를 거둔다.
+    ThreadMessageWithdraw {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        #[ts(optional, as = "Option<String>")]
+        project: String,
+        message: String,
+    },
     /// thread의 `## Questions`에 답한다(FRONT_API 1.72, plan §8.329). host가 지금 보고의 질문인지·아직 답하지 않았는지 다시 보고,
     /// 「1A 2B」 꼴 글을 `ThreadMessage`와 같은 길로 thread에 보낸 뒤 답을 기록한다(모든 기기가 「답함」을 본다)
     ThreadAnswer {
@@ -2044,6 +2051,7 @@ impl FrontRequest {
             | FrontRequest::ThreadRead { project, .. }
             | FrontRequest::ThreadKeys { project, .. }
             | FrontRequest::ThreadMessage { project, .. }
+            | FrontRequest::ThreadMessageWithdraw { project, .. }
             | FrontRequest::ThreadAnswer { project, .. }
             | FrontRequest::Inbox { project, .. }
             | FrontRequest::InboxHookNotice { project, .. }

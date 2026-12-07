@@ -847,7 +847,19 @@ impl Host {
                 .map(FrontResponse::Question)
             }
             FrontRequest::ThreadMessage { project, thread, text, mode } => {
-                self.thread_message(&project, &thread, text, mode, actor).await.map(FrontResponse::Message)
+                use crate::answer_delivery::MessageOrigin;
+                let origin = if self.coordinator_project_of_actor(actor).as_deref() == Some(&project) {
+                    MessageOrigin::Coordinator
+                } else {
+                    MessageOrigin::Ordinary
+                };
+                self.thread_message_inner(&project, &thread, text, mode, actor, origin)
+                    .await
+                    .map(FrontResponse::Message)
+            }
+            FrontRequest::ThreadMessageWithdraw { project, message } => {
+                self.withdraw_thread_message(&project, &message, actor)?;
+                Ok(FrontResponse::Done)
             }
             FrontRequest::ThreadAnswer {
                 project,
