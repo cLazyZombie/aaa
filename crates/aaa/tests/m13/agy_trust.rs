@@ -29,9 +29,13 @@ def draw(*lines):
 
 workspace = os.getcwd() + {"other": "/nested", "space": " "}.get("@DIALOG@", "")
 def trust(yes):
-    draw("Accessing workspace:", "  " + workspace, "Do you trust the contents of this project?",
+    # agy 1.5.25 draws the explanation and then its model on the row after the footer.
+    draw("Accessing workspace:", "", "\x1b[1m" + workspace + "\x1b[m", "",
+         "Do you trust the contents of this project?", "",
+         "Antigravity CLI requires permission to read, edit, and execute files here.", "",
          ("> " if yes else "  ") + "Yes, I trust this folder",
-         ("  " if yes else "> ") + "No, exit", "↑/↓ Navigate · enter Confirm")
+         ("  " if yes else "> ") + "No, exit", "",
+         "  ↑/↓ Navigate · enter Confirm\x1b[13;100H\x1b[1K \x1b[2mGemini 4 Neon · high\x1b[m")
 
 trust("@DIALOG@" != "no")
 if "@DIALOG@" == "no":
@@ -68,6 +72,39 @@ os.read(0, 1)
 #[test]
 fn agy_yolo_automatically_trusts_its_worktree_and_delivers_the_brief() {
     agy_trust_case("coordinator", "own");
+}
+
+#[test]
+fn agy_reserved_worktree_trusts_the_rendered_dialog_and_delivers_the_brief() {
+    let (w, env) = agy_world("coordinator", true, LOGIN, "own");
+    let mut w = world_start(w, env);
+    w.h.ok(&["project", "set", "demo", "repos.add", &format!("{}@labA", path_str(&w.repo))]);
+    std::fs::write(
+        w.projects.join("demo/TASKS.md"),
+        "## Backlog\n- [ ] 선행 (gemini@labA) [repo]\n- [ ] 후속 (gemini@labA) [repo]\n  신뢰 창 뒤 안내 확인\n",
+    )
+    .unwrap();
+    let tasks = w.h.ok(&["task", "list"])["tasks"].as_array().unwrap().clone();
+    let first = tasks[0]["short_id"].as_str().unwrap();
+    let second = tasks[1]["short_id"].as_str().unwrap();
+    let mut flow = w.lab.follow("agy-reserved-trust", &w.h, "demo");
+    w.h.ok(&["task", "reserve", second, "--after", first]);
+    w.h.ticks(1);
+    assert!(w.h.ok(&["task", "queue"])["entries"][0]["thread"].is_null());
+    w.h.ok(&["task", "edit", first, "--done"]);
+    w.h.ticks(1);
+    let id = wait_for("선행 완료 뒤 agy 예약 기동", T, || {
+        w.h.ok(&["task", "queue"])["entries"][0]["thread"].as_str().map(str::to_string)
+    });
+    let decision = flow.until("agy 예약의 신뢰 창 처리", T, |e| {
+        e["thread"] == id && matches!(e["kind"].as_str(), Some("agy_workspace_trusted" | "question_shown"))
+    });
+    assert_eq!(decision["kind"], "agy_workspace_trusted", "{decision:?}");
+    let worker = w.wait_show("예약의 brief 전달", &id, |v| v["brief"] == "delivered");
+    assert_eq!(worker["thread_kind"], "worktree");
+    let pane = worker["pane"].as_str().unwrap();
+    w.h.wait_output(pane, "fixture: brief received", T);
+    assert_trust_records(&w, &id, pane, true, false);
 }
 
 #[test]
@@ -186,11 +223,15 @@ fn agy_trust_case(trust_screens: &str, dialog: &str) {
     w.wait_show("agy가 입력 접수 사건을 보냈다", id, |v| v["brief"] == "delivered");
     let already = w.h.json(&["thread", "brief", "demo", id]).expect_err("이미 전달했다");
     assert!(already.contains("이미 brief를 받았다"), "{already}");
+    assert_trust_records(&w, id, pane, auto, !quiet);
+}
+
+fn assert_trust_records(w: &World, id: &str, pane: &str, auto: bool, asked: bool) {
     let events = w.h.ok(&["events", "demo"]);
     let events = events["events"].as_array().unwrap();
     let count = |kind| events.iter().filter(|e| e["thread"] == id && e["kind"] == kind).count();
     assert_eq!(count("agy_workspace_trusted"), usize::from(auto), "{events:?}");
-    assert_eq!(count("question_shown"), usize::from(!quiet), "{events:?}");
+    assert_eq!(count("question_shown"), usize::from(asked), "{events:?}");
     let db = rusqlite::Connection::open_with_flags(
         w.h.state.join("host/host.db"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
