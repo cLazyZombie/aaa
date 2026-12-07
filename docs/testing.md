@@ -6,6 +6,7 @@
 - t-2587 [Gemini 계정과 모델 목록 검증](testing-gemini-accounts-t-2587.md)
 - t-2624 [agy 긴 메시지와 전달 대기 검증](testing-agy-delivery-t-2624.md)
 - t-2675 [agy 실행 모드 안내와 접힌 붙여넣기 검증](testing-agy-delivery-t-2675.md)
+- t-2686 [agy 작업 폴더 신뢰 자동화와 알림 검증](testing-agy-workspace-trust-t-2686.md)
 
 - t-2586 [같은 agy 구독의 동시 실행 검증](testing-agy-concurrency-t-2586.md)
 - t-2584 [새 작업 산출물 수명 검증](testing-artifact-lifecycle-t-2584.md)

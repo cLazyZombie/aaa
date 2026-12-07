@@ -10,7 +10,19 @@
 //! `blocked` (a new harness screen may read as `idle`), so the screen itself
 //! is read right before any prompt is sent.
 
+use std::sync::Arc;
+use std::time::Duration;
+
+use aaa_proto::{AgentActivity, AgentRequest, AgentResponse, B64, Role, ScreenText, ThreadKind, ThreadStatus};
+use tokio::time::Instant;
+
+use crate::orch::ThreadRec;
 use crate::prompt_box::{self, Draft};
+use crate::{AgentConn, Host};
+
+pub(crate) const AGY_WORKSPACE_QUESTION: &str = "Do you trust the contents of this project?";
+const AGY_WORKSPACE_FOOTER: &str = "↑/↓ Navigate · enter Confirm";
+const AGY_STARTUP_WINDOW: Duration = Duration::from_secs(30);
 
 /// Lines that only a trust screen draws, from the harnesses' own strings.
 const PHRASES: &[&str] = &[
@@ -28,7 +40,7 @@ const PHRASES: &[&str] = &[
     // Gemini CLI and Qwen Code
     "Do you trust this folder?",
     // Antigravity CLI
-    "Do you trust the contents of this project?",
+    AGY_WORKSPACE_QUESTION,
     // Cursor
     "Workspace Trust Required",
     // Copilot CLI
@@ -82,6 +94,171 @@ fn plain_text(screen: &str) -> String {
 /// Who answers trust screens in thread panes (`trust_screens`).
 pub const COORDINATOR: &str = "coordinator";
 pub const USER: &str = "user";
+
+/// 이 모양의 선택 창에서만 경로와 선택된 항목을 읽는다. 화면에서 접힌 경로는 맞추어 보지 않는다.
+fn agy_workspace(screen: &ScreenText) -> Option<(&str, bool)> {
+    let mut bottom = screen.lines.iter().enumerate().rev().filter_map(|(row, line)| {
+        let line = line.trim_start();
+        (!line.is_empty()).then_some((row, line))
+    });
+    let [(_, footer), (_, no), (_, yes), (_, title)] = [bottom.next()?, bottom.next()?, bottom.next()?, bottom.next()?];
+    if footer != AGY_WORKSPACE_FOOTER || title != AGY_WORKSPACE_QUESTION {
+        return None;
+    }
+    let yes_selected = match (yes, no) {
+        ("> Yes, I trust this folder", "No, exit") => true,
+        ("Yes, I trust this folder", "> No, exit") => false,
+        _ => return None,
+    };
+    let (row, path) = bottom.next()?;
+    // lines는 줄 끝 공백을 뺀다. 실제 폴더 이름 끝의 공백도 사라지므로 ANSI 행과 함께 확인한다.
+    if prompt_box::plain(&screen.ansi).lines().nth(row)?.trim_start() != path {
+        return None;
+    }
+    let path = if let Some(path) = path.strip_prefix("Accessing workspace: ") {
+        path
+    } else if bottom.next()?.1 == "Accessing workspace:" {
+        path
+    } else {
+        return None;
+    };
+    Some((path, yes_selected))
+}
+
+fn managed_agy(rec: &ThreadRec) -> bool {
+    rec.launch_sent
+        && rec.role == Role::Worker
+        && matches!(rec.kind, ThreadKind::Worktree | ThreadKind::Dir)
+        && rec.launch.as_ref().is_some_and(|launch| launch.harness == "agy")
+}
+
+impl Host {
+    /// brief와 감지 사건이 같은 agy 신뢰 창을 따로 열지 않도록 한다.
+    pub(crate) fn agy_trust_by_detector(&self, rec: &ThreadRec, screen: &ScreenText) -> bool {
+        managed_agy(rec) && self.trust_screens(&rec.project) == COORDINATOR && agy_workspace(screen).is_some()
+    }
+
+    async fn agy_workspace_matches(&self, rec: &ThreadRec, pane: &str, path: &str) -> bool {
+        let Some(cwd) = &rec.cwd else { return false };
+        if path == cwd {
+            return true;
+        }
+        // /tmp 같은 실행 경로 별칭은 실행 머신에서만 해석한다. 화면에서 읽은 경로는 바꾸지 않는다.
+        if !self.machine_feature(&rec.machine_id, aaa_proto::SCREEN_INPUT_FEATURE) {
+            return false;
+        }
+        let Ok(conn) = self.live_conn(&rec.machine_id) else { return false };
+        matches!(
+            conn.request(AgentRequest::Cwd { session: pane.into(), spawned_from: Some(cwd.clone()) }).await,
+            Ok(AgentResponse::Cwd { cwd: Some(actual) }) if path == actual
+        )
+    }
+
+    /// 첫 감지가 spawn 응답보다 먼저 와도 기동 중인 thread의 정책으로 판정한다.
+    pub(crate) fn route_agy_trust_question(self: &Arc<Self>, mid: &str, pane: &str, kind: &str, text: &str) -> bool {
+        if kind != "trust" || text != AGY_WORKSPACE_QUESTION {
+            return false;
+        }
+        let rec = self.thread_of_pane(pane).or_else(|| {
+            let name = {
+                let inner = self.inner.lock().unwrap();
+                let p = inner.panes.get(pane)?;
+                (p.machine_id == mid && p.info.role == Some(Role::Worker) && p.info.harness.as_deref() == Some("agy"))
+                    .then(|| p.info.name.clone())?
+            };
+            let (project, thread) = aaa_proto::account_run_parts(&name)?;
+            self.load(project, thread).ok().filter(|rec| rec.status == ThreadStatus::Starting)
+        });
+        let Some(rec) = rec.filter(|rec| managed_agy(rec) && self.trust_screens(&rec.project) == COORDINATOR) else {
+            return false;
+        };
+        let (host, mid, pane) = (self.clone(), mid.to_string(), pane.to_string());
+        tokio::spawn(async move {
+            let screen = host.screen(&mid, &pane).await;
+            if let Some(screen) = &screen {
+                if detect("agy", &screen.ansi).is_none() {
+                    return;
+                }
+                if let Some((path, _)) = agy_workspace(screen)
+                    && host.agy_workspace_matches(&rec, &pane, path).await
+                    && host.trust_screens(&rec.project) == COORDINATOR
+                {
+                    return;
+                }
+            }
+            if !host.pane_agent(&pane).is_some_and(|a| {
+                a.activity == AgentActivity::Question && a.message.as_deref() == Some(AGY_WORKSPACE_QUESTION)
+            }) {
+                return;
+            }
+            let q = host.ask(&pane, "trust", AGY_WORKSPACE_QUESTION.into());
+            if q.menu.is_none() {
+                host.read_menu(q.id, pane);
+            }
+        });
+        true
+    }
+
+    /// 새로 띄운 pane 하나에서만 작업 폴더의 신뢰 창을 찾는다.
+    pub(crate) fn start_agy_trust(self: &Arc<Self>, rec: &ThreadRec, pane: &str) {
+        if !managed_agy(rec)
+            || self.trust_screens(&rec.project) != COORDINATOR
+            || !self.machine_feature(&rec.machine_id, aaa_proto::SCREEN_INPUT_FEATURE)
+        {
+            return;
+        }
+        let (Ok(conn), Ok(events)) = (self.live_conn(&rec.machine_id), self.pane_events(pane)) else { return };
+        let stamp = conn.input_stamp(pane);
+        let (host, rec, pane) = (self.clone(), rec.clone(), pane.to_string());
+        tokio::spawn(async move {
+            let deadline = Instant::now() + AGY_STARTUP_WINDOW;
+            let mut events = Some(events);
+            while Instant::now() < deadline && conn.input_stamp_current(&pane, &stamp) {
+                if let Ok(AgentResponse::Screen(screen)) =
+                    conn.request(AgentRequest::Screen { session: pane.clone() }).await
+                {
+                    if prompt_box::check("agy", &screen.ansi) != Draft::Unknown
+                        || host
+                            .pane_agent(&pane)
+                            .is_some_and(|a| matches!(a.activity, AgentActivity::Working | AgentActivity::Exited))
+                    {
+                        break;
+                    }
+                    if let Some((path, selected)) = agy_workspace(&screen) {
+                        if selected && host.agy_workspace_matches(&rec, &pane, path).await {
+                            host.confirm_agy_trust(&rec, &pane, &conn, screen, &stamp).await;
+                        }
+                        break;
+                    }
+                }
+                crate::text::pane_change(&mut events, deadline.min(Instant::now() + Duration::from_millis(250))).await;
+            }
+        });
+    }
+
+    async fn confirm_agy_trust(&self, rec: &ThreadRec, pane: &str, conn: &AgentConn, screen: ScreenText, stamp: &str) {
+        let watch = conn.watch_input(pane, true);
+        let current = self.load(&rec.project, &rec.id).is_ok_and(|r| {
+            managed_agy(&r)
+                && r.status == ThreadStatus::Open
+                && r.pane.as_deref() == Some(pane)
+                && r.machine_id == rec.machine_id
+                && r.cwd == rec.cwd
+        });
+        if !current || !conn.input_stamp_current(pane, stamp) || self.trust_screens(&rec.project) != COORDINATOR {
+            return;
+        }
+        let input = AgentRequest::ScreenInput { session: pane.into(), ansi: screen.ansi, data: B64(vec![b'\r']) };
+        match conn.request_watched(input, crate::agent_conn::REQUEST_TIMEOUT, Some(&watch), true).await {
+            Ok(Some(AgentResponse::Done)) => {
+                self.db.audit("host", "agy_workspace_trusted", &format!("{}/{} pane={pane}", rec.project, rec.id));
+                self.flow(rec, "agy_workspace_trusted", None, "agy 작업 폴더 신뢰 창에 자동으로 Yes를 보냈다");
+            }
+            Err(e) => tracing::info!(thread = %rec.id, code = ?e.code, "agy 신뢰 키 전송을 확인하지 못했다"),
+            _ => {}
+        }
+    }
+}
 
 /// 신뢰 창에 글·키를 보내려 할 때의 거절 문구
 pub fn refusal(project: &str, id: &str, pane: &str, phrase: &str, by_user: bool) -> String {

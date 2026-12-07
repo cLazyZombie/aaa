@@ -148,7 +148,7 @@ impl AgentConn {
     ) -> Result<Option<AgentResponse>, ErrorBody> {
         let id = format!("c{}", self.seq.fetch_add(1, Ordering::Relaxed));
         let input = match &body {
-            AgentRequest::Input { session, data } => {
+            AgentRequest::Input { session, data } | AgentRequest::ScreenInput { session, data, .. } => {
                 Some((session.clone(), data.0.len(), data.0.starts_with(b"\x1b[<")))
             }
             _ => None,

@@ -27,8 +27,16 @@ def draw(*lines):
     sys.stdout.write("\x1b[2J\x1b[H" + "\r\n".join(lines))
     sys.stdout.flush()
 
-draw("Do you trust the contents of this project?", "> Yes, I trust this folder", "  No, exit",
-     "↑/↓ Navigate · enter Confirm")
+workspace = os.getcwd() + {"other": "/nested", "space": " "}.get("@DIALOG@", "")
+def trust(yes):
+    draw("Accessing workspace:", "  " + workspace, "Do you trust the contents of this project?",
+         ("> " if yes else "  ") + "Yes, I trust this folder",
+         ("  " if yes else "> ") + "No, exit", "↑/↓ Navigate · enter Confirm")
+
+trust("@DIALOG@" != "no")
+if "@DIALOG@" == "no":
+    assert os.read(0, 1024) == b"\x1b[A", "Enter reached the selected No option"
+    trust(True)
 assert os.read(0, 1024) == b"\r", "brief or wrong key entered the trust dialog"
 status("error")
 
@@ -58,13 +66,28 @@ os.read(0, 1)
 "#;
 
 #[test]
-fn agy_yolo_delivers_brief_after_coordinator_answers_worktree_trust() {
-    agy_trust_case("coordinator");
+fn agy_yolo_automatically_trusts_its_worktree_and_delivers_the_brief() {
+    agy_trust_case("coordinator", "own");
 }
 
 #[test]
 fn agy_yolo_delivers_brief_after_user_answers_worktree_trust() {
-    agy_trust_case("user");
+    agy_trust_case("user", "own");
+}
+
+#[test]
+fn agy_yolo_leaves_another_workspace_for_the_user() {
+    agy_trust_case("coordinator", "other");
+}
+
+#[test]
+fn agy_yolo_leaves_a_workspace_with_a_trailing_space_for_the_user() {
+    agy_trust_case("coordinator", "space");
+}
+
+#[test]
+fn agy_yolo_leaves_an_unselected_yes_in_the_coordinator_inbox() {
+    agy_trust_case("coordinator", "no");
 }
 
 fn configure_home(home: &Path) {
@@ -75,10 +98,11 @@ fn configure_home(home: &Path) {
     aaa_agent::integration::configure_agy(home, Path::new(lab::BIN), false).unwrap();
 }
 
-fn install_harness(exe: &Path) {
+fn install_harness(exe: &Path, dialog: &str) {
     let harness = HARNESS
         .replace("@BIN@", &serde_json::to_string(lab::BIN).unwrap())
-        .replace("@LOGIN@", &LOGIN.to_ascii_uppercase());
+        .replace("@LOGIN@", &LOGIN.to_ascii_uppercase())
+        .replace("@DIALOG@", dialog);
     std::fs::write(exe, harness).unwrap();
     std::fs::set_permissions(exe, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
@@ -94,7 +118,7 @@ fn register_subscription(node: &Node, exe: &Path, login: &str) {
     .unwrap();
 }
 
-fn agy_world(trust_screens: &str, with_repo: bool, login: &str) -> (World, Vec<(String, String)>) {
+fn agy_world(trust_screens: &str, with_repo: bool, login: &str, dialog: &str) -> (World, Vec<(String, String)>) {
     let (w, env) = world_files(
         &format!(
             "\n[safety.demo]\nyolo = true\ntrust_screens = {trust_screens:?}\nthread_profiles = [\"gemini\"]\n[profiles.gemini]\nagent = \"agy\"\nmodel = \"test-high\"\neffort = \"high\"\n"
@@ -105,16 +129,19 @@ fn agy_world(trust_screens: &str, with_repo: bool, login: &str) -> (World, Vec<(
     );
     configure_home(&w.lab.root.join("agy-home"));
     let exe = w.scripts.join("agy");
-    install_harness(&exe);
+    install_harness(&exe, dialog);
     register_subscription(&w.h, &exe, login);
     (w, env)
 }
 
-fn agy_trust_case(trust_screens: &str) {
-    let re_register = trust_screens == "coordinator";
+fn agy_trust_case(trust_screens: &str, dialog: &str) {
+    let auto = trust_screens == "coordinator" && dialog == "own";
+    let quiet = trust_screens == "coordinator" && matches!(dialog, "own" | "no");
+    let re_register = dialog == "other";
     let initial_login = if re_register { "previous@example.com" } else { LOGIN };
-    let (w, env) = agy_world(trust_screens, true, initial_login);
-    let w = world_start(w, env);
+    let (w, env) = agy_world(trust_screens, true, initial_login, dialog);
+    let mut w = world_start(w, env);
+    let mut flow = w.lab.follow("agy-trust", &w.h, "demo");
     let task = w.task("agy-trust.txt", "agy 신뢰 승인 뒤 전달 확인");
     let worker = w.start(&[
         "--title",
@@ -130,8 +157,10 @@ fn agy_trust_case(trust_screens: &str) {
     ]);
     let id = worker["id"].as_str().unwrap();
     let pane = worker["pane"].as_str().unwrap();
-    let waiting = w.wait_show("agy 신뢰 창을 관측했다", id, |v| v["agent"]["activity"] == "question");
-    assert_eq!(waiting["brief"], "pending");
+    if !auto {
+        let waiting = w.wait_show("agy 신뢰 창을 관측했다", id, |v| v["agent"]["activity"] == "question");
+        assert_eq!(waiting["brief"], "pending");
+    }
     if re_register {
         let login_hash = aaa_config::AgyAccount::hash_login(LOGIN);
         std::fs::write(
@@ -143,19 +172,43 @@ fn agy_trust_case(trust_screens: &str) {
     if trust_screens == "user" {
         let refused = w.h.json(&["thread", "keys", "demo", id, "enter"]).expect_err("사용자에게 맡긴 신뢰 창");
         assert!(refused.contains("trust_screens = user"), "{refused}");
+    }
+    if !auto {
+        if dialog == "no" {
+            w.h.ok(&["thread", "keys", "demo", id, "up"]);
+            w.h.wait_output(pane, "> Yes, I trust this folder", T);
+        } else {
+            flow.kind("question_shown", id, T);
+        }
         w.h.ok(&["pane", "send-keys", pane, "enter"]);
-    } else {
-        w.h.ok(&["thread", "keys", "demo", id, "enter"]);
     }
     w.h.wait_output(pane, "fixture: brief received", T);
     w.wait_show("agy가 입력 접수 사건을 보냈다", id, |v| v["brief"] == "delivered");
     let already = w.h.json(&["thread", "brief", "demo", id]).expect_err("이미 전달했다");
     assert!(already.contains("이미 brief를 받았다"), "{already}");
+    let events = w.h.ok(&["events", "demo"]);
+    let events = events["events"].as_array().unwrap();
+    let count = |kind| events.iter().filter(|e| e["thread"] == id && e["kind"] == kind).count();
+    assert_eq!(count("agy_workspace_trusted"), usize::from(auto), "{events:?}");
+    assert_eq!(count("question_shown"), usize::from(!quiet), "{events:?}");
+    let db = rusqlite::Connection::open_with_flags(
+        w.h.state.join("host/host.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let audit: u32 = db
+        .query_row(
+            "SELECT COUNT(*) FROM audit WHERE actor='host' AND action='agy_workspace_trusted' AND detail=?1",
+            [format!("demo/{id} pane={pane}")],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(audit, u32::from(auto));
 }
 
 #[test]
 fn agy_shared_subscription_delivers_briefs_on_same_machine_and_after_remote_unpark() {
-    let (w, env) = agy_world("coordinator", false, LOGIN);
+    let (w, env) = agy_world("coordinator", false, LOGIN, "own");
     let mut w = world_start(w, env);
     let remote = w.enroll_remote();
     let remote_home = w.lab.root.join("agy-home-b");
@@ -178,8 +231,6 @@ fn agy_shared_subscription_delivers_briefs_on_same_machine_and_after_remote_unpa
     let accept = |worker: &Value| {
         let id = worker["id"].as_str().unwrap();
         let pane = worker["pane"].as_str().unwrap();
-        w.wait_show("agy 신뢰 창", id, |v| v["agent"]["activity"] == "question");
-        w.h.ok(&["thread", "keys", "demo", id, "enter"]);
         w.h.wait_output(pane, "fixture: brief received", T);
         w.wait_show("agy brief 전달", id, |v| v["brief"] == "delivered");
     };

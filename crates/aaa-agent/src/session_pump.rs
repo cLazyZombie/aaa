@@ -108,6 +108,7 @@ pub(super) struct Detecting {
     pub(super) front: Option<(u32, detect::foreground::Presence)>,
     pub(super) detect_ipc: bool,
     pub(super) colors_ipc: bool,
+    pub(super) screen_input_ipc: bool,
 }
 
 /// 셸 pane 앞의 agent를 한 차례 본다. herdr의 Windows 프로세스 트리 조사는 옮기지 않았다(unix만, plan §8.110).
@@ -268,6 +269,7 @@ impl Agent {
         let info = self.labeled(info);
         let detect_ipc = detect_ipc(proto);
         let colors_ipc = colors_ipc(proto);
+        let screen_input_ipc = proto.minor >= aaa_proto::SESSION_IPC_SCREEN_INPUT;
         let watch = watch_of(spec, &info, detect_ipc);
         // 띄울 때 harness를 모르는 pane(셸)은 herdr처럼 앞 프로세스 이름으로 agent를 찾는다(plan §8.110)
         let front = info
@@ -281,7 +283,8 @@ impl Agent {
         let paths = paths.clone();
         let spec = spec.clone();
         tokio::spawn(async move {
-            me.pump(paths, spec, tx, rx, prx, Detecting { watch, front, detect_ipc, colors_ipc }).await
+            me.pump(paths, spec, tx, rx, prx, Detecting { watch, front, detect_ipc, colors_ipc, screen_input_ipc })
+                .await
         });
         Ok(info)
     }
@@ -297,7 +300,7 @@ impl Agent {
         detecting: Detecting,
     ) {
         let id = spec.id.clone();
-        let Detecting { mut watch, mut front, detect_ipc, colors_ipc } = detecting;
+        let Detecting { mut watch, mut front, detect_ipc, colors_ipc, mut screen_input_ipc } = detecting;
         let mut shell_chat = Some(shell_chat::Tracker::new());
         let mut seq = 0u64;
         let pending = loop {
@@ -368,7 +371,12 @@ impl Agent {
                     }
                     cmd = cmds.recv() => match cmd {
                         Some(PumpCmd::Host { host_id, body }) => {
-                            if matches!(body, SessionRequest::Input { .. }) && let Some(w) = watch.as_mut() {
+                            if matches!(body, SessionRequest::ScreenInput { .. }) && !screen_input_ipc {
+                                let result = Err(ErrorBody::new(ErrorCode::Unavailable, "이 세션은 화면을 대조하는 입력을 지원하지 않는다"));
+                                self.send_host(&LinkMsg::Res { id: host_id, result: result.into() }).await;
+                                continue;
+                            }
+                            if matches!(body, SessionRequest::Input { .. } | SessionRequest::ScreenInput { .. }) && let Some(w) = watch.as_mut() {
                                 w.input_sent(std::time::Instant::now());
                             }
                             seq += 1;
@@ -483,6 +491,7 @@ impl Agent {
                 self.send_host(&LinkMsg::Res { id: host_id, result: Outcome::Err(err) }).await;
             }
             let Some(conn) = self.reattach(&id, &paths, &spec, &mut cmds).await else { break HashMap::new() };
+            screen_input_ipc = conn.proto.minor >= aaa_proto::SESSION_IPC_SCREEN_INPUT;
             let info = self.labeled(conn.info);
             (tx, rx) = (conn.tx, conn.rx);
             if let Some(e) = self.sessions.lock().unwrap().get_mut(&id) {

@@ -654,10 +654,13 @@ impl Host {
         match activity {
             Some(AgentActivity::Question) if answered_block || !running => {}
             Some(AgentActivity::Question) => {
-                let kind = ev.question_kind.clone().unwrap_or_else(|| "permission".into());
-                let q = self.ask(&ev.session, &kind, ev.message.clone().unwrap_or_default());
-                if q.menu.is_none() {
-                    self.read_menu(q.id, ev.session.clone());
+                let kind = ev.question_kind.as_deref().unwrap_or("permission");
+                let text = ev.message.as_deref().unwrap_or_default();
+                if ev.harness != "agy" || !self.route_agy_trust_question(mid, &ev.session, kind, text) {
+                    let q = self.ask(&ev.session, kind, text.to_string());
+                    if q.menu.is_none() {
+                        self.read_menu(q.id, ev.session.clone());
+                    }
                 }
             }
             Some(AgentActivity::Working) | Some(AgentActivity::Idle) | Some(AgentActivity::Exited) => {
