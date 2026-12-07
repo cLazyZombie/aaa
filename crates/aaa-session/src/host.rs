@@ -200,6 +200,19 @@ impl State {
         }
     }
 
+    fn write_input(&self, data: B64) -> Result<AgentResponse, ErrorBody> {
+        tracing::info!(session = %self.id, bytes = data.0.len(), exited = self.exit.is_some(), "pane 입력: session 수신");
+        if self.exit.is_some() {
+            return Err(ErrorBody::new(ErrorCode::SessionExited, "세션이 끝났다"));
+        }
+        self.input.send(data.0).map(|_| AgentResponse::Done).map_err(|source_error| {
+            aaa_common::diagnostic::context(
+                source_error,
+                ErrorBody::new(ErrorCode::SessionExited, "입력 통로가 닫혔다"),
+            )
+        })
+    }
+
     async fn handle(&mut self, conn: u64, id: String, body: SessionRequest) {
         let Some(tx) = self.conns.get(&conn).cloned() else { return };
         let result: Result<AgentResponse, ErrorBody> = match body {
@@ -249,17 +262,12 @@ impl State {
                 self.subs.remove(&conn);
                 Ok(AgentResponse::Done)
             }
-            SessionRequest::Input { data } => {
-                tracing::info!(session = %self.id, bytes = data.0.len(), exited = self.exit.is_some(), "pane 입력: session 수신");
-                if self.exit.is_some() {
-                    Err(ErrorBody::new(ErrorCode::SessionExited, "세션이 끝났다"))
+            SessionRequest::Input { data } => self.write_input(data),
+            SessionRequest::ScreenInput { ansi, data } => {
+                if self.vt.text(&self.id).ansi != ansi {
+                    Err(ErrorBody::new(ErrorCode::Conflict, "입력하기 전에 pane 화면이 바뀌었다"))
                 } else {
-                    self.input.send(data.0).map(|_| AgentResponse::Done).map_err(|source_error| {
-                        aaa_common::diagnostic::context(
-                            source_error,
-                            ErrorBody::new(ErrorCode::SessionExited, "입력 통로가 닫혔다"),
-                        )
-                    })
+                    self.write_input(data)
                 }
             }
             SessionRequest::Resize { cols, rows } => {

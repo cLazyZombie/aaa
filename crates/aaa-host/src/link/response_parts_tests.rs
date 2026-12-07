@@ -145,7 +145,7 @@ async fn large_report_and_bad_parts_keep_requests_on_one_link() {
         };
         assert!(!ci.log.contains(secret));
         stage("잘못된 조각");
-        let error = conn.request(AgentRequest::Cwd { session: "s".into() }).await.unwrap_err();
+        let error = conn.request(AgentRequest::Cwd { session: "s".into(), spawned_from: None }).await.unwrap_err();
         assert_eq!(error.code, ErrorCode::BadRequest);
         assert!(error.message.contains("분할 응답 시작이 없다"));
         stage("다음 요청");

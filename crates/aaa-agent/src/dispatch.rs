@@ -126,6 +126,23 @@ impl Agent {
         Ok(AgentResponse::Cwd { cwd: cwd.map(|p| p.to_string_lossy().into_owned()) })
     }
 
+    async fn resolved_spawn_cwd(&self, session: &str, cwd: String) -> Result<AgentResponse, ErrorBody> {
+        let same = self
+            .sessions
+            .lock()
+            .unwrap()
+            .get(session)
+            .is_some_and(|entry| entry.info.state.is_running() && entry.info.cwd.as_deref() == Some(cwd.as_str()));
+        if !same {
+            return Err(ErrorBody::new(ErrorCode::Conflict, "세션을 띄운 작업 폴더가 다르다"));
+        }
+        let resolved = tokio::task::spawn_blocking(move || std::fs::canonicalize(cwd))
+            .await
+            .map_err(|e| ErrorBody::new(ErrorCode::Internal, e.to_string()))?;
+        let path = resolved.map_err(|e| ErrorBody::new(ErrorCode::Unavailable, format!("작업 폴더 실제 경로: {e}")))?;
+        Ok(AgentResponse::Cwd { cwd: path.to_str().map(str::to_string) })
+    }
+
     /// 사람이 띄운 세션을 thread로 데려온다: 세션이 지금 있는 폴더(앞 프로그램 기준, 못 읽으면 띄운 폴더)에 작업 폴더를 만든다
     pub(super) async fn thread_adopt(&self, a: aaa_proto::ThreadAdopt) -> Result<AgentResponse, ErrorBody> {
         let (pid, spawned) = {
@@ -263,6 +280,9 @@ impl Agent {
                 }
                 return self.to_session(id, &session, SessionRequest::Input { data }).await;
             }
+            AgentRequest::ScreenInput { session, ansi, data } => {
+                return self.to_session(id, &session, SessionRequest::ScreenInput { ansi, data }).await;
+            }
             AgentRequest::Resize { session, cols, rows } => {
                 return self.to_session(id, &session, SessionRequest::Resize { cols, rows }).await;
             }
@@ -273,7 +293,8 @@ impl Agent {
             }
             AgentRequest::Forget { session } => self.forget(&session).await,
             AgentRequest::Rename { session, label } => self.rename(&session, label).await,
-            AgentRequest::Cwd { session } => self.session_cwd(&session).await,
+            AgentRequest::Cwd { session, spawned_from: Some(cwd) } => self.resolved_spawn_cwd(&session, cwd).await,
+            AgentRequest::Cwd { session, spawned_from: None } => self.session_cwd(&session).await,
             AgentRequest::FileLocate { session, path } => self.file_locate(&session, path).await,
             AgentRequest::FileLocateIn { dir, path } => self.locate_in(Some(dir), path).await,
             AgentRequest::DirList { session, path, hidden } => self.dir_list(&session, path, hidden).await,

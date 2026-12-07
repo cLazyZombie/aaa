@@ -396,7 +396,8 @@ impl Host {
             (m.and_then(|m| m.conn.clone()).filter(|_| can_ask), p.info.cwd.clone())
         };
         if let Some(conn) = conn
-            && let Ok(AgentResponse::Cwd { cwd: Some(cwd) }) = conn.request(AgentRequest::Cwd { session: src }).await
+            && let Ok(AgentResponse::Cwd { cwd: Some(cwd) }) =
+                conn.request(AgentRequest::Cwd { session: src, spawned_from: None }).await
         {
             return Some(cwd);
         }

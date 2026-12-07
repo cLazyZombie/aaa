@@ -274,6 +274,12 @@ pub enum AgentRequest {
         session: String,
         data: B64,
     },
+    /// screen_input.v1: 보이는 화면이 그대로일 때만 입력을 받는다.
+    ScreenInput {
+        session: String,
+        ansi: String,
+        data: B64,
+    },
     Resize {
         session: String,
         cols: u16,
@@ -288,6 +294,9 @@ pub enum AgentRequest {
     /// 그 세션이 지금 있는 폴더(앞 프로그램, 없으면 셸). agent가 `cwd.v1` 기능을 알릴 때만 보낸다.
     Cwd {
         session: String,
+        /// screen_input.v1: 이 문자열로 세션을 띄웠는지 대조해 실행 머신의 실제 경로를 읽는다.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spawned_from: Option<String>,
     },
     /// session host 기록에서 `anchor` 바로 앞 덩어리(host mirror에 없는 앞 기록, plan §8.118).
     /// agent가 `history.v1` 기능을 알리고 snapshot이 `history_more`였을 때만 보낸다.
@@ -1076,6 +1085,10 @@ pub enum SessionRequest {
     },
     Unsubscribe,
     Input {
+        data: B64,
+    },
+    ScreenInput {
+        ansi: String,
         data: B64,
     },
     Resize {

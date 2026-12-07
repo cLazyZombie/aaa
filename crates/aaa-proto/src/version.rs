@@ -367,7 +367,9 @@ pub const FRONT_API: Version = Version { major: 1, minor: 202 };
 /// 1.1: `SessionRequest::Detect`(harness 상태 감지 입력). agent는 1.0 session host에 보내지 않고 `Screen`을 쓴다.
 /// 1.2: `SessionRequest::Colors`(색 질의에 답할 화면 색, plan §8.187). agent는 1.1 이하 session host에 보내지 않는다.
 // 1.3: 인증 refresh 중계와 재접속 시 메모리 가림 규칙 복원.
-pub const SESSION_IPC: Version = Version { major: 1, minor: 3 };
+pub const SESSION_IPC: Version = Version { major: 1, minor: 4 };
+pub const SESSION_IPC_SCREEN_INPUT: u16 = 4;
+pub const SCREEN_INPUT_FEATURE: &str = "screen_input.v1";
 /// `SessionRequest::Detect`를 받는 첫 SESSION_IPC minor
 pub const SESSION_IPC_DETECT: u16 = 1;
 /// `SessionRequest::Colors`를 받는 첫 SESSION_IPC minor

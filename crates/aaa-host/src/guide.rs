@@ -593,7 +593,8 @@ thread가 키를 기다리는 화면(시작 때 신뢰 창, 질문 메뉴, 명�
    (Enter 없음, 보내려면 끝에 `enter`). 확인창 질문으로 떠 있으면 `aaa question answer`로 답해도 된다.
 4. `aaa thread read`로 화면이 넘어갔는지 본다.
 - 신뢰 창: harness가 그 폴더의 뒤 세션에도 답을 남긴다. `trust_screens = coordinator`면 thread 자기 폴더(worktree, 작업
-  폴더, PROJECT.md 저장소)의 것만 받아들이고 다른 경로는 사용자에게 넘긴다. `trust_screens = user`면 모두 사용자에게 넘긴다:
+  폴더, PROJECT.md 저장소)의 것만 받아들인다. 새 agy thread는 작업 폴더와 선택된 Yes를 host가 확인해 자동으로 답한다.
+  같은 폴더의 창이 계속 떠 있으면 coordinator inbox에서 처리한다. 다른 경로이거나 `trust_screens = user`면 사용자에게 넘긴다:
   pane과 묻는 것을 알리고 키를 누르지 않는다(`thread keys`가 거부한다).
 - 질문 메뉴: 아는 것(채팅의 사용자 말, memory, task, TASKS.md)으로 답한다. 사용자가 정할 일이면 선택지와 함께 채팅으로
   묻고 그 답을 보낸다.

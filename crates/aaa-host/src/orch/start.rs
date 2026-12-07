@@ -666,6 +666,9 @@ impl Host {
             r.status = ThreadStatus::Open;
             r.error = None;
         })?;
+        if launch.harness == "agy" {
+            self.start_agy_trust(rec, &pane);
+        }
         if let Some(old) =
             old_pane.filter(|old| old != &pane && self.pane_view_of(old, aaa_proto::DeviceRole::Local).is_some())
         {

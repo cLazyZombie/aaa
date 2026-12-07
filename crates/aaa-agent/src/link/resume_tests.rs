@@ -102,7 +102,13 @@ async fn requests_read_before_host_publication_keep_session_replies_and_exit_out
             spawn_writer(w, MAX_FRAME),
             FrameRx::new(r, MAX_FRAME),
             commands,
-            crate::Detecting { watch: None, front: None, detect_ipc: false, colors_ipc: false },
+            crate::Detecting {
+                watch: None,
+                front: None,
+                detect_ipc: false,
+                colors_ipc: false,
+                screen_input_ipc: false,
+            },
         )));
         tasks.push(tokio::spawn(async move {
             let (r, w) = tokio::io::split(peer);

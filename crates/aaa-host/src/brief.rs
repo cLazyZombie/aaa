@@ -342,7 +342,7 @@ impl Host {
         };
         // 확인창(폴더 신뢰·권한)에는 입력하지 않고 질문으로 올린다(aaa 원격 응답)
         if let Some((kind, text)) = crate::harness::modal_of(&screen.lines) {
-            if asked.is_none() {
+            if asked.is_none() && !self.agy_trust_by_detector(&rec, &screen) {
                 *asked = Some(self.ask(&pane, kind, text).id);
             }
             *seen = None;
