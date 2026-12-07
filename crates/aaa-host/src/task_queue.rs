@@ -52,6 +52,31 @@ fn choices_changed(old: &TaskView, new: &TaskView) -> bool {
     old.owner != new.owner || old.review != new.review
 }
 
+pub(crate) fn refreshable_content_edit(actor: &str, ops: &[TaskOp]) -> bool {
+    (actor.starts_with("device:")
+        || actor.starts_with("coordinator:")
+        || actor.starts_with("local:") && !crate::front::in_session(actor))
+        && ops.iter().any(|op| {
+            matches!(
+                op,
+                TaskOp::AppendNotes { .. }
+                    | TaskOp::Update { title: Some(_), .. }
+                    | TaskOp::Update { notes: Some(_), .. }
+            )
+        })
+}
+
+pub(crate) struct TaskContentEdit<'a> {
+    pub(crate) before: &'a TaskView,
+    pub(crate) after: &'a TaskView,
+}
+
+impl TaskContentEdit<'_> {
+    pub(crate) fn matches(&self, id: &str, block: &str) -> bool {
+        self.before.id.as_deref() == Some(id) && self.before.block_sha256 == block
+    }
+}
+
 fn update_review_pin(pin: &mut Option<aaa_proto::TaskReview>, old: &TaskView, new: &TaskView) {
     if old.review == new.review {
         return;
@@ -576,6 +601,7 @@ impl Host {
                             selection,
                             task_id: id,
                             approved_block: t.block_sha256.clone(),
+                            content_refreshed_ms: None,
                             profile,
                             account,
                             model,
@@ -696,6 +722,66 @@ impl Host {
             self.task_events.send((project.into(), "queue".into())),
             "수신자가 끝난 뒤에도 현재 작업은 마친다",
         );
+    }
+
+    /// 편집 직전 판이 실행 승인판과 같아야 한다. 직접 편집 뒤의 글을 끼워 승인하지 않는다.
+    /// 호출자는 예약 gate와 할 일 파일 잠금을 쥐고 있다.
+    pub(crate) fn refresh_task_content(
+        &self,
+        project: &str,
+        before: &str,
+        after: &str,
+        actor: &str,
+    ) -> Result<(), ErrorBody> {
+        let old = tasks::parse(before);
+        let mut new = tasks::parse(after);
+        tasks::fill_agent(&mut new, &self.known_profiles(project));
+        let edits: Vec<_> = new
+            .iter()
+            .filter_map(|new| {
+                let id = new.id.as_ref()?;
+                let mut before = old.iter().filter(|t| t.id.as_ref() == Some(id));
+                let old = before.next()?;
+                (!old.done
+                    && !new.done
+                    && before.next().is_none()
+                    && (old.title != new.title || old.notes != new.notes)
+                    && !choices_changed(old, new)
+                    && old.repo == new.repo
+                    && old.thread == new.thread)
+                    .then_some(TaskContentEdit { before: old, after: new })
+            })
+            .collect();
+        if edits.is_empty() {
+            return Ok(());
+        }
+        let now = aaa_common::util::now_ms();
+        let refreshed = self
+            .db
+            .queue_change(project, actor, |rows| {
+                let mut refreshed = Vec::new();
+                for row in
+                    rows.iter_mut().filter(|r| r.state == S::Queued && r.launch_id.is_none() && r.thread.is_none())
+                {
+                    if let Some(edit) = edits.iter().find(|edit| edit.matches(&row.task_id, &row.approved_block)) {
+                        row.task = edit.after.clone();
+                        row.approved_block.clone_from(&edit.after.block_sha256);
+                        row.content_refreshed_ms = Some(now);
+                        row.updated_ms = now;
+                        refreshed.push((
+                            row.task_id.clone(),
+                            edit.before.block_sha256.clone(),
+                            row.approved_block.clone(),
+                        ));
+                    }
+                }
+                Ok(refreshed)
+            })
+            .map_err(internal)?;
+        for (id, before, after) in refreshed {
+            self.db.audit(actor, "task_reservation_content_refresh", &format!("{project}/{id} {before}→{after}"));
+        }
+        self.refresh_pool_task_content(project, &edits, actor)
     }
     fn queue_status(&self, project: &str, id: &str, state: S, reason: &str) -> Result<(), ErrorBody> {
         let changed = self

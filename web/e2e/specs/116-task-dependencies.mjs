@@ -44,6 +44,20 @@ export default async function () {
             assert.equal(aaa("task", "queue").entries.find(q => q.task_id === join.id).account, "sample");
             const why = await p.getByTestId("task-queue-why").textContent();
             assert(why.includes(first.short_id) && why.includes(second.short_id));
+            const original = aaa("task", "queue").entries.find(q => q.task_id === join.id);
+            await p.getByTestId("task-notes-toggle").click();
+            await p.getByTestId("task-field-notes").fill("합류 범위\n새 완료 범위");
+            await p.getByTestId("task-save").click();
+            await p.getByTestId("task-queue-content-refresh").waitFor({ state: "visible" });
+            assert.equal(await p.getByTestId("task-queue-content-refresh").textContent(), "내용 바뀜 (자동 갱신)");
+            aaa("ticker", "tick");
+            const refreshed = aaa("task", "queue").entries.find(q => q.task_id === join.id);
+            assert.deepEqual(refreshed.task.notes, ["합류 범위", "새 완료 범위"]);
+            assert.notEqual(refreshed.approved_block, original.approved_block);
+            for (const key of ["after_all", "account", "position", "created_ms", "reason"]) {
+              assert.deepEqual(refreshed[key], original[key]);
+            }
+            assert.equal(refreshed.state, "queued");
             await shot(p, `task-dependencies-${name}-${width}`);
             await p.getByTestId("task-reserve-preview").click();
             await account.waitFor();

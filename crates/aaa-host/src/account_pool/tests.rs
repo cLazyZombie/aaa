@@ -681,7 +681,7 @@ fn direct_start_claims_before_publishing_a_new_job() {
         // 잠금 순서만 검사한다. 실제 계정 선정을 하기 전에 시작을 끝낸다.
         job.args.task.clear();
         let guard = l.h.claim_thread("demo", "account-new-job").unwrap();
-        let submit = l.h.pool_submit(job.args, &job.actor, None, false);
+        let submit = l.h.pool_submit(job.args, &job.actor, None, None, false);
         tokio::pin!(submit);
         assert!(futures_util::poll!(&mut submit).is_pending());
         assert!(l.h.db.meta(&key).unwrap().is_none(), "잠금 전에는 새 작업을 배경 배정에 공개하지 않는다");
@@ -719,7 +719,7 @@ fn waiting_direct_start_keeps_one_task_across_passes_and_request_replays() {
                 matches!(response, FrontResponse::AccountStart { start } if start.state == AccountStartState::Queued)
             );
         }
-        let response = l.h.pool_submit(job.args, &job.actor, None, true).await.unwrap();
+        let response = l.h.pool_submit(job.args, &job.actor, None, None, true).await.unwrap();
         assert!(matches!(response, FrontResponse::AccountStart { start } if start.state == AccountStartState::Queued));
         let board = l.h.task_board("demo").unwrap();
         assert_eq!(board.tasks.len(), 1, "대기 pass마다 새 할 일을 만들지 않는다");
@@ -787,6 +787,8 @@ fn job_fixture(id: &str) -> Job {
         },
         actor: "local:cli".into(),
         picked: None,
+        start_text: None,
+        refreshed_task: None,
         profile_revision: "fixture".into(),
         view: AccountStartView {
             id: id.into(),

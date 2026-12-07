@@ -56,6 +56,49 @@ fn multiple_predecessors_start_once_after_all_archives_and_capacity_across_resta
     assert_eq!(w.h.ok(&["thread", "list"])["threads"].as_array().unwrap().len(), 2);
 }
 
+#[test]
+fn account_wait_starts_with_the_edited_task_after_a_slot_opens() {
+    let w = world();
+    w.h.ok(&["project", "set", "demo", "max_parallel_threads", "1"]);
+    let body = w.task("account-wait-body.md", "noreport");
+    let busy = w.start(&["--title", "자리 차지", "--profile", "fake", "--task-file", &body]);
+    let busy = busy["id"].as_str().unwrap();
+    w.wait_show("자리 차지 pane", busy, |v| v["brief"] == "delivered");
+    w.h.ok(&[
+        "task",
+        "add",
+        "원래 제목",
+        "--profile",
+        "fake",
+        "--machine",
+        "labA",
+        "--repo",
+        "작업 폴더",
+        "--note",
+        "이전 범위",
+    ]);
+    let tasks = w.h.ok(&["task", "list"]);
+    let task = tasks["tasks"].as_array().unwrap().iter().find(|t| t["title"] == "원래 제목").unwrap();
+    let id = task["short_id"].as_str().unwrap();
+    let start = w.start(&["--from-task", id, "--account-pool", "--start-id", "edit-pending", "--task-file", &body]);
+    assert_eq!(start["start"]["state"], "queued");
+    w.h.ok(&["task", "edit", id, "--title", "새 제목", "--note", "새 범위"]);
+    w.h.ok(&["thread", "resolve", busy, "--skip-copy"]);
+    let started = wait_for("계정 배정 대기 뒤 기동", T, || {
+        let view = w.h.ok(&["account", "starts"]);
+        let start = view["starts"].as_array()?.iter().find(|s| s["id"] == "edit-pending")?;
+        assert_ne!(start["state"], "failed", "{start}");
+        start["thread"].as_str().map(str::to_string)
+    });
+    let launched =
+        w.wait_show("대기했던 pane 기동", &started, |v| v["status"] == "open" && v["pane"].is_string());
+    assert_eq!(launched["title"], "새 제목");
+    let brief = Path::new(launched["work_dir"].as_str().unwrap()).join("brief.md");
+    let brief = std::fs::read_to_string(brief).unwrap();
+    assert!(brief.contains("noreport\n\n## Notes from the task list\n\n새 범위"));
+    assert!(!brief.contains("이전 범위"));
+}
+
 // 필요: 실제 CLI --account·--after가 재시작을 넘어 같은 인증으로 agent에 전달되는지 확인한다.
 #[test]
 fn reserved_account_survives_restart_waits_without_fallback_and_reaches_agent() {

@@ -507,6 +507,13 @@ impl Host {
                         attachments: Vec::new(),
                         design: None,
                     };
+                    let use_pool =
+                        a.account.is_none() && (a.pool.is_some() || self.pool_project_enabled(&a.project)?);
+                    // 계정 대기는 읽은 승인판을 원장에 등록할 때까지 내용 편집과 같은 문을 쓴다.
+                    let _queue =
+                        if use_pool && from_task.is_some() { Some(self.queue_gate.lock().await) } else { None };
+                    let start_text = (use_pool && from_task.is_some())
+                        .then(|| crate::coord::TaskStartText { title: a.title.clone(), task: a.task.clone() });
                     let (mut warnings, picked) = match from_task {
                         Some(t) => {
                             let (w, t) = self.apply_from_task(&mut a, &t, task_block.as_deref()).await?;
@@ -565,13 +572,12 @@ impl Host {
                             .and_then(|r| repos.into_iter().find(|x| &x.path == r))
                             .and_then(|x| x.machine);
                     }
-                    let project = a.project.clone();
-                    if a.account.is_none() && (a.pool.is_some() || self.pool_project_enabled(&project)?) {
+                    if use_pool {
                         a.pool.get_or_insert_with(|| account_pool::PoolRequest {
                             id: aaa_common::util::new_id(),
                             size: aaa_proto::AccountTaskSize::Medium,
                         });
-                        return self.pool_submit(a, actor, picked, background).await;
+                        return self.pool_submit(a, actor, picked, start_text, background).await;
                     }
                     let mut v = if background {
                         self.thread_start_mode(a, actor, true).await?

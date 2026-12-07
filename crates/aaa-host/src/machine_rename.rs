@@ -512,6 +512,7 @@ mod tests {
             },
             task_id: task.id.clone().unwrap(),
             approved_block: task.block_sha256.clone(),
+            content_refreshed_ms: None,
             task: task.clone(),
             profile: "codex".into(),
             model: "model".into(),

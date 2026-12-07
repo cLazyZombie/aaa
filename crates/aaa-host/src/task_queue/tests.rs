@@ -456,6 +456,42 @@ async fn one_reservation(lab: &Lab) -> TaskReservation {
 }
 
 #[tokio::test]
+async fn trusted_note_edit_does_not_approve_an_untrusted_intermediate_revision() {
+    for source in ["automation:rule", "raw", "file"] {
+        let lab = Lab::new();
+        let row = one_reservation(&lab).await;
+        let current = lab.h.task_board("demo").unwrap().tasks.remove(0);
+        let text = format!("{}  외부 변경\n", lab.text());
+        match source {
+            "file" => lab.write(&text),
+            "raw" => {
+                let expected_sha256 = tasks::sha256(&lab.text());
+                lab.h
+                    .task_edit("demo", vec![TaskOp::RawSave { expected_sha256, text }], None, None, "device:user")
+                    .await
+                    .unwrap();
+            }
+            actor => {
+                let op = TaskOp::AppendNotes { at: at(&current), notes: vec!["외부 변경".into()] };
+                lab.h.task_edit("demo", vec![op], None, None, actor).await.unwrap();
+            }
+        }
+        let current = lab.h.task_board("demo").unwrap().tasks.remove(0);
+        let op = TaskOp::AppendNotes { at: at(&current), notes: vec!["사용자 편집".into()] };
+        let FrontResponse::TaskEdited { board, conflict: None, .. } =
+            lab.h.task_edit("demo", vec![op], None, None, "device:user").await.unwrap()
+        else {
+            panic!("사용자 편집 실패");
+        };
+        assert_eq!(board.queue[0].approved_block, row.approved_block, "{source}");
+        assert_eq!(board.queue[0].content_refreshed_ms, None, "{source}");
+        lab.h.queue_pass("demo").await.unwrap();
+        assert_eq!(lab.h.db.queue_list("demo").unwrap()[0].state, S::Check, "{source}");
+        assert!(!lab.h.db.audit_actions().iter().any(|(_, action)| action == "task_reservation_content_refresh"));
+    }
+}
+
+#[tokio::test]
 async fn completed_or_deleted_tasks_retire_pending_reservations_before_the_board_event() {
     for done in [true, false] {
         let lab = Lab::new();

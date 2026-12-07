@@ -66,6 +66,10 @@ pub struct TaskReservation {
     pub task_id: String,
     pub task: crate::TaskView,
     pub approved_block: String,
+    /// 편집으로 승인판을 마지막 자동 갱신한 시각. 대기 사유와 함께 표시한다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub content_refreshed_ms: Option<u64>,
     pub profile: String,
     pub model: String,
     pub effort: String,

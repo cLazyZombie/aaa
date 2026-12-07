@@ -143,6 +143,7 @@ export function QueueStatus({ task, board, queue }: { task: TaskView; board: Tas
   return <section className={`task-queue-controls${pending ? " is-reserved" : ""}`} data-testid="task-queue-controls" data-state={q.state}>
     <p className="task-queue-status" data-testid="task-queue-status">{pending && <span className={`task-reserved-dot${q.state === "check" ? " is-check" : ""}`} aria-hidden="true" />}<ThreadStageBadge stage={q.stage} /><span className="task-queue-word">{afterWait ? "예약됨 · 앞 할 일 완료 뒤 시작" : words[q.state]}</span>{q.thread && ` · ${q.thread}`}</p>
     <p className="task-queue-meta">{q.profile} {q.model} · effort {q.effort || "기본"} · 계정 {q.account ?? "자동"} · 머신 {q.machine ?? "자동"}{(q.after_all?.length || q.after) && <span data-testid="task-queue-after"> · {(q.after_all_short_ids ?? q.after_all ?? [q.after_short_id ?? q.after]).join(", ")} 완료 뒤 시작</span>}</p>
+    {pending && q.approved_block === task.block_sha256 && q.content_refreshed_ms !== undefined && <p className="task-queue-meta" data-testid="task-queue-content-refresh">내용 바뀜 (자동 갱신)</p>}
     {why && <div className="task-queue-why" role="note" data-testid="task-queue-why"><b>기다리는 까닭: {why}</b></div>}
     {pending && <p className="task-queue-home" data-testid="task-queue-home">풀면 돌아갈 자리: {unreserveHome(board, task)}</p>}
   </section>;
