@@ -1,7 +1,10 @@
 //! harness별 계정 자동 배정. 선택·작업 수·시작 영수증은 같은 SQLite transaction에서 확정한다.
 use crate::{
-    Host, err,
+    Host,
+    coord::TaskStartText,
+    err,
     orch::{StartArgs, ThreadRec, internal},
+    task_queue::TaskContentEdit,
 };
 use aaa_common::util;
 use aaa_proto::*;
@@ -44,7 +47,47 @@ struct Job {
     args: StartArgs,
     actor: String,
     picked: Option<TaskView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    start_text: Option<TaskStartText>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refreshed_task: Option<TaskView>,
     profile_revision: String,
+}
+
+impl Job {
+    fn approved_task(&self) -> Option<&TaskView> {
+        self.refreshed_task.as_ref().or(self.picked.as_ref())
+    }
+
+    fn start_title(&self, task: &TaskView) -> String {
+        match &self.start_text {
+            Some(raw) if !raw.title.trim().is_empty() => raw.title.clone(),
+            None if self.picked.as_ref().is_some_and(|old| old.title != self.args.title) => self.args.title.clone(),
+            _ => task.title.clone(),
+        }
+    }
+
+    fn task_start_text(&self) -> Result<TaskStartText, ErrorBody> {
+        if let Some(text) = &self.start_text {
+            return Ok(text.clone());
+        }
+        // 구판은 메모·첨부를 합친 글만 보관했다. 원래 붙인 접미어를 떼어 명시한 본문을 보존한다.
+        let old = self.picked.as_ref().ok_or_else(|| internal("배정 대기의 원래 할 일이 없다"))?;
+        let mut body = self.args.task.clone();
+        for attachment in &self.args.attachments {
+            body = body.replace(&format!("](attachments/{})", attachment.name), &format!("]({})", attachment.src));
+        }
+        if !old.notes.is_empty() {
+            body = body
+                .strip_suffix(&TaskStartText::notes_suffix(old))
+                .ok_or_else(|| err(ErrorCode::Conflict, "이전 배정 대기의 원래 본문을 확인할 수 없다"))?
+                .to_string();
+        }
+        Ok(TaskStartText {
+            title: if self.args.title == old.title { String::new() } else { self.args.title.clone() },
+            task: if body == old.title { String::new() } else { body },
+        })
+    }
 }
 
 pub(crate) struct Candidate {
@@ -437,6 +480,7 @@ impl Host {
         mut args: StartArgs,
         actor: &str,
         picked: Option<TaskView>,
+        start_text: Option<TaskStartText>,
         background: bool,
     ) -> Result<FrontResponse, ErrorBody> {
         let request = args.pool.clone().ok_or_else(|| internal("풀 시작 ID가 없다"))?;
@@ -465,6 +509,8 @@ impl Host {
             args,
             actor: actor.into(),
             picked,
+            start_text,
+            refreshed_task: None,
         };
         // 배경 배정이 새 작업을 읽기 전에 제출자가 작업 잠금을 잡는다.
         // 이미 원장에 있는 ID의 재전송은 진행 중 응답을 바로 받을 수 있다.
@@ -501,12 +547,68 @@ impl Host {
     }
 
     async fn pool_run(self: &Arc<Self>, project: &str, id: &str, background: bool) -> Result<FrontResponse, ErrorBody> {
+        let has_task = self.pool_job(project, id)?.picked.is_some();
+        let _queue = if has_task { Some(self.queue_gate.lock().await) } else { None };
         let _account_read = self.account_rename_gate.read().await;
         let guard = match self.claim_thread(project, &format!("account-{id}")) {
             Ok(g) => g,
             Err(_) => return Ok(FrontResponse::AccountStart { start: self.pool_job(project, id)?.view }),
         };
         self.pool_run_locked(project, id, background, guard).await
+    }
+
+    pub(crate) fn refresh_pool_task_content(
+        &self,
+        project: &str,
+        edits: &[TaskContentEdit<'_>],
+        actor: &str,
+    ) -> Result<(), ErrorBody> {
+        let ids = self.db.meta_suffixes(&format!("{JOB}{project}:")).map_err(internal)?;
+        let mut changed = false;
+        for id in ids {
+            let key = job_key(project, &id);
+            let received = receipt(project, &id);
+            if self.pool_job(project, &id)?.view.state != AccountStartState::Queued {
+                continue;
+            }
+            let mut change = None;
+            self.db
+                .update_meta_checked(&key, &[&received], |text| {
+                    let text = text.ok_or_else(|| anyhow::anyhow!("계정 배정 기록이 없다"))?;
+                    let mut job: Job = serde_json::from_str(&text)?;
+                    if job.view.state != AccountStartState::Queued {
+                        return Ok((text, vec![]));
+                    }
+                    let Some(task) = job.approved_task() else {
+                        return Ok((text, vec![]));
+                    };
+                    let Some(edit) = edits
+                        .iter()
+                        .find(|edit| task.id.as_deref().is_some_and(|id| edit.matches(id, &task.block_sha256)))
+                    else {
+                        return Ok((text, vec![]));
+                    };
+                    let mut refreshed = edit.after.clone();
+                    refreshed.short_id.clone_from(&task.short_id);
+                    job.view.title = job.start_title(edit.after);
+                    job.refreshed_task = Some(refreshed);
+                    change = Some(edit);
+                    Ok((serde_json::to_string(&job)?, vec![]))
+                })
+                .map_err(internal)?;
+            if let Some(edit) = change {
+                changed = true;
+                self.db.audit(
+                    actor,
+                    "account_start_content_refresh",
+                    &format!("{project}/{id} {}→{}", edit.before.block_sha256, edit.after.block_sha256,),
+                );
+            }
+        }
+        if changed {
+            self.accounts_bump();
+        }
+        Ok(())
     }
 
     async fn pool_run_locked(
@@ -529,7 +631,7 @@ impl Host {
                 .set_meta(&job_key(project, id), &serde_json::to_string(&job).map_err(internal)?)
                 .map_err(internal)?;
             let mut thread = self.thread_show(project, &tid)?;
-            if let Some(t) = &job.picked
+            if let Some(t) = job.approved_task()
                 && !self
                     .task_board(project)?
                     .tasks
@@ -555,25 +657,37 @@ impl Host {
             if self.profile_revision(&job.args)? != job.profile_revision {
                 return Err(err(ErrorCode::Conflict, "대기 중 모델·effort 설정이 바뀌었다. 취소 뒤 새로 시작한다"));
             }
-            if let Some(t) = &job.picked {
+            let mut args = job.args.clone();
+            if let Some(t) = job.approved_task() {
                 let board = self.task_board(project)?;
-                if !board.tasks.iter().any(|now| now.id == t.id && now.block_sha256 == t.block_sha256) {
+                let mut matching_id = board.tasks.into_iter().filter(|now| now.id == t.id);
+                let current = matching_id.next().filter(|now| now.block_sha256 == t.block_sha256);
+                let Some(current) = current.filter(|_| matching_id.next().is_none()) else {
                     return Err(err(ErrorCode::Conflict, "대기 중 task 내용이 바뀌었다. 취소 뒤 새로 시작한다"));
+                };
+                if job.refreshed_task.is_some() {
+                    job.task_start_text()?.apply(&mut args, &current);
+                    let (attachments, missing) = self.task_attachments(project, &mut args.task);
+                    if let Some(reason) = missing.into_iter().next() {
+                        return Err(bad(reason));
+                    }
+                    args.attachments = attachments;
                 }
+                args.start_task = Some(current);
             }
-            Ok(())
+            Ok(args)
         }
         .await;
         let result = match checked {
             Err(e) => Err(e),
-            Ok(()) => self.thread_start_mode(job.args.clone(), &job.actor, background).await,
+            Ok(args) => self.thread_start_mode(args, &job.actor, background).await,
         };
         let response = match result {
             Ok(mut thread) => {
                 job.view.state = AccountStartState::Started;
                 job.view.thread = Some(thread.id.clone());
                 job.view.reason = "계정 배정 완료".into();
-                if let Some(t) = &job.picked {
+                if let Some(t) = job.approved_task() {
                     thread.warnings.extend(self.link_started(project, t, &thread.id, &job.actor).await);
                 }
                 FrontResponse::Thread(Box::new(thread))
@@ -628,13 +742,19 @@ impl Host {
         if self.db.meta(&receipt(project, id)).map_err(internal)?.is_some() {
             return Err(err(ErrorCode::Conflict, "이미 시작한 thread는 thread에서 끝낸다"));
         }
-        let mut job = self.pool_job(project, id)?;
-        job.view.state = AccountStartState::Cancelled;
-        job.view.reason = "배정 대기 취소".into();
-        self.db.set_meta(&job_key(project, id), &serde_json::to_string(&job).map_err(internal)?).map_err(internal)?;
+        self.pool_job(project, id)?;
+        // 편집이 갱신한 승인판을 취소와 함께 보존한다.
+        self.db
+            .update_meta(&job_key(project, id), |old| {
+                let mut job: Job = serde_json::from_str(&old.ok_or_else(|| anyhow::anyhow!("없는 배정 대기"))?)?;
+                job.view.state = AccountStartState::Cancelled;
+                job.view.reason = "배정 대기 취소".into();
+                Ok(serde_json::to_string(&job)?)
+            })
+            .map_err(internal)?;
         self.db.audit(actor, "account_start_cancel", &format!("{project}/{id}"));
         self.accounts_bump();
-        Ok(FrontResponse::AccountStart { start: job.view })
+        Ok(FrontResponse::AccountStart { start: self.pool_job(project, id)?.view })
     }
 
     pub(crate) async fn pool_pass(self: &Arc<Self>, project: &str) -> Result<(), ErrorBody> {
@@ -645,9 +765,10 @@ impl Host {
                 && start.thread.is_none()
             {
                 // 대기 뒤 실패는 요청한 화면이 닫힌 뒤라 inbox로 한 번 알린다. thread가 생긴 실패는 thread 사건이 알린다.
-                let task = self.pool_job(project, &id)?.args.start_task;
-                let subject = task.as_ref().and_then(|t| t.short_id.clone()).unwrap_or_else(|| id.clone());
-                let title = task.map_or(start.title, |t| t.title);
+                let job = self.pool_job(project, &id)?;
+                let task = job.approved_task().or(job.args.start_task.as_ref());
+                let subject = task.and_then(|t| t.short_id.clone()).unwrap_or_else(|| id.clone());
+                let title = task.map_or(start.title, |t| t.title.clone());
                 self.inbox_once(
                     project,
                     "task-start",

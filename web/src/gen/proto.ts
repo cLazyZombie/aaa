@@ -522,7 +522,11 @@ after_all?: Array<string>, } | { "op": "cancel", task_id: string, } | { "op": "m
 
 export type TaskChoicePin = { owner: string | null, profile: string, machine: string | null, review?: TaskReview, actor: string, at_ms: number, };
 
-export type TaskReservation = { selection: TaskChoicePin, task_id: string, task: TaskView, approved_block: string, profile: string, model: string, effort: string, profile_revision: string, machine: string | null,
+export type TaskReservation = { selection: TaskChoicePin, task_id: string, task: TaskView, approved_block: string,
+/**
+ * 편집으로 승인판을 마지막 자동 갱신한 시각. 대기 사유와 함께 표시한다.
+ */
+content_refreshed_ms?: number, profile: string, model: string, effort: string, profile_revision: string, machine: string | null,
 /**
  * 예약부터 실제 시작까지 유지하는 지정 계정. 구판 예약은 자동 선택.
  */

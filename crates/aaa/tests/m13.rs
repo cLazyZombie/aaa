@@ -4146,12 +4146,16 @@ fn coordinator_user_request_changes_choices_without_losing_reservations() {
     assert_eq!(rc, "0", "{err}");
     let (rc, err) = probe("task edit '취소 뒤 변경' --profile fake --user-request '사용자가 취소한 할 일도 변경 지시'");
     assert_eq!(rc, "0", "{err}");
+    let (rc, err) = probe(&format!("task edit '{task_id}' --add-note '기동 전 고친 완료 범위'"));
+    assert_eq!(rc, "0", "{err}");
     let queue = w.h.ok(&["task", "queue"]);
     let updated = &queue["entries"][0];
     assert_eq!(updated["task_id"], task_id);
     assert_eq!(updated["created_ms"], initial[0]["created_ms"]);
     assert_eq!(updated["position"], initial[0]["position"]);
     assert_eq!(updated["state"], "queued");
+    assert!(updated["content_refreshed_ms"].is_number());
+    assert_eq!(updated["task"]["notes"][1], "기동 전 고친 완료 범위");
     assert_eq!(updated["profile"], "fake");
     assert!(updated["machine"].is_null());
     assert_eq!(updated["selection"]["profile"], "fake");
@@ -4183,6 +4187,8 @@ fn coordinator_user_request_changes_choices_without_losing_reservations() {
     let launched = w.wait_show("새 모델 pane", &started, |v| v["status"] == "open" && v["pane"].is_string());
     assert_eq!(launched["profile"], "fake");
     assert_eq!(launched["machine"], "labA");
+    let brief = Path::new(launched["work_dir"].as_str().unwrap()).join("brief.md");
+    assert!(std::fs::read_to_string(brief).unwrap().contains("기동 전 고친 완료 범위"));
     assert_eq!(w.h.ok(&["task", "queue"])["entries"][1]["state"], "cancelled");
     assert_eq!(w.h.ok(&["thread", "list", "demo"])["threads"].as_array().unwrap().len(), 2);
 }

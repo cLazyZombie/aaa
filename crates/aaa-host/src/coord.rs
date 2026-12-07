@@ -27,6 +27,37 @@ fn bad(m: impl Into<String>) -> ErrorBody {
     err(ErrorCode::BadRequest, m)
 }
 
+/// `--from-task`에 명시한 글. 할 일에서 가져오는 제목과 메모는 기동 전 다시 합칠 수 있다.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct TaskStartText {
+    pub(crate) title: String,
+    pub(crate) task: String,
+}
+
+impl TaskStartText {
+    pub(crate) fn apply(self, args: &mut StartArgs, task: &TaskView) {
+        args.title = self.title;
+        args.task = self.task;
+        Self::apply_task_text(args, task);
+    }
+
+    fn apply_task_text(args: &mut StartArgs, task: &TaskView) {
+        if args.title.trim().is_empty() {
+            args.title.clone_from(&task.title);
+        }
+        if args.task.trim().is_empty() {
+            args.task.clone_from(&task.title);
+        }
+        if !task.notes.is_empty() {
+            args.task = format!("{}{}", args.task.trim_end(), Self::notes_suffix(task));
+        }
+    }
+
+    pub(crate) fn notes_suffix(task: &TaskView) -> String {
+        format!("\n\n## Notes from the task list\n\n{}\n", task.notes.join("\n"))
+    }
+}
+
 fn next_file(dir: &Path, id: &str) -> std::path::PathBuf {
     dir.join("threads").join(format!("{id}.next.md"))
 }
@@ -231,15 +262,7 @@ impl Host {
                 }
             }
         }
-        if a.title.trim().is_empty() {
-            a.title = t.title.clone();
-        }
-        if a.task.trim().is_empty() {
-            a.task = t.title.clone();
-        }
-        if !t.notes.is_empty() {
-            a.task = format!("{}\n\n## Notes from the task list\n\n{}\n", a.task.trim_end(), t.notes.join("\n"));
-        }
+        TaskStartText::apply_task_text(a, &t);
         // 기획에서 맡긴 할 일(t-1894 3-2): 그 기획 branch 끝에서 갈라지고 brief에 맡긴 자리를 적는다. 상태 파일 읽기만 한다
         self.design_handoff_start(a, t.short_id.as_deref(), t.id.as_deref(), t.repo.as_deref())?;
         // 메모의 그림은 그 머신 작업 폴더 `attachments/`로 넘긴다(plan §8.327): 할 일 글도 그 경로를 가리킨다
@@ -409,6 +432,7 @@ impl Host {
             change.user_request.as_deref(),
             Some(&change.from_thread),
             None,
+            false,
         )?;
         if let Some((_, reason, _)) = conflict {
             return Err(err(ErrorCode::Conflict, reason));
@@ -642,10 +666,12 @@ impl Host {
             _ => false,
         });
         let owners = if checks_owner { self.assignable(project).await } else { Vec::new() };
+        // 승인판을 바꾸는 편집은 기동 선점과 직렬화한다. 기동의 thread 연결은 이 문을 다시 잡지 않는다.
+        let refresh_content = crate::task_queue::refreshable_content_edit(&actor, &ops);
         // 선택을 검증하고 파일에 쓰는 동안 계정 별칭이 바뀌지 않게 한다.
         let _account_read = self.account_rename_gate.read().await;
-        // 예약 dispatch와 같은 문으로 직렬화하여 옛 값으로 시작하는 틈을 막는다.
-        let _queue_guard = if user_request.is_some() { Some(self.queue_gate.lock().await) } else { None };
+        let _queue_guard =
+            if user_request.is_some() || refresh_content { Some(self.queue_gate.lock().await) } else { None };
         let owner_ok = |o: &str, person: bool| -> Result<(), String> {
             if person {
                 return tasks::check_person(o);
@@ -690,6 +716,7 @@ impl Host {
             user_request,
             None,
             decision,
+            refresh_content,
         )?;
         let board = self.task_board(project)?;
         for (title, why, thread) in &attention_before {
@@ -737,7 +764,7 @@ impl Host {
         ctx: &task_edit::Ctx,
         auto: bool,
     ) -> Result<(Option<WriteConflict>, Vec<i64>), ErrorBody> {
-        self.task_write_requested(project, dir, ops, base_sha256, actor, ctx, auto, None, None, None)
+        self.task_write_requested(project, dir, ops, base_sha256, actor, ctx, auto, None, None, None, false)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -753,6 +780,7 @@ impl Host {
         user_request: Option<&str>,
         profile_thread: Option<&str>,
         decision: Option<(&aaa_proto::ImplementationModel, &str)>,
+        refresh_content: bool,
     ) -> Result<(Option<WriteConflict>, Vec<i64>), ErrorBody> {
         let requested = user_request.is_some() || profile_thread.is_some();
         let log_actor = user_request.map(|reason| format!("{actor} (사용자 지시: {reason})"));
@@ -971,6 +999,9 @@ impl Host {
                 )?;
             } else {
                 self.record_task_choices(project, &saved.before.text, &after.text, actor)?;
+            }
+            if refresh_content {
+                self.refresh_task_content(project, &saved.before.text, &after.text, log_actor)?;
             }
             if auto {
                 self.archive_recover(project)?;

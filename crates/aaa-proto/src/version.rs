@@ -362,7 +362,8 @@ pub const AGENT_LINK: Version = Version { major: 1, minor: 11 };
 // 1.201: 프로젝트 coordinator auto mode·옛 자동 병합을 없애고 할 일·thread별 auto mode(`ThreadAutoModeSet`·`ThreadAutoMode`·
 //        `TaskView/ThreadView.auto_mode`·`TaskAction::AutoMode`)로 전환한다. 옛 `AutoModeGet`·`AutoModeSet`·`AutoMergeSet`은 거절한다.
 // 1.202: 조작 기기의 전용 WebSocket으로도 머신별 agy 로그인을 연다.
-pub const FRONT_API: Version = Version { major: 1, minor: 202 };
+// 1.203: 예약의 본문 자동 갱신 시각(TaskReservation.content_refreshed_ms).
+pub const FRONT_API: Version = Version { major: 1, minor: 203 };
 /// agent ↔ session host(내부). 세션이 몇 주 이어질 수 있으므로 이전 session host와 호환해야 한다.
 /// 1.1: `SessionRequest::Detect`(harness 상태 감지 입력). agent는 1.0 session host에 보내지 않고 `Screen`을 쓴다.
 /// 1.2: `SessionRequest::Colors`(색 질의에 답할 화면 색, plan §8.187). agent는 1.1 이하 session host에 보내지 않는다.
