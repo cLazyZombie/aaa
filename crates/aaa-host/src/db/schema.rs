@@ -59,6 +59,18 @@ impl Db {
                updated_at INTEGER NOT NULL, PRIMARY KEY(project, id));
              CREATE INDEX IF NOT EXISTS threads_pane
                ON threads(CASE WHEN json_valid(data) THEN json_extract(data, '$.pane') END);
+             CREATE TABLE IF NOT EXISTS landing_windows(
+               id TEXT PRIMARY KEY, project TEXT NOT NULL, thread TEXT NOT NULL,
+               repo TEXT NOT NULL, candidate TEXT NOT NULL, base TEXT NOT NULL,
+               issued_by TEXT NOT NULL, issued_ms INTEGER NOT NULL, closed_ms INTEGER);
+             CREATE UNIQUE INDEX IF NOT EXISTS landing_window_open
+               ON landing_windows(project,thread) WHERE closed_ms IS NULL;
+             CREATE TRIGGER IF NOT EXISTS landing_window_thread_closed AFTER UPDATE OF status ON threads
+             WHEN old.status='open' AND new.status<>'open'
+             BEGIN
+               UPDATE landing_windows SET closed_ms=new.updated_at
+               WHERE project=new.project AND thread=new.id AND closed_ms IS NULL;
+             END;
              CREATE TABLE IF NOT EXISTS agy_slots(
                subscription TEXT NOT NULL, machine TEXT NOT NULL, run TEXT NOT NULL PRIMARY KEY, pane TEXT UNIQUE);
              CREATE TABLE IF NOT EXISTS flow_events(

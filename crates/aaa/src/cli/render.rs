@@ -853,6 +853,11 @@ pub(super) fn render_front(r: &FrontResponse) -> String {
                 );
             }
         }
+        FrontResponse::LandingWindow { window, project, thread, repo, candidate, base, issued_ms } => {
+            let issued = aaa_common::util::utc_iso(*issued_ms);
+            let _ =
+                writeln!(s, "착지 창 {window} · {project}/{thread} · {repo} · {issued}\n후보 {candidate}\n기준 {base}");
+        }
         FrontResponse::Done => s.push_str("완료\n"),
         FrontResponse::QuestionAnswered { id, complete } => {
             let _ =

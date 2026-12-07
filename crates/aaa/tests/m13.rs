@@ -25,6 +25,8 @@ mod idle_audit;
 #[path = "m13/instance.rs"]
 mod instance;
 mod lab;
+#[path = "m13/landing_window.rs"]
+mod landing_window;
 #[path = "m13/no_pr.rs"]
 mod no_pr;
 #[path = "m13/preparation.rs"]

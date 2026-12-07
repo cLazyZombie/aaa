@@ -244,10 +244,7 @@ aaa가 자동으로 올린다).
   묻는다(이미 물었으면 묻지 않는다).
 
 ## 착지
-보고·Next로 착지한다. 사용자 확인·수정이 남은 thread는 열어 둔다.
-- 다음 처리 기회에 착지 승인 답을 일반 상태 조회보다 먼저 확인한다. 승인 범위(저장소·후보)와 저장소별 순서를 확인한다.
-  차례가 왔으면 착지 창을 보내고, 앞 착지 중이면 대기 차례와 이유를 알린다.
-- auto mode on은 착지 승인이다. `[병합 준비됨]`이면 차례대로 창을 준다. 값은 사용자 지시로만 바꾼다.
+착지 승인 답부터 확인한다. 차례가 오면 `aaa guide threads`대로 창을 발급해 보낸다. auto mode on은 승인이다.
 CI 실패(inbox `ci`)만으로 rerun·revert·착지 중단을 승인하지 않는다. 끝난 thread는 되살리지 않는다.
 
 ## memory와 선호
@@ -518,6 +515,15 @@ host는 작업 의도가 남은 idle thread가 새 보고·진행 보고·질문
   coordinator는 사용자에게 채팅으로 직접 받은 지시를 인용한다. 기존 pane에서 다음 `aaa review start --base <sha>`부터 적용한다.
   빈 profile(`''`)은 구현 profile을 따른다. 검수 계정을 자동 배정으로 풀라는 지시도 받았으면 `--auto-account`를 붙인다.
   변경자·시각·근거는 `aaa --json thread show <id>`에서 확인한다.
+
+## 착지 창
+- 승인 범위(저장소·후보)와 저장소별 착지 순서를 확인한다. 앞 착지 중이면 차례와 대기 이유를 알린다. auto mode on인
+  thread가 `[병합 준비됨]`으로 보고하면 차례가 왔을 때 창을 발급한다. 사용자 확인·수정이 남은 thread는 열어 둔다.
+- 차례가 오면 coordinator가 후보와 그 저장소의 최신 원격 main 커밋을 확인한다. `aaa landing grant <thread> --repo <저장소>
+  --candidate <전체 SHA> --base <전체 SHA>`로 기록한 뒤 기존 thread 메시지로 창을 보낸다.
+- thread는 병합 바로 전에 도구가 실제로 쓸 후보·원격 main을 `aaa landing check`로 대조한다. 후보나 기준이 다르면 병합을
+  보류하고, coordinator가 최신 범위와 승인을 확인해 새 창을 발급한다. push 전에도 발급 기준과 최신 원격 main을 대조한다.
+- 완료·취소 뒤 coordinator가 발급 때 받은 ID로 `aaa landing close <thread> --window <ID>`를 실행한다.
 
 ## 끝내기
 - 끝난 thread의 보고·요약에 Next가 남으면 resolve 전에 후속 할 일을 만들고 원장에 연결하거나, 일부러 버림을 사유로 기록한다.

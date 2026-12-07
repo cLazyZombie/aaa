@@ -286,6 +286,11 @@ aaa work-root set '/Volumes/<disk>/aaa-work' --mount '/Volumes/<disk>'
 ### thread auto mode
 
 할 일·thread마다 「auto mode」를 켜고 끈다(기본 off, 프로젝트 기본값 없음). on이면 thread가 일반 결정은 근거로 스스로 정해 `## Decisions`에 남기며 진행하고, 혹시 올린 일반 질문은 coordinator가 `--auto`로 대신 답하며, `[병합 준비됨]`으로 보고하면 사용자에게 묻지 않고 착지 차례대로 착지 창을 준다. 착지는 그대로 한 번에 하나다. off면 일반 질문과 병합 승인을 모두 사용자에게 받는다.
+
+coordinator는 승인 뒤 차례가 오면 `aaa landing grant <thread> --repo <저장소> --candidate <전체 SHA> --base <전체 SHA>`로
+착지 창을 기록하고 thread에 보낸다. 같은 조합을 다시 발급하면 열린 창을 그대로 돌려준다. 후보나 기준을 바꿔 발급하면 앞 창이 닫힌다.
+thread의 착지 도구는 병합 직전에 `aaa landing check`를 같은 인자 형식으로 호출한다. 창이 없거나 대상이 틀리면 종료 코드가 0이 아니다.
+`--json` 성공 응답의 `window`가 창 ID이며, 완료하거나 취소하면 coordinator가 `aaa landing close <thread> --window <ID>`로 닫는다.
 할 일에 이어진 thread는 할 일의 값을 공유하므로 다시 시작·이어 하기도 같은 값이다(할 일 없는 일반 worker thread는 단독으로 켜고 끌 수 있다). 착지 중에 꺼도 이미 시작한 착지는 되돌리지 않는다. 사용자 전용 예외(비밀값·로그인·확인창·되돌릴 수 없는 삭제·force push·safety·profile·권한·외부 공개·배포·`[사람]` 등)는 켜져 있어도 늘 사용자에게 묻는다.
 
 - 웹: 할 일 상세의 「auto mode」 스위치, 새 할 일 폼·「바로 시작」·예약 확인의 칸, thread 터미널 화면 맨 윗줄(제목·위치 줄) 상태 표시 왼쪽의 스위치(휴대폰은 끝까지 직진 아이콘 단추, 켜면 청록 바탕).

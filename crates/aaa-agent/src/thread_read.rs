@@ -37,6 +37,12 @@ impl Agent {
             self.host_thread_read.load(std::sync::atomic::Ordering::Relaxed) && self.host_tx().is_some(),
             "연결된 host의 thread_read.v1 지원이 필요하다"
         );
+        if matches!(request, FrontRequest::LandingCheck { .. }) {
+            ensure!(
+                self.host_landing_check.load(std::sync::atomic::Ordering::Relaxed),
+                "착지 창을 쓰려면 원격 중계에서 landing_check.v1을 지원하는 host가 필요하다"
+            );
+        }
         if matches!(request, FrontRequest::DesignAttach { .. }) {
             ensure!(
                 self.host_design_attach.load(std::sync::atomic::Ordering::Relaxed),
