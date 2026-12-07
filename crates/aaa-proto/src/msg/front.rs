@@ -1497,6 +1497,25 @@ pub enum FrontRequest {
         #[ts(optional, as = "Option<bool>")]
         auto_account: bool,
     },
+    LandingGrant {
+        project: String,
+        thread: String,
+        repo: String,
+        candidate: String,
+        base: String,
+    },
+    LandingCheck {
+        project: String,
+        thread: String,
+        repo: String,
+        candidate: String,
+        base: String,
+    },
+    LandingClose {
+        project: String,
+        thread: String,
+        window: String,
+    },
     /// 사람이 명시적으로 brief 안내를 다시 보낸다(자동 재전송은 하지 않는다)
     ThreadBrief {
         #[serde(default)]
@@ -2018,6 +2037,9 @@ impl FrontRequest {
             | FrontRequest::ThreadUnpark { project, .. }
             | FrontRequest::ThreadRestart { project, .. }
             | FrontRequest::ThreadReviewProfile { project, .. }
+            | FrontRequest::LandingGrant { project, .. }
+            | FrontRequest::LandingCheck { project, .. }
+            | FrontRequest::LandingClose { project, .. }
             | FrontRequest::ThreadBrief { project, .. }
             | FrontRequest::ThreadRead { project, .. }
             | FrontRequest::ThreadKeys { project, .. }
@@ -2089,6 +2111,7 @@ impl FrontRequest {
             Self::Projects { .. }
                 | Self::Threads { .. }
                 | Self::ThreadShow { .. }
+                | Self::LandingCheck { .. }
                 | Self::ThreadSummary { .. }
                 | Self::ThreadLibrary { .. }
                 | Self::LibraryReports { .. }
@@ -2118,6 +2141,7 @@ impl FrontRequest {
                 | FrontRequest::AskHistory { .. }
                 | FrontRequest::AutoModeGet { .. }
                 | FrontRequest::AutoDecisions { .. }
+                | FrontRequest::LandingCheck { .. }
                 | FrontRequest::WorkspaceDashboard { .. }
                 | FrontRequest::Machines
                 | FrontRequest::MachineSetupList
@@ -2211,6 +2235,16 @@ impl FrontRequest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum FrontResponse {
+    LandingWindow {
+        window: String,
+        project: String,
+        thread: String,
+        repo: String,
+        candidate: String,
+        base: String,
+        #[ts(type = "number")]
+        issued_ms: u64,
+    },
     WorkspaceDashboard(crate::WorkspaceDashboard),
     InstallPublished {
         publication: crate::install::InstallPublication,

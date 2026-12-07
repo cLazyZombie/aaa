@@ -794,6 +794,29 @@ impl Host {
                 .await
                 .map(Box::new)
                 .map(FrontResponse::Thread),
+            FrontRequest::LandingGrant { project, thread, repo, candidate, base } => self.landing_grant(
+                &crate::db::LandingTarget {
+                    project: &project,
+                    thread: &thread,
+                    repo: &repo,
+                    candidate: &candidate,
+                    base: &base,
+                },
+                actor,
+            ),
+            FrontRequest::LandingCheck { project, thread, repo, candidate, base } => self.landing_check(
+                &crate::db::LandingTarget {
+                    project: &project,
+                    thread: &thread,
+                    repo: &repo,
+                    candidate: &candidate,
+                    base: &base,
+                },
+                actor,
+            ),
+            FrontRequest::LandingClose { project, thread, window } => {
+                self.landing_close(&project, &thread, &window, actor)
+            }
             FrontRequest::ThreadBrief { project, thread } => {
                 self.thread_brief(&project, &thread, actor).await.map(Box::new).map(FrontResponse::Thread)
             }

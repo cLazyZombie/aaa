@@ -797,6 +797,20 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Profile { cmd } => crate::settings::profile_cmd(json, cmd),
         Cmd::Model { cmd } => crate::settings::model_cmd(json, cmd),
         Cmd::Safety { cmd } => crate::settings::safety_cmd(json, cmd),
+        Cmd::Landing { cmd } => {
+            // host가 이 인스턴스의 프로젝트를 채운다. 원격 조회도 같은 요청 한 번이면 된다.
+            let project = String::new();
+            let req = match cmd {
+                LandingCmd::Grant(LandingArgs { thread, repo, candidate, base }) => {
+                    FrontRequest::LandingGrant { project, thread, repo, candidate, base }
+                }
+                LandingCmd::Check(LandingArgs { thread, repo, candidate, base }) => {
+                    FrontRequest::LandingCheck { project, thread, repo, candidate, base }
+                }
+                LandingCmd::Close { thread, window } => FrontRequest::LandingClose { project, thread, window },
+            };
+            front(json, req)
+        }
         Cmd::Thread { cmd } => front(
             json,
             match cmd {
@@ -1674,6 +1688,11 @@ pub(crate) fn front_call(req: FrontRequest) -> Result<Result<FrontResponse, aaa_
         }
         if matches!(&req, FrontRequest::TaskAddFromAnswer { .. }) && c.proto.minor < 198 {
             anyhow::bail!("웹 카드에서 고른 모델로 할 일을 추가하려면 Front API 1.198 이상 host가 필요하다");
+        }
+        if matches!(&req, FrontRequest::LandingGrant { .. } | FrontRequest::LandingCheck { .. } | FrontRequest::LandingClose { .. })
+            && c.proto.minor < 204
+        {
+            anyhow::bail!("착지 창을 쓰려면 Front API 1.204 이상 host가 필요하다");
         }
         if let FrontRequest::TaskQueue { action: aaa_proto::QueueOp::Reserve { after_all: Some(ids), .. }, .. } = &req
             && c.proto.minor < 150 && ids.len() > 1

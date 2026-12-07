@@ -68,6 +68,7 @@ mod image_rpc;
 mod inbox;
 mod input_log;
 pub mod installation;
+mod landing;
 mod legacy_mission;
 mod library;
 mod library_archive;

@@ -36,8 +36,18 @@ Rust 개발은 `--package`로 지정한 crate의 포맷을 먼저 확인한 다�
 
 ## 착지
 
+병합 전에 착지 도구가 실제 후보의 전체 SHA와 원격 main에서 방금 확인한 전체 SHA를 발급 기록과 대조한다.
+
+```sh
+aaa landing check <thread> --repo <저장소> --candidate <후보-SHA> --base <원격-main-SHA>
+```
+
+종료 코드가 0일 때 확인한 두 SHA로 통합한다. 창이 없거나 대상이 다르거나 host 조회가 실패하면 병합을 멈춘다.
+후보나 기준이 달라졌으면 coordinator에게 새 창을 요청한다. push 전에도 원격 main을 다시 읽고 확인한다.
+착지 도구는 저장소 설정에서 대상 저장소를 얻고, 실제로 통합할 Git 커밋을 조회 인자에 넘긴다.
+
 착지 시작 시점의 main SHA를 기준으로 보존한다. 후보들 통합·충돌 해소를 끝내고 커밋한 뒤 같은 기준으로 실행한다.
-`origin/main`이 움직였다면 이미 보존한 SHA를 쓴다. 범위를 좁히려고 기준을 새 HEAD로 바꾸지 않는다.
+gate 범위를 계산할 때는 이 SHA를 쓴다. 원격 main이 움직이면 push 전에 창을 다시 확인한다.
 
 ```sh
 nice -n 15 python3 scripts/verify.py landing --base <착지-시작-main-SHA> --dry-run

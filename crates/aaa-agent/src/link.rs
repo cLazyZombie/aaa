@@ -274,6 +274,10 @@ async fn session_state_mode(
             agent
                 .host_thread_read
                 .store(w.features.iter().any(|f| f == "thread_read.v1"), std::sync::atomic::Ordering::Relaxed);
+            agent.host_landing_check.store(
+                w.features.iter().any(|f| f == aaa_proto::LANDING_CHECK_FEATURE),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             agent.host_design_attach.store(
                 w.features.iter().any(|f| f == aaa_proto::DESIGN_ATTACH_RELAY_FEATURE),
                 std::sync::atomic::Ordering::Relaxed,

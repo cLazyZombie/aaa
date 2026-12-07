@@ -369,6 +369,7 @@ async fn serve_connection(
             "imagegen.v1".into(),
             aaa_proto::REVIEW_FEATURE.into(),
             "thread_read.v1".into(),
+            aaa_proto::LANDING_CHECK_FEATURE.into(),
             "mission.v1".into(), // N-1 agent의 파일 전송
             "work_files.v1".into(),
             aaa_common::response_parts::FEATURE.into(),

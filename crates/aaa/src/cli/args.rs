@@ -450,6 +450,11 @@ pub(super) enum Cmd {
         #[command(subcommand)]
         cmd: ThreadCmd,
     },
+    /// 착지 창 발급·대조·종료
+    Landing {
+        #[command(subcommand)]
+        cmd: LandingCmd,
+    },
     /// 사후 평가자: 배경에서 일의 흐름(시간·재작업·막힌 곳)을 평가하는 agent 지정·상태·열기·끝내기
     #[command(hide = true)]
     Evaluator {
@@ -505,6 +510,34 @@ pub(super) enum Cmd {
         #[command(subcommand)]
         cmd: crate::migrate::MigrateCmd,
     },
+}
+
+#[derive(Subcommand)]
+pub(super) enum LandingCmd {
+    /// 승인 뒤 착지 창을 기록한다(coordinator)
+    Grant(LandingArgs),
+    /// 병합 전에 현재 후보·기준을 발급 기록과 대조한다
+    Check(LandingArgs),
+    /// 발급된 착지 창을 닫는다(coordinator)
+    Close {
+        thread: String,
+        #[arg(long)]
+        window: String,
+    },
+}
+
+#[derive(Args)]
+pub(super) struct LandingArgs {
+    pub(super) thread: String,
+    /// 프로젝트의 저장소 이름
+    #[arg(long)]
+    pub(super) repo: String,
+    /// 병합할 후보의 전체 SHA
+    #[arg(long)]
+    pub(super) candidate: String,
+    /// 착지 시작 원격 main의 전체 SHA
+    #[arg(long)]
+    pub(super) base: String,
 }
 
 #[derive(Subcommand)]

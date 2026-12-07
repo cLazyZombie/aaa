@@ -65,6 +65,9 @@ impl Host {
             | R::ThreadStop { project, thread, .. }
             | R::ThreadRestart { project, thread, .. }
             | R::ThreadReviewProfile { project, thread, .. }
+            | R::LandingGrant { project, thread, .. }
+            | R::LandingCheck { project, thread, .. }
+            | R::LandingClose { project, thread, .. }
             | R::ThreadBrief { project, thread, .. }
             | R::ThreadRead { project, thread, .. }
             | R::ThreadKeys { project, thread, .. }

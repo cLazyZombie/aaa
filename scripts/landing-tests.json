@@ -45,6 +45,7 @@
       "automation_completion::automation_completion_batch_from_muted_pane_records_all_ids",
       "coordinator_deployment_is_gated_and_survives_backend_restarts",
       "forged_hook_session_id_does_not_reach_resume",
+      "landing_window::landing_checks_live_base_and_candidate_before_merging",
       "preparation::interrupted_placement_and_resolve_resume_from_agent_records",
       "repo_clone::repo_clone_registers_on_the_selected_agent_and_preserves_existing_directories",
       "report_events::report_state_precedes_completion_event",

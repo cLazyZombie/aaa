@@ -75,6 +75,9 @@ pub const LINK_DEAD_AFTER: std::time::Duration = std::time::Duration::from_secs(
 /// 이름 없이 부르면 쓰는 workspace
 pub const DEFAULT_WORKSPACE: &str = "main";
 
+/// 원격 세션이 기존 thread 읽기 중계로 착지 창을 대조할 수 있다.
+pub const LANDING_CHECK_FEATURE: &str = "landing_check.v1";
+
 /// 질문 카드 응답을 받은 브라우저가 잰 시간. trace는 host가 응답 헤더로 발급한다.
 #[derive(serde::Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]

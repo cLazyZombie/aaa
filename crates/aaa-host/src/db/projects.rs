@@ -3,10 +3,11 @@
 use super::*;
 
 /// project 열이 있는 표(옛 db에 남은 `merge_queue`는 읽지 않아 옮기지 않는다, 새 db에는 없다 — §8.135)
-pub(super) const PROJECT_TABLES: [&str; 27] = [
+pub(super) const PROJECT_TABLES: [&str; 28] = [
     "work_records",
     "work_record_sources",
     "threads",
+    "landing_windows",
     "repo_workspaces",
     "repo_metrics",
     "flow_events",

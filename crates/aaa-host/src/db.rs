@@ -31,6 +31,8 @@ mod automation_ids;
 pub(crate) mod automation_runs;
 mod design_ids;
 mod inbox_ids;
+mod landing_windows;
+pub(crate) use landing_windows::LandingTarget;
 #[cfg(test)]
 mod inbox_tests;
 mod library_catalog;

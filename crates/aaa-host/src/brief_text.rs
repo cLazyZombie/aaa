@@ -121,8 +121,10 @@ harness의 pane 안 질문 창(예: Claude Code AskUserQuestion)으로 묻지 �
 
 ## 착지
 
-병합·push는 착지 창을 받은 뒤에만 한다(auto mode 값은 위 머리에 있고 thread는 바꾸지 않는다). 착지 병합 첫 줄은
-`병합: <요약> (t-NNNN)`으로 끝낸다. 로컬 필수 검증과 main push 뒤 GitHub CI를 기다리지 않고 바로 보고한다(CI는 host가 본다).
+병합·push는 coordinator의 착지 창을 받은 뒤에 한다(auto mode 값은 위 머리에 있고 thread는 바꾸지 않는다). 병합 전에
+실제 후보와 최신 원격 main의 전체 SHA를 읽고 `aaa landing check <thread> --repo <저장소> --candidate <SHA> --base <SHA>`로
+발급 기록을 대조한다. 착지 도구에서 이 조회가 실패하면 병합을 멈추고 coordinator에게 창을 다시 확인한다.
+착지 병합 첫 줄은 `병합: <요약> (t-NNNN)`으로 끝낸다. 로컬 필수 검증과 main push 뒤 바로 보고한다(CI는 host가 본다).
 착지 결과는 첫 단락 끝 한 줄 `착지: main 1a2b3c4d · push함 · 실패 없음`이다(실패가 있었으면 무엇이 왜 실패했고 어떻게
 했는지 한 줄 더).
 main push 뒤 coordinator에게 착지 알림을 보낼 때는 결과를 `$AAA_THREAD_TMP/landing-result.md`에 쓴다.
