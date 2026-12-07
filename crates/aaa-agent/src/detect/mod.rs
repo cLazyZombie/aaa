@@ -189,6 +189,15 @@ mod tests {
         let trust =
             "Do you trust the contents of this project?\nYes, I trust this folder\n↑/↓ Navigate · enter Confirm";
         assert_eq!(question_of(sample(trust).rule.as_deref(), trust).0, "trust");
+        let rendered_trust = "Accessing workspace:\n\n/example/work\n\nDo you trust the contents of this project?\n\nAntigravity CLI requires permission to read, edit, and execute files here.\n\n> Yes, I trust this folder\n  No, exit\n\n  ↑/↓ Navigate · enter Confirm\n                                      Gemini 4 Neon · high";
+        let detected = sample(rendered_trust);
+        assert_eq!((detected.state, detected.rule.as_deref()), (State::Blocked, Some("trust_prompt")));
+        assert_eq!(
+            question_of(detected.rule.as_deref(), rendered_trust),
+            ("trust", "Do you trust the contents of this project?".into())
+        );
+        let history = format!("{rendered_trust}\n─── esc to cancel");
+        assert_eq!(sample(&history).state, State::Working);
         assert_eq!(sample("─── esc to cancel").state, State::Working);
         assert_eq!(sample("“Allow”\n↑/↓ Navigate · enter Select · tab Complete").state, State::Unknown);
     }

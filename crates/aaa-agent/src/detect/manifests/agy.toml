@@ -57,7 +57,8 @@ priority = 280
 region = "bottom_non_empty_lines(8)"
 visible_blocker = true
 contains = ["do you trust the contents of this project?", "yes, i trust this folder", "enter confirm"]
-regex = ['(?i)navigate[ \t]+·[ \t]+enter[ \t]+confirm[ \t\r\n]*\z']
+# agy 1.5.25는 신뢰 창의 단축키 바로 아래에 모델과 effort를 그린다.
+regex = ['(?i)navigate[ \t]+·[ \t]+enter[ \t]+confirm[ \t]*(?:\r?\n {2,}\S[^\r\n]* · (?:low|medium|high|xhigh|max))?[ \t\r\n]*\z']
 
 # Pre-1.1.28 permission dialog.
 [[rules]]

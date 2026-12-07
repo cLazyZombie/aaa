@@ -21,6 +21,7 @@ use crate::prompt_box::{self, Draft};
 use crate::{AgentConn, Host};
 
 pub(crate) const AGY_WORKSPACE_QUESTION: &str = "Do you trust the contents of this project?";
+const AGY_WORKSPACE_DESCRIPTION: &str = "Antigravity CLI requires permission to read, edit, and execute files here.";
 const AGY_WORKSPACE_FOOTER: &str = "↑/↓ Navigate · enter Confirm";
 const AGY_STARTUP_WINDOW: Duration = Duration::from_secs(30);
 
@@ -101,7 +102,24 @@ fn agy_workspace(screen: &ScreenText) -> Option<(&str, bool)> {
         let line = line.trim_start();
         (!line.is_empty()).then_some((row, line))
     });
-    let [(_, footer), (_, no), (_, yes), (_, title)] = [bottom.next()?, bottom.next()?, bottom.next()?, bottom.next()?];
+    let (row, mut footer) = bottom.next()?;
+    if footer != AGY_WORKSPACE_FOOTER
+        && screen.lines[row].starts_with("  ")
+        && footer.rsplit_once(" · ").is_some_and(|(model, effort)| {
+            !model.is_empty() && matches!(effort, "low" | "medium" | "high" | "xhigh" | "max")
+        })
+    {
+        // agy 1.5.25는 신뢰 창 단축키 바로 아래에 모델과 effort를 오른쪽에 그린다.
+        let (footer_row, text) = bottom.next()?;
+        if footer_row + 1 != row {
+            return None;
+        }
+        footer = text;
+    }
+    let [(_, no), (_, yes), (_, mut title)] = [bottom.next()?, bottom.next()?, bottom.next()?];
+    if title == AGY_WORKSPACE_DESCRIPTION {
+        title = bottom.next()?.1;
+    }
     if footer != AGY_WORKSPACE_FOOTER || title != AGY_WORKSPACE_QUESTION {
         return None;
     }
@@ -133,9 +151,15 @@ fn managed_agy(rec: &ThreadRec) -> bool {
 }
 
 impl Host {
+    fn can_auto_agy_trust(&self, rec: &ThreadRec) -> bool {
+        managed_agy(rec)
+            && self.trust_screens(&rec.project) == COORDINATOR
+            && self.machine_feature(&rec.machine_id, aaa_proto::SCREEN_INPUT_FEATURE)
+    }
+
     /// brief와 감지 사건이 같은 agy 신뢰 창을 따로 열지 않도록 한다.
     pub(crate) fn agy_trust_by_detector(&self, rec: &ThreadRec, screen: &ScreenText) -> bool {
-        managed_agy(rec) && self.trust_screens(&rec.project) == COORDINATOR && agy_workspace(screen).is_some()
+        self.can_auto_agy_trust(rec) && agy_workspace(screen).is_some()
     }
 
     async fn agy_workspace_matches(&self, rec: &ThreadRec, pane: &str, path: &str) -> bool {
@@ -169,7 +193,7 @@ impl Host {
             let (project, thread) = aaa_proto::account_run_parts(&name)?;
             self.load(project, thread).ok().filter(|rec| rec.status == ThreadStatus::Starting)
         });
-        let Some(rec) = rec.filter(|rec| managed_agy(rec) && self.trust_screens(&rec.project) == COORDINATOR) else {
+        let Some(rec) = rec.filter(|rec| self.can_auto_agy_trust(rec)) else {
             return false;
         };
         let (host, mid, pane) = (self.clone(), mid.to_string(), pane.to_string());
@@ -201,10 +225,7 @@ impl Host {
 
     /// 새로 띄운 pane 하나에서만 작업 폴더의 신뢰 창을 찾는다.
     pub(crate) fn start_agy_trust(self: &Arc<Self>, rec: &ThreadRec, pane: &str) {
-        if !managed_agy(rec)
-            || self.trust_screens(&rec.project) != COORDINATOR
-            || !self.machine_feature(&rec.machine_id, aaa_proto::SCREEN_INPUT_FEATURE)
-        {
+        if !self.can_auto_agy_trust(rec) {
             return;
         }
         let (Ok(conn), Ok(events)) = (self.live_conn(&rec.machine_id), self.pane_events(pane)) else { return };
@@ -275,6 +296,29 @@ pub fn refusal(project: &str, id: &str, pane: &str, phrase: &str, by_user: bool)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agy_requires_the_exact_menu_at_the_bottom_of_the_screen() {
+        let legacy = format!(
+            "Accessing workspace: /example/work\n{AGY_WORKSPACE_QUESTION}\n> Yes, I trust this folder\n  No, exit\n{AGY_WORKSPACE_FOOTER}"
+        );
+        let read = |ansi: String| {
+            let screen = ScreenText {
+                session: "test".into(),
+                cols: 120,
+                rows: 32,
+                lines: ansi.lines().map(str::to_string).collect(),
+                cursor_row: 0,
+                cursor_col: 0,
+                ansi,
+            };
+            agy_workspace(&screen).map(|(path, selected)| (path.to_string(), selected))
+        };
+        assert_eq!(read(legacy.clone()), Some(("/example/work".into(), true)));
+        assert_eq!(read(format!("{legacy}\n       Gemini 4 Neon · high")), Some(("/example/work".into(), true)));
+        assert_eq!(read(format!("{legacy}\n\n       Gemini 4 Neon · high")), None);
+        assert_eq!(read(format!("{legacy}\n       Press Enter to continue")), None);
+    }
 
     #[test]
     fn each_harness_trust_screen_is_recognized() {
