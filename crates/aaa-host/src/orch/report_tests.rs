@@ -1655,6 +1655,35 @@ async fn pending_questions_keep_ids_and_partial_comments_across_progress_reorder
     lab.close().await;
 }
 
+#[tokio::test]
+async fn fixing_one_question_format_keeps_other_ids_and_partial_answers() {
+    const ORIGINAL: &str = "[결정 필요] 질문 3개: 시안\n## Questions\n### 1. 자리\n![시안](library/a.png)\n- A 아래\n- B 위\n### 2. 색\n- A 파랑\n### 3. 색\n- A 파랑\n- B 회색\n";
+    const FIXED: &str = "[결정 필요] 질문 3개: 시안\n## Questions\n### 1. 자리\n![시안](library/a.png)\n- A 아래\n- B 위\n### 2. 색\n- A 파랑\n- B 회색\n### 3. 색\n- A 파랑\n- B 회색\n";
+    let lab = Lab::with_report(0, b"image", "a.png", b"image", ORIGINAL);
+    let h = &lab.h;
+    h.collect("p", "t-0001", false).await.unwrap();
+    let original = h.thread_show("p", "t-0001").unwrap().questions.unwrap();
+    assert!(original.format_warning.as_deref().unwrap().contains("2번 질문"));
+    let ids: Vec<_> = original.items.iter().map(|item| item.id.as_deref().unwrap()).collect();
+    h.reply_by_id("p", ids[1], Some("A"), None, "test").await.unwrap();
+    h.reply_by_id("p", ids[2], Some("B"), Some("회색 유지".into()), "test").await.unwrap();
+
+    *lab.report.lock().unwrap() = FIXED;
+    h.collect("p", "t-0001", false).await.unwrap();
+    let fixed = h.thread_show("p", "t-0001").unwrap().questions.unwrap();
+    assert_ne!(fixed.report_hash, original.report_hash);
+    assert!(fixed.format_warning.is_none());
+    assert_eq!(fixed.items[0].id.as_deref(), Some(ids[0]));
+    assert_eq!(fixed.items[1].id.as_deref(), Some("q-1003"));
+    assert_eq!(fixed.items[2].id.as_deref(), Some(ids[2]));
+    let draft = fixed.draft.unwrap();
+    assert_eq!(draft.picks, [None, None, Some(1)]);
+    assert_eq!(draft.comments, [None, None, Some("회색 유지".into())]);
+    assert!(h.reply_by_id("p", ids[1], Some("A"), None, "test").await.is_err());
+    h.reply_by_id("p", ids[0], Some("A"), None, "test").await.unwrap();
+    lab.close().await;
+}
+
 /// URL·본문이 같아도 그림 bytes가 달라지거나 누락되면 그 질문의 부분 답을 새 판단에 붙이지 않는다.
 #[tokio::test]
 async fn pending_questions_invalidate_only_changed_material_even_without_report_text_changes() {

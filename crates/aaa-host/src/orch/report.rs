@@ -301,11 +301,7 @@ impl Host {
     ) -> Result<(), ErrorBody> {
         let mut rec = self.load(project, id)?;
         let previous_report_id = self.thread_report_id(project, id, rec.report_hash.as_deref());
-        let pending_materials = if rec.question_warning.is_none() && !self.default_review_for(&rec) {
-            self.pending_question_materials(&rec)?
-        } else {
-            Vec::new()
-        };
+        let pending_materials = self.previous_question_materials(&rec)?;
         let dir = self.project_dir(project)?;
         let work_dir = rec.work_dir.clone().ok_or_else(|| bad("작업 폴더가 없다"))?;
         let conn = self.live_conn(&rec.machine_id)?;
