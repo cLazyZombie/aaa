@@ -40,9 +40,9 @@ import { ChatQuoteButton } from "./ChatQuote";
 import { parseQuotes, quoteRefLabel, type QuoteRef, type QuoteSpeaker } from "./selectionQuote.ts";
 import { countInSegments, messageFindSegments } from "./chatFindText";
 
-/** 기록 줄 요소(말마다 하나, 끝에 대기 말). 머리 안내·경고는 줄이 아니다 */
+/** 읽던 위치를 기억할 기록 줄과 끝의 대기 말 */
 function chatRows(el: HTMLElement): NodeListOf<HTMLElement> {
-  return el.querySelectorAll<HTMLElement>(":scope > .chat-transcript > :not(.chat-note):not(.banner)");
+  return el.querySelectorAll<HTMLElement>(":scope > .chat-transcript > :is(.chat-row, .chat-turn-user)");
 }
 const SCROLL_KEYS = ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "];
 
@@ -1006,27 +1006,15 @@ export function ChatPanel({
     }
     else holdAnchor(el);
   }, [active, displayRows, pending]);
-  // 입력창이 커지거나(여러 줄·보내기 상태·알림) 키보드가 오르거나 창이 좁아지면 보기가 굴림 사건 없이 줄어든다. 폭·글자가 바뀌어
-  // 대화가 다시 접혀도 그렇다. 맨 아래를 보던 사람은 바로 맨 아래에 남는다. 높이만 는 것(접힌 말 펼침)은 손이 한 일이라 따라가지 않는다
-  // (참고 herdr-web-ui `aa624cb` ChatView.tsx ResizeObserver, plan §8.250)
+  // 입력창 크기와 묶음 펼침은 스크롤 사건 없이 대화의 끝을 옮긴다.
+  // 자동 결정처럼 기록 줄 밖에 있는 내용도 본문 높이로 감지한다.
   useEffect(() => {
     const el = list.current;
     if (!active || el === null) return;
-    let lane = "";
-    const observer = new ResizeObserver((entries) => {
+    const observer = new ResizeObserver(() => {
       if (el.scrollTop !== lastScrollTop.current) return;
-      let follow = false;
-      for (const entry of entries) {
-        if (entry.target === el) { follow = true; continue; }
-        const style = getComputedStyle(entry.target);
-        const next = `${entry.contentRect.width}|${style.fontSize}|${style.fontFamily}`;
-        if (next !== lane) { lane = next; follow = true; }
-      }
-      if (follow && atBottom.current) {
-        el.scrollTop = el.scrollHeight;
-        lastScrollTop.current = el.scrollTop;
-      }
-      else if (!atBottom.current) holdAnchor(el);
+      if (atBottom.current) scrollToEnd(false);
+      else holdAnchor(el);
     });
     observer.observe(el);
     if (el.firstElementChild !== null) observer.observe(el.firstElementChild);
