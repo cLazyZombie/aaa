@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { root, AA, aaa, until, step, browser, pairPage, waitOutput, domIs, shot, start, stop } from "../lib/harness.mjs";
+import { root, AA, aaa, until, step, browser, webkit, pairPage, waitOutput, domIs, shot, start, stop } from "../lib/harness.mjs";
 
 const quote = s => `'${s.replaceAll("'", "'\\''")}'`;
 const config = `${root}/c/host.toml`;
@@ -22,9 +22,15 @@ done
 `, { mode: 0o755 });
 const transcript = `${root}/claude/projects/-lab-auto/auto.jsonl`;
 fs.mkdirSync(`${root}/claude/projects/-lab-auto`, { recursive: true });
+const tool = command => ({ type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: { command } }] } });
 fs.writeFileSync(transcript, [
+  tool("echo earlier-first"), tool("echo earlier-second"),
+  ...Array.from({ length: 24 }, (_, n) => ({
+    type: "user", message: { role: "user", content: `앞선 요청 ${n + 1}` },
+  })),
   { type: "user", message: { role: "user", content: "이 thread는 auto mode로 끝까지 진행해." } },
   { type: "assistant", message: { content: [{ type: "text", text: "설계를 확인했다. 근거를 살펴 진행한다." }] } },
+  tool("echo last-first"), tool("echo last-second"),
 ].map(o => `${JSON.stringify(o)}\n`).join(""));
 const hook = { hook_event_name: "SessionStart", session_id: "6a1f0c2e-3b4d-4e5f-8a9b-0c1d2e3f4a99", source: "startup", transcript_path: transcript };
 fs.writeFileSync(`${root}/fake.sh`, `#!/bin/sh
@@ -52,6 +58,75 @@ async function showCoordinator(p) {
   if (!(await p.getByTestId("chat").count())) await p.getByTestId("chat-toggle").click();
   await p.locator(".composer-surface.is-coordinator").waitFor();
 }
+
+function groupPosition(chat, selector) {
+  return chat.evaluate((el, selector) => ({
+    top: el.scrollTop,
+    gap: el.scrollHeight - el.clientHeight - el.scrollTop,
+    clearance: Math.min(el.getBoundingClientRect().bottom, el.closest(".term").querySelector(".composer").getBoundingClientRect().top)
+      - el.querySelector(selector).getBoundingClientRect().bottom,
+  }), selector);
+}
+
+async function expandGroup(toggle) {
+  // 제품의 본문 크기 보정과 같은 크기 변경 통지를 기다린 뒤 위치를 읽는다.
+  await toggle.evaluate(button => {
+    const transcript = button.closest(".chat-transcript");
+    const height = transcript.getBoundingClientRect().height;
+    button.expandedLayout = new Promise(resolve => {
+      const observer = new ResizeObserver(() => {
+        if (button.getAttribute("aria-expanded") !== "true" || transcript.getBoundingClientRect().height <= height) return;
+        observer.disconnect();
+        resolve();
+      });
+      observer.observe(transcript);
+    });
+  });
+  await toggle.click();
+  await toggle.evaluate(button => button.expandedLayout);
+}
+
+async function checkGroupScroll(page, wheel) {
+  await showCoordinator(page);
+  const chat = page.getByTestId("chat");
+  const toolGroups = chat.getByRole("button", { name: "명령 2개 실행", exact: true });
+  const auto = chat.getByTestId("auto-lines-toggle");
+  await auto.getByText("확인 안 함 2", { exact: false }).waitFor();
+  await toolGroups.nth(1).waitFor();
+  assert.equal(await chat.getByTestId("auto-line").count(), 0);
+  await chat.press("End");
+
+  const assertAtEnd = async (selector, label) => {
+    const position = await groupPosition(chat, selector);
+    assert.ok(Math.abs(position.gap) <= 1 && position.clearance > 0, `${label}: ${JSON.stringify(position)}`);
+  };
+  await expandGroup(toolGroups.last());
+  await assertAtEnd(".chat-tool-group-list", "끝의 명령 묶음 펼침");
+  await toolGroups.last().click();
+
+  await chat.press("End");
+  await expandGroup(auto);
+  await assertAtEnd(".auto-lines-list", "자동 결정 펼침");
+
+  await chat.press("Home");
+  await page.getByTestId("chat-jump").waitFor();
+  await domIs(page, "대화 시작으로 이동", () => document.querySelector('[data-testid="chat"]').scrollTop === 0);
+  const before = await chat.evaluate(el => el.scrollTop);
+  await expandGroup(toolGroups.first());
+  const after = await chat.evaluate(el => el.scrollTop);
+  assert.equal(after, before, "위쪽 명령 묶음을 펼쳐도 읽던 위치 유지");
+
+  if (wheel) {
+    await chat.hover({ position: { x: 4, y: 10 } });
+    await page.mouse.wheel(0, await chat.evaluate(el => el.scrollHeight));
+  } else {
+    // 휴대폰 크기 WebKit은 Playwright 휠 입력을 받지 않는다. 브라우저의 스크롤 칸을 직접 굴린다.
+    await chat.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  }
+  await page.getByTestId("chat-jump").waitFor({ state: "hidden" });
+  await assertAtEnd(".auto-lines-list", "수동으로 끝 이동");
+}
+
 function writeReport(body) {
   fs.writeFileSync(`${workDir}/report.md`, body);
 }
@@ -139,13 +214,13 @@ export default async function () {
       fs.writeFileSync(`${root}/auto-note.json`, JSON.stringify({ thread: threadId, question: "다음 구현 순서", answer: "입력창부터", reason: "사용자 상태를 먼저 표시", action: "구현 순서를 정함", reversible: true }));
       assert.equal((await run(["post", "user", "--data", "--topic", "auto-decision", "--title", "구현 순서", "--body-file", `${root}/auto-note.json`])).state, "accepted");
 
-      // 대화창 접힌 줄과 결정 카드 확인
-      await showCoordinator(desktop);
-      await desktop.getByTestId("auto-lines-toggle").waitFor();
-      assert.equal(await desktop.getByTestId("auto-line").count(), 0);
-      await desktop.getByTestId("auto-lines-toggle").click();
-      await desktop.getByTestId("auto-line").first().waitFor();
+      await checkGroupScroll(desktop, true);
       await shot(desktop, "100-chat-lines-1280");
+      const safari = await webkit.launch({ headless: true });
+      try {
+        const phone = (await pairPage(safari, aaa("web", "pair").code, { width: 390, height: 844 }, { serviceWorkers: "block" })).page;
+        await checkGroupScroll(phone, false);
+      } finally { await safari.close(); }
 
       await desktop.evaluate(id => { location.hash = `question=${id}`; }, ids[0]);
       await desktop.getByTestId("auto-decision-card").waitFor();
