@@ -500,7 +500,7 @@ impl Host {
         }
     }
 
-    fn update_inbox_projection(&self, item: &InboxItem) {
+    pub(crate) fn update_inbox_projection(&self, item: &InboxItem) {
         let dir = self.inbox_dir(&item.project);
         let name = format!("{}.md", item.id);
         let open = dir.join(&name);

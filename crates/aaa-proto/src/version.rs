@@ -364,7 +364,8 @@ pub const AGENT_LINK: Version = Version { major: 1, minor: 11 };
 // 1.202: 조작 기기의 전용 WebSocket으로도 머신별 agy 로그인을 연다.
 // 1.203: 예약의 본문 자동 갱신 시각(TaskReservation.content_refreshed_ms).
 // 1.204: coordinator 착지 창 발급·종료와 착지 도구의 창 대조.
-pub const FRONT_API: Version = Version { major: 1, minor: 204 };
+// 1.205: 대기 중인 coordinator 지시를 ID로 철회(thread_message_withdraw).
+pub const FRONT_API: Version = Version { major: 1, minor: 205 };
 /// agent ↔ session host(내부). 세션이 몇 주 이어질 수 있으므로 이전 session host와 호환해야 한다.
 /// 1.1: `SessionRequest::Detect`(harness 상태 감지 입력). agent는 1.0 session host에 보내지 않고 `Screen`을 쓴다.
 /// 1.2: `SessionRequest::Colors`(색 질의에 답할 화면 색, plan §8.187). agent는 1.1 이하 session host에 보내지 않는다.

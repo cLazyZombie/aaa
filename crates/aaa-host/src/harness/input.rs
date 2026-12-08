@@ -1,6 +1,7 @@
 //! pane 입력: brief·안내·메시지를 치고 받았는지 확인한다.
 
 use super::*;
+use crate::answer_delivery::MessageOrigin;
 use crate::prompt_box::AgyDraft;
 
 fn agy_frame(screen: Option<&aaa_proto::ScreenText>, draft: Option<&AgyDraft>, result: &str) -> String {
@@ -746,7 +747,7 @@ impl Host {
         mode: MessageMode,
         actor: &str,
     ) -> Result<MessageView, ErrorBody> {
-        self.thread_message_inner(project, id, text, mode, actor, None).await
+        self.thread_message_inner(project, id, text, mode, actor, MessageOrigin::Ordinary).await
     }
 
     #[allow(clippy::too_many_arguments)] // 카드 답도 같은 메시지 입력·수락 경로를 쓴다.
@@ -757,8 +758,12 @@ impl Host {
         text: String,
         mode: MessageMode,
         actor: &str,
-        card: Option<CardSend<'_>>,
+        origin: MessageOrigin<'_>,
     ) -> Result<MessageView, ErrorBody> {
+        let card = match origin {
+            MessageOrigin::Card(card) => Some(card),
+            _ => None,
+        };
         let rec = self.thread_show(project, id)?;
         if rec.status != ThreadStatus::Open {
             return Err(err(ErrorCode::BadRequest, "열린 thread에만 보낸다"));
@@ -828,7 +833,8 @@ impl Host {
             text,
             created_at_ms: aaa_common::util::now_ms(),
         };
-        self.save_message(&m);
+        let coordinator_instruction = matches!(origin, MessageOrigin::Coordinator) && mode == MessageMode::Queue;
+        self.db.insert_queued_message(&m, coordinator_instruction).map_err(crate::orch::internal)?;
         self.db.audit(actor, "thread_message", &format!("{project}/{id} {} {} bytes", m.id, m.text.len()));
         let r = self.load(project, id)?;
         self.flow(

@@ -51,6 +51,7 @@ mod workspace_metrics;
 
 pub(crate) use design_ids::{DesignIdDoc, design_id_text};
 pub(crate) use library_catalog::LibraryCatalog;
+pub(crate) use messages::MessageWithdrawal;
 
 pub const SCHEMA_VERSION: i64 = 1;
 

@@ -81,7 +81,7 @@ impl Db {
                id TEXT PRIMARY KEY, pane TEXT NOT NULL, state TEXT NOT NULL, data TEXT NOT NULL, created_at INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS messages(
                id TEXT PRIMARY KEY, project TEXT NOT NULL, thread TEXT NOT NULL, state TEXT NOT NULL, data TEXT NOT NULL,
-               created_at INTEGER NOT NULL);
+               created_at INTEGER NOT NULL, coordinator_instruction INTEGER NOT NULL DEFAULT 0);
              CREATE INDEX IF NOT EXISTS messages_answer_waiting ON messages(project,created_at,id) WHERE state='answer_waiting';
              CREATE INDEX IF NOT EXISTS messages_waiting ON messages(project,created_at) WHERE state IN ('answer_waiting','message_waiting');
              CREATE TABLE IF NOT EXISTS inbox(
@@ -161,6 +161,13 @@ impl Db {
         }
         if !conn.prepare("SELECT 1 FROM pragma_table_info('posts') WHERE name='inbox_id'")?.exists([])? {
             conn.execute("ALTER TABLE posts ADD COLUMN inbox_id TEXT", [])?;
+        }
+        // 옛 메시지에는 검증한 발신 출처가 없으므로 철회 권한을 부여하지 않는다.
+        if !conn
+            .prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name='coordinator_instruction'")?
+            .exists([])?
+        {
+            conn.execute("ALTER TABLE messages ADD COLUMN coordinator_instruction INTEGER NOT NULL DEFAULT 0", [])?;
         }
         // 기기 이름(웹 설정 → 기기, herdr-web-ui devices.json `label`). 열만 더하므로 schema를 올리지 않는다: 옛 aaa도 이 DB를 연다
         let has_label = conn.prepare("SELECT 1 FROM pragma_table_info('devices') WHERE name='label'")?.exists([])?;

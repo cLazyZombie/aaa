@@ -65,9 +65,122 @@ assert Path(brief).read_text(encoding="utf-8")
 hook("agy-pre-invocation", {"conversationId": conversation, "lastUserInput": line})
 status("working")
 draw("fixture: brief received", "─── esc to cancel")
-# 수신 관측 전에 pane이 끝나지 않게 둔다. 실험실이 이 자식만 닫는다.
+@AFTER_BRIEF@
+"#;
+
+const WITHDRAW_AFTER_BRIEF: &str = r#"
+import socket
+with socket.create_connection(("127.0.0.1", @PORT@)) as gate:
+    assert gate.recv(1) == b"i"
+    draw(rule, ">", rule, "? for shortcuts    Gemini 4 Neon · high")
+    status("idle")
+    expected = b"\x1b[200~KEEP-THIS\x1b[201~"
+    paste = b""
+    while len(paste) < len(expected):
+        chunk = os.read(0, len(expected) - len(paste))
+        assert chunk
+        paste += chunk
+        assert expected.startswith(paste), paste
+    # 이미 첫 글이 PTY에 들어왔지만 입력창은 시험이 풀 때까지 그리지 않는다.
+    gate.sendall(b"p")
+    assert gate.recv(1) == b"c"
+    draw(rule, "> KEEP-THIS", rule, "? for shortcuts    Gemini 4 Neon · high")
+    assert os.read(0, 1024) == b"\r"
+    hook("agy-pre-invocation", {"conversationId": conversation, "lastUserInput": "KEEP-THIS"})
+    status("working")
+    draw("fixture: KEEP-THIS received", "─── esc to cancel")
 os.read(0, 1)
 "#;
+
+#[test]
+fn coordinator_withdraws_only_before_queued_pty_input_starts() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let (w, env) = agy_world("coordinator", false, LOGIN, "own");
+    let tail = WITHDRAW_AFTER_BRIEF.replace("@PORT@", &listener.local_addr().unwrap().port().to_string());
+    install_harness(&w.scripts.join("agy"), "own", &tail);
+    let mut w = world_start(w, env);
+    let mut flow = w.lab.follow("message-withdraw", &w.h, "demo");
+    let coordinator = w.h.ok(&["project", "open", "demo", "--profile", "fake"]);
+    let coordinator = coordinator["pane"]["id"].as_str().unwrap();
+    w.wait_screen(coordinator, "fake>");
+    let worker = w.start(&[
+        "--title",
+        "지시 철회",
+        "--profile",
+        "gemini",
+        "--kind",
+        "dir",
+        "--task-file",
+        &w.task("withdraw-task.md", "메시지 전달 경계"),
+    ]);
+    let thread = worker["id"].as_str().unwrap();
+    let pane = worker["pane"].as_str().unwrap();
+    w.wait_show("agy brief 전달", thread, |v| v["brief"] == "delivered");
+    let mut gate = wait_for("agy의 작업 중 상태", T, || match listener.accept() {
+        Ok((stream, _)) => Some(stream),
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => None,
+        Err(e) => panic!("agy 시험 연결: {e}"),
+    });
+    gate.set_nonblocking(false).unwrap();
+    gate.set_read_timeout(Some(T)).unwrap();
+
+    let command = |name: &str, args: &str, expected_code: u8| {
+        let output = w.lab.root.join(name);
+        let script = w.task(
+            &format!("{name}.sh"),
+            &format!(
+                "'{}' --json thread {args} > '{p}.out' 2> '{p}.err'\nprintf '%s' \"$?\" > '{p}.rc'\nprintf '{name}-finished\\n'\n",
+                lab::BIN, p = output.display(),
+            ),
+        );
+        w.h.ok(&["pane", "run", coordinator, &format!("post-probe {script}")]);
+        w.h.wait_output(coordinator, &format!("{name}-finished"), T);
+        let read = |ext| std::fs::read_to_string(output.with_extension(ext)).unwrap();
+        let (stdout, stderr) = (read("out"), read("err"));
+        assert_eq!(read("rc"), expected_code.to_string(), "{name}: {stdout} {stderr}");
+        let result = if expected_code == 0 { stdout.as_str() } else { stderr.lines().last().unwrap() };
+        serde_json::from_str::<Value>(result).unwrap_or_else(|e| panic!("{name}: {e}: {result}"))
+    };
+    let send = |name: &str, text: &str| {
+        let m = command(name, &format!("message {thread} --text {text}"), 0);
+        assert_eq!(m["state"], "queued", "{m}");
+        assert_eq!(m["input"], "not_written", "{m}");
+        m["id"].as_str().unwrap().to_owned()
+    };
+    let withdrawn = send("queue-old", "WITHDRAW-THIS");
+    let keep = send("queue-new", "KEEP-THIS");
+    let outsider = w.h.json(&["thread", "message-withdraw", &withdrawn]).unwrap_err();
+    assert!(outsider.contains("coordinator만"), "{outsider}");
+    let result = command("withdraw-old", &format!("message-withdraw {withdrawn}"), 0);
+    assert_eq!(result["kind"], "done", "{result}");
+    let result = command("withdraw-again", &format!("message-withdraw {withdrawn}"), 1);
+    assert_eq!(result["error"]["code"], "conflict", "{result}");
+    assert!(result["error"]["message"].as_str().unwrap().contains("이미 철회됐다"), "{result}");
+    let inbox = w.h.ok(&["inbox", "list", "--peek"]);
+    let items = inbox["items"].as_array().unwrap();
+    assert!(
+        items
+            .iter()
+            .any(|i| { i["event"] == "message withdrawn" && i["summary"].as_str().unwrap().contains(&withdrawn) }),
+        "{inbox}"
+    );
+
+    gate.write_all(b"i").unwrap();
+    let mut pasted = [0];
+    gate.read_exact(&mut pasted).unwrap();
+    assert_eq!(&pasted, b"p");
+    let result = command("withdraw-started", &format!("message-withdraw {keep}"), 1);
+    assert_eq!(result["error"]["code"], "conflict", "{result}");
+    assert!(result["error"]["message"].as_str().unwrap().contains("전송 처리가 이미 시작됐다"), "{result}");
+    gate.write_all(b"c").unwrap();
+    w.h.wait_output(pane, "fixture: KEEP-THIS received", T);
+    let accepted = flow.kind("message_accepted", thread, T);
+    assert_eq!(accepted["detail"], keep);
+}
 
 #[test]
 fn agy_yolo_automatically_trusts_its_worktree_and_delivers_the_brief() {
@@ -135,11 +248,12 @@ fn configure_home(home: &Path) {
     aaa_agent::integration::configure_agy(home, Path::new(lab::BIN), false).unwrap();
 }
 
-fn install_harness(exe: &Path, dialog: &str) {
+fn install_harness(exe: &Path, dialog: &str, after_brief: &str) {
     let harness = HARNESS
         .replace("@BIN@", &serde_json::to_string(lab::BIN).unwrap())
         .replace("@LOGIN@", &LOGIN.to_ascii_uppercase())
-        .replace("@DIALOG@", dialog);
+        .replace("@DIALOG@", dialog)
+        .replace("@AFTER_BRIEF@", after_brief);
     std::fs::write(exe, harness).unwrap();
     std::fs::set_permissions(exe, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
@@ -166,7 +280,8 @@ fn agy_world(trust_screens: &str, with_repo: bool, login: &str, dialog: &str) ->
     );
     configure_home(&w.lab.root.join("agy-home"));
     let exe = w.scripts.join("agy");
-    install_harness(&exe, dialog);
+    // 수신 관측 전에 pane이 끝나지 않게 둔다. 실험실이 이 자식만 닫는다.
+    install_harness(&exe, dialog, "os.read(0, 1)");
     register_subscription(&w.h, &exe, login);
     (w, env)
 }

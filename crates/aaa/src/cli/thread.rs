@@ -353,6 +353,8 @@ pub(super) enum ThreadCmd {
         #[arg(long)]
         summary_file: Option<String>,
     },
+    /// 아직 pane에 입력하지 않은 coordinator 지시를 메시지 ID로 거둔다
+    MessageWithdraw { message: String },
     /// thread 보고 `## Questions`에 답한다(예: `aaa thread answer t-0012 1A 2B`). 웹 질문 카드와 같은 길이라 모든 기기가 「답함」을
     /// 본다. 고르지 않은 질문은 --text로 직접 쓴 답이 대신한다
     Answer {
