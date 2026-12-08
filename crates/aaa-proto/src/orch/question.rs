@@ -603,6 +603,8 @@ fn rich_question(text: String, block: &[String]) -> (ThreadQuestion, std::ops::R
 pub struct ParsedReportQuestions {
     pub items: Vec<ThreadQuestion>,
     pub warning: Option<String>,
+    /// 형식 오류가 있는 항목의 items 인덱스. 보고 전체의 질문 수 경고는 제외한다.
+    pub invalid_items: Vec<usize>,
 }
 
 struct QuestionBlock {
@@ -612,6 +614,7 @@ struct QuestionBlock {
     lines: Vec<String>,
     rich: bool,
     tail_choices: usize,
+    invalid_heading: bool,
 }
 
 // 진단은 카드·post 응답·pane 메시지에 실린다. 잘못된 줄이 많은 문서도 그 응답을 받을 수 있게 한다.
@@ -637,7 +640,7 @@ fn format_issue(
 }
 
 impl QuestionBlock {
-    fn finish(mut self, items: &mut Vec<ThreadQuestion>, issues: &mut QuestionIssues) {
+    fn finish(mut self, parsed: &mut ParsedReportQuestions, issues: &mut QuestionIssues) {
         // 옛 번호 목록은 들여쓴 선택지도 지원한다.
         if !self.rich {
             for line in &mut self.lines {
@@ -649,7 +652,11 @@ impl QuestionBlock {
         let (mut question, choice_range) = rich_question(unmark_leading(&self.text), &self.lines);
         let body_separator = self.lines[..choice_range.start].iter().rposition(|line| line.trim().is_empty());
         let location = format!("{}번 질문", self.number);
-        let mut issue = |line, fix: std::fmt::Arguments<'_>| format_issue(issues, line, &location, fix);
+        let mut invalid = self.invalid_heading;
+        let mut issue = |line, fix: std::fmt::Arguments<'_>| {
+            invalid = true;
+            format_issue(issues, line, &location, fix);
+        };
         let mut seen = [None; QUESTION_MAX];
         let mut fenced = false;
         let mut seen_choice = false;
@@ -731,8 +738,11 @@ impl QuestionBlock {
             question.body = body_of(&self.lines, QUESTION_BODY_MAX);
             question.after = None;
         }
-        if items.len() < QUESTION_MAX {
-            items.push(question);
+        if parsed.items.len() < QUESTION_MAX {
+            if invalid {
+                parsed.invalid_items.push(parsed.items.len());
+            }
+            parsed.items.push(question);
         }
     }
 }
@@ -751,7 +761,7 @@ pub fn parse_report_questions(report: &str) -> ParsedReportQuestions {
         let line_number = i + 1;
         if !fenced && let Some(head) = line.strip_prefix("## ") {
             if let Some(block) = current.take() {
-                block.finish(&mut out.items, &mut issues);
+                block.finish(&mut out, &mut issues);
             }
             inside = head.trim() == "Questions";
             if inside {
@@ -772,14 +782,15 @@ pub fn parse_report_questions(report: &str) -> ParsedReportQuestions {
                 && (heading.is_some() || current.as_ref().is_none_or(|b| !b.rich || b.tail_choices >= 2))
             {
                 if let Some(block) = current.take() {
-                    block.finish(&mut out.items, &mut issues);
+                    block.finish(&mut out, &mut issues);
                 }
                 question_count += 1;
                 if question_count > QUESTION_MAX {
                     overflow_line.get_or_insert(line_number);
                 }
                 let number = n.parse::<usize>().ok();
-                if number != Some(question_count) {
+                let invalid_heading = number != Some(question_count);
+                if invalid_heading {
                     format_issue(
                         &mut issues,
                         line_number,
@@ -794,12 +805,13 @@ pub fn parse_report_questions(report: &str) -> ParsedReportQuestions {
                     lines: Vec::new(),
                     rich: heading.is_some(),
                     tail_choices: 0,
+                    invalid_heading,
                 });
                 continue;
             }
             if line.starts_with("# ") {
                 if let Some(block) = current.take() {
-                    block.finish(&mut out.items, &mut issues);
+                    block.finish(&mut out, &mut issues);
                 }
                 inside = false;
                 continue;
@@ -824,7 +836,7 @@ pub fn parse_report_questions(report: &str) -> ParsedReportQuestions {
         }
     }
     if let Some(block) = current {
-        block.finish(&mut out.items, &mut issues);
+        block.finish(&mut out, &mut issues);
     }
     if let Some(line) = section_line
         && question_count == 0
@@ -864,6 +876,7 @@ pub fn parse_report_questions(report: &str) -> ParsedReportQuestions {
         }
         out.warning = Some(messages.join("\n"));
         if out.items.is_empty() {
+            out.invalid_items.push(0);
             out.items.push(ThreadQuestion {
                 source_number: None,
                 id: None,

@@ -1,3 +1,4 @@
+- t-2749 [질문 형식 수리 뒤 미답 카드와 부분 답 검증](testing-question-format-carry-t-2749.md)
 - t-2730 [대화 끝 묶음 펼침 검증](testing-chat-fold-scroll-t-2730.md)
 - t-2716 [coordinator 대기 지시 철회 검증](testing-message-withdraw-t-2716.md)
 - t-2634 [inbox 안내와 명령·도구 표시 전환 검증](testing-chat-inbox-tools-t-2634.md)

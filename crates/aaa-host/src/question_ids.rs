@@ -1,7 +1,10 @@
 //! 사람이 읽는 질문 ID. 원래 thread·post·확인창 ID는 내부 대상/호환 별칭으로 남긴다.
-use crate::{Host, err, orch::internal};
+use crate::{
+    Host, err,
+    orch::{ThreadRec, internal},
+};
 use aaa_proto::{ErrorBody, ErrorCode, FrontResponse, QuestionAnswerView, QuestionState, QuestionView, ThreadQuestion};
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 pub(crate) struct Target {
     pub project: String,
@@ -13,15 +16,42 @@ pub(crate) struct Target {
     pub draft: Option<QuestionAnswerView>,
 }
 
+fn source_position(item: &ThreadQuestion, index: usize) -> usize {
+    item.source_number.and_then(|n| n.checked_sub(1)).map_or(index, |n| n as usize)
+}
+
 impl Host {
+    /// 이전 보고에 경고가 있으면 검증한 원문에서 카드마다 이어 갈 수 있는지 확인한다.
+    pub(crate) fn previous_question_materials(&self, rec: &ThreadRec) -> Result<Vec<Option<Vec<String>>>, ErrorBody> {
+        if rec.questions.is_empty() || self.default_review_for(rec) {
+            return Ok(Vec::new());
+        }
+        let mut materials = self.pending_question_materials(rec, &rec.questions)?;
+        if rec.question_warning.is_some() {
+            let Some(report) = self.verified_report(rec) else {
+                return Ok(Vec::new());
+            };
+            let parsed = aaa_proto::parse_report_questions(&report);
+            for (index, (item, material)) in rec.questions.iter().zip(&mut materials).enumerate() {
+                let original = source_position(item, index);
+                if parsed.invalid_items.contains(&original)
+                    || !parsed.items.get(original).is_some_and(|q| crate::question_repeat::same_question(item, q))
+                {
+                    *material = None;
+                }
+            }
+        }
+        Ok(materials)
+    }
+
     /// 사본 교체 전에 읽는다. 자료가 없거나 읽지 못하면 같은 자료로 간주하지 않는다.
-    pub(crate) fn pending_question_materials(
+    fn pending_question_materials(
         &self,
-        rec: &crate::orch::ThreadRec,
+        rec: &ThreadRec,
+        questions: &[ThreadQuestion],
     ) -> Result<Vec<Option<Vec<String>>>, ErrorBody> {
         let dir = self.project_dir(&rec.project)?;
-        Ok(rec
-            .questions
+        Ok(questions
             .iter()
             .map(|q| {
                 let mut hashes = Vec::new();
@@ -40,26 +70,53 @@ impl Host {
     /// 미완료 묶음에서 같은 질문만 한 번씩 대응한다. 순서·원문 번호가 바뀌어도 답은 질문을 따른다.
     pub(crate) fn carry_pending_questions(
         &self,
-        previous: &crate::orch::ThreadRec,
+        previous: &ThreadRec,
         materials: &[Option<Vec<String>>],
         revision: &str,
         items: &mut Vec<ThreadQuestion>,
         carry_only: bool,
     ) -> Result<(), ErrorBody> {
-        let current = crate::orch::ThreadRec { questions: items.to_vec(), ..previous.clone() };
-        let current_materials = self.pending_question_materials(&current)?;
+        let current_materials = self.pending_question_materials(previous, items)?;
+        let matching_id = |position: usize, old_position: usize| {
+            let old = previous.questions.get(old_position)?;
+            let material = materials.get(old_position)?.as_ref()?;
+            // 전달 완료 답의 재사용은 repeated_answer가 맡는다.
+            let item = &items[position];
+            if item.id.is_none()
+                && current_materials[position].as_ref() == Some(material)
+                && crate::question_repeat::same_question(item, old)
+            {
+                old.id.as_deref()
+            } else {
+                None
+            }
+        };
+        let same_revision = previous.report_hash.as_deref() == Some(revision);
+        let mut matched = vec![None; items.len()];
+        let mut used = HashSet::new();
+        if same_revision || previous.question_warning.is_some() {
+            // 고친 카드가 정상 카드와 같아져도 원문에서 같은 위치인 정상 카드에 먼저 대응한다.
+            for (position, id) in matched.iter_mut().enumerate() {
+                let old_position = if same_revision {
+                    Some(position)
+                } else {
+                    let original = source_position(&items[position], position);
+                    previous.questions.iter().enumerate().position(|(n, item)| source_position(item, n) == original)
+                };
+                *id = old_position.and_then(|n| matching_id(position, n)).filter(|&id| used.insert(id));
+            }
+        }
+        if !same_revision {
+            for (position, id) in matched.iter_mut().enumerate().filter(|(_, id)| id.is_none()) {
+                *id = (0..previous.questions.len())
+                    .find_map(|old_position| matching_id(position, old_position).filter(|&id| used.insert(id)));
+            }
+        }
         let mut retained = Vec::new();
         let mut carried = Vec::new();
-        for (position, mut item) in std::mem::take(items).into_iter().enumerate() {
-            // 전달 완료 답의 재사용은 repeated_answer가 맡는다.
-            if item.id.is_none()
-                && let Some((_, old)) = previous.questions.iter().enumerate().find(|(n, old)| {
-                    old.id.as_ref().is_some_and(|id| !retained.iter().any(|(kept, _)| kept == id))
-                        && crate::question_repeat::same_question(&item, old)
-                        && materials.get(*n).is_some_and(|m| m.is_some() && current_materials[position] == *m)
-                })
-            {
-                let id = old.id.clone().unwrap();
+        for (position, (mut item, id)) in std::mem::take(items).into_iter().zip(matched).enumerate() {
+            if let Some(id) = id {
+                let id = id.to_owned();
                 item.id = Some(id.clone());
                 retained.push((id, carried.len()));
                 if carry_only {

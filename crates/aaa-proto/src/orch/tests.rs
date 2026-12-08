@@ -279,6 +279,7 @@ fn report_questions_locate_short_duplicate_and_missing_choices() {
     assert!(warning.contains("3번 질문 · 12번 줄. A 선택지가 11번 줄과 중복된다"), "{warning}");
     assert!(warning.contains("3번 질문 · 13번 줄. B 선택지가 빠졌다"), "{warning}");
     assert_eq!(warning.lines().count(), 3, "{warning}");
+    assert_eq!(parsed.invalid_items, [1, 2]);
     assert_eq!(parsed.items[1].body.as_deref(), Some("- t-2261(replay resume) 설명"));
     assert_eq!(parsed.items[1].choices.len(), 1);
     assert!(parsed.items[2].choices.is_empty());
@@ -286,11 +287,14 @@ fn report_questions_locate_short_duplicate_and_missing_choices() {
 
 #[test]
 fn report_questions_bound_the_warning_for_many_invalid_lines() {
-    let report = format!("## Questions\n### 1. 진행\n- A 진행\n- B 보류\n{}", "- Z 확인\n".repeat(100));
-    let warning = parse_report_questions(&report).warning.unwrap();
+    let report =
+        format!("## Questions\n### 1. 진행\n- A 진행\n- B 보류\n{}### 2. 색\n- A 파랑\n", "- Z 확인\n".repeat(100));
+    let parsed = parse_report_questions(&report);
+    assert_eq!(parsed.invalid_items, [0, 1]);
+    let warning = parsed.warning.unwrap();
     assert!(warning.starts_with("형식 확인 필요: 1번 질문 · 5번 줄."));
     assert_eq!(warning.lines().count(), 65);
-    assert!(warning.ends_with("오류가 36개 더 있다. 위 줄을 고친 뒤 다시 검사한다."));
+    assert!(warning.ends_with("오류가 37개 더 있다. 위 줄을 고친 뒤 다시 검사한다."));
 }
 
 #[test]
@@ -299,6 +303,7 @@ fn report_questions_keep_a_direct_answer_card_when_no_heading_is_read() {
     let parsed = parse_report_questions(report);
     assert!(parsed.warning.is_some());
     assert_eq!(parsed.items.len(), 1);
+    assert_eq!(parsed.invalid_items, [0]);
     assert_eq!(parsed.items[0].text, "직접 답");
     assert!(parsed.items[0].choices.is_empty());
     assert!(parsed.items[0].body.as_deref().unwrap().contains("### 진행할까요"));
@@ -354,6 +359,7 @@ fn report_questions_distinguish_question_limit_from_format_errors() {
             format!("[결정 필요] 질문 10개: 진행\n## Questions\n{questions}{heading}10. 질문 10\n- A 진행\n- B 보류\n");
         let parsed = parse_report_questions(&ten);
         assert_eq!(parsed.items.len(), 9);
+        assert!(parsed.invalid_items.is_empty(), "보고당 질문 수 경고는 앞의 카드에 속하지 않는다");
         assert_eq!(parsed.items[8].text, "질문 9");
         assert!(parsed.items.iter().all(|q| q.choices.len() == 2));
         let warning = parsed.warning.as_deref().unwrap();
