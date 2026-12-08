@@ -173,6 +173,7 @@ pub(crate) fn thread_rec(
         next,
         questions: Vec::new(),
         question_answer: None,
+        carried_answers: Vec::new(),
         question_warning: None,
         question_warning_sent: None,
         question_evidence: None,

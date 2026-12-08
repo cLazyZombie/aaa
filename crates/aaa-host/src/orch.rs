@@ -191,9 +191,12 @@ pub(crate) struct ThreadRec {
     /// 사람을 기다리는 보고가 가리키는데 host 사본에 없는 library 파일(`library/` 뒤 경로). library만 새로 받아도 다시 본다.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub question_missing: Vec<String>,
-    /// 그 질문에 받은 답(answer.rs)
+    /// 지금 보고의 질문에 받은 답(answer.rs)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question_answer: Option<aaa_proto::QuestionAnswerView>,
+    /// 보고를 갱신해도 전달할 수 있는 답과 답을 받은 원래 질문 묶음.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub carried_answers: Vec<crate::answer_delivery::CarriedAnswer>,
     #[serde(default)]
     pub copy: Option<String>,
     /// 연속 실패 수와 다음 자동 회수 시각. 성공하면 지우고, 두 번째 실패에 시스템 경고를 한 번 낸다.
@@ -365,6 +368,7 @@ impl ThreadRec {
             next: vec![],
             questions: Vec::new(),
             question_answer: None,
+            carried_answers: Vec::new(),
             question_warning: None,
             question_warning_sent: None,
             question_evidence: None,
@@ -694,9 +698,21 @@ impl Host {
         id: &str,
         f: impl FnOnce(&mut ThreadRec),
     ) -> Result<ThreadRec, ErrorBody> {
+        self.try_update_rec(project, id, |r| {
+            f(r);
+            Ok(())
+        })
+    }
+
+    pub(crate) fn try_update_rec(
+        &self,
+        project: &str,
+        id: &str,
+        f: impl FnOnce(&mut ThreadRec) -> Result<(), ErrorBody>,
+    ) -> Result<ThreadRec, ErrorBody> {
         let _guard = self.rec_lock.lock().unwrap();
         let mut r = self.load(project, id)?;
-        f(&mut r);
+        f(&mut r)?;
         // 이 성공 뒤 Kill·깨움을 보내는 호출자는 실제 DB 확정을 필요로 한다.
         r.updated_at_ms = aaa_common::util::now_ms();
         r.remember_auth_env();

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use aaa_proto::{
     AgentActivity, AnswerDelivery, BriefState, DeliveryState, ErrorBody, ErrorCode, MessageInput, MessageView,
-    ThreadStage, ThreadStatus,
+    QuestionAnswerView, ThreadQuestion, ThreadStage, ThreadStatus,
 };
 use serde::{Deserialize, Serialize};
 
@@ -43,11 +43,34 @@ pub(crate) struct PendingMessage {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct CarriedAnswer {
+    pub(crate) report: String,
+    pub(crate) report_changed_ms: Option<u64>,
+    pub(crate) report_id: Option<String>,
+    pub(crate) items: Vec<ThreadQuestion>,
+    pub(crate) answer: QuestionAnswerView,
+}
+
+impl CarriedAnswer {
+    pub(crate) fn original(&self, rec: &ThreadRec) -> ThreadRec {
+        ThreadRec {
+            report_hash: Some(self.report.clone()),
+            report_changed_ms: self.report_changed_ms,
+            questions: self.items.clone(),
+            question_answer: Some(self.answer.clone()),
+            ..rec.clone()
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct AnswerTarget {
     report: String,
     project: String,
     thread: String,
     report_changed_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    report_id: Option<String>,
     #[serde(flatten)]
     pub(crate) delivery_pane: DeliveryPane,
     answer_at_ms: u64,
@@ -63,14 +86,26 @@ impl AnswerTarget {
     pub(crate) fn landing_changed_before_enter(&self, rec: &ThreadRec, input: Option<MessageInput>) -> bool {
         rec.report_stage == Some(ThreadStage::Landing)
             && !self.same_report(rec)
+            && !self.same_answer(rec)
             && matches!(
                 input,
                 Some(MessageInput::NotWritten | MessageInput::PasteUnconfirmed | MessageInput::DraftWritten)
             )
     }
 
+    fn matches_receipt(&self, receipt: &CarriedAnswer) -> bool {
+        receipt.report == self.report
+            && receipt.report_changed_ms == self.report_changed_ms
+            && receipt.answer.at_ms == self.answer_at_ms
+    }
+
+    fn receipt<'a>(&self, rec: &'a ThreadRec) -> Option<&'a CarriedAnswer> {
+        rec.carried_answers.iter().find(|r| self.matches_receipt(r))
+    }
+
     fn same_answer(&self, rec: &ThreadRec) -> bool {
-        self.same_report(rec) && rec.question_answer.as_ref().is_some_and(|a| a.at_ms == self.answer_at_ms)
+        self.receipt(rec).is_some()
+            || self.same_report(rec) && rec.question_answer.as_ref().is_some_and(|a| a.at_ms == self.answer_at_ms)
     }
 
     fn thread_matches(&self, rec: &ThreadRec) -> bool {
@@ -130,6 +165,7 @@ impl Host {
             project: rec.project.clone(),
             thread: rec.id.clone(),
             report_changed_ms: rec.report_changed_ms,
+            report_id: self.thread_report_id(&rec.project, &rec.id, Some(report)),
             delivery_pane: self.delivery_pane(&rec.machine_id, pane)?,
             answer_at_ms,
             require_idle_prompt: false,
@@ -250,12 +286,21 @@ impl Host {
 
     fn set_answer_delivery(&self, pending: &PendingAnswer, delivery: Option<AnswerDelivery>) {
         let m = &pending.message;
+        let target = &pending.answer_target;
         if let Err(e) = self.update_rec(&m.project, &m.thread, |r| {
-            if pending.answer_target.same_answer(r)
+            if target.same_answer(r)
                 && let Some(answer) = &mut r.question_answer
+                && answer.at_ms == target.answer_at_ms
             {
                 answer.delivery = delivery;
             }
+            r.carried_answers.retain_mut(|receipt| {
+                if !target.matches_receipt(receipt) {
+                    return true;
+                }
+                receipt.answer.delivery = delivery;
+                delivery != Some(AnswerDelivery::Held)
+            });
         }) {
             tracing::warn!(message = %m.id, "카드 답 전달 상태를 저장하지 못했다: {}", e.message);
         }
@@ -338,6 +383,7 @@ impl Host {
             return Ok(());
         }
         let Ok(_guard) = self.deliver_lock.try_lock() else { return Ok(()) };
+        let asked = target.receipt(&rec).map_or_else(|| rec.clone(), |receipt| receipt.original(&rec));
         let mut message = m.clone();
         // 대기 표지는 입력을 시작하기 직전에만 제거한다. 화면이 다시 막힌 경우 다음 tick에서 본다.
         self.deliver(&mut message, &pane.machine, &pane.pane, Some(CardSend::Resume(pending)), None).await?;
@@ -345,10 +391,10 @@ impl Host {
             if target.landing_changed_before_enter(&self.load(&m.project, &m.thread)?, message.input) {
                 return Ok(());
             }
-            if let Some(answer) = &rec.question_answer {
+            if let Some(answer) = &asked.question_answer {
                 let mut answer = answer.clone();
                 answer.delivery = None;
-                self.record_answer(&rec, &answer);
+                self.finish_card_answer(target, &asked, &answer)?;
             }
             self.reconcile_question_requests(&m.project)?;
         }
@@ -361,14 +407,39 @@ impl Host {
         let rec = self.load(&m.project, &m.thread)?;
         let conn = self.live_conn(&target.delivery_pane.machine)?;
         let hash = self.current_report_hash(&rec, &conn).await?;
-        if hash == target.report
-            || (target.same_report(&rec) && rec.rejected_question_report_hash.as_deref() == Some(&hash))
-        {
+        let rec = self.load(&m.project, &m.thread)?;
+        if !target.thread_matches(&rec) {
+            self.hold_pending_answer(pending, "보고나 실행 중인 pane이 바뀌었다")?;
+            return Ok(false);
+        }
+        if rec.report_hash.as_deref() == Some(&hash) || rec.rejected_question_report_hash.as_deref() == Some(&hash) {
             return Ok(true);
         }
-        self.hold_pending_answer(pending, "새 보고가 왔다")?;
+        // 회수기가 첨부까지 대조해야 같은 질문인지 판단할 수 있다.
         self.refresh_report(&m.project, &m.thread);
         Ok(false)
+    }
+
+    pub(crate) fn finish_card_answer(
+        &self,
+        target: &AnswerTarget,
+        asked: &ThreadRec,
+        answer: &QuestionAnswerView,
+    ) -> Result<(), ErrorBody> {
+        self.update_rec(&asked.project, &asked.id, |r| {
+            let report_id =
+                target.report_id.clone().or_else(|| target.receipt(r).and_then(|receipt| receipt.report_id.clone()));
+            self.record_answer_at(asked, answer, report_id);
+            r.carried_answers.retain(|receipt| !target.matches_receipt(receipt));
+        })?;
+        Ok(())
+    }
+
+    pub(crate) fn release_card_answer(rec: &mut ThreadRec, target: &AnswerTarget) {
+        if target.same_answer(rec) && rec.question_answer.as_ref().is_some_and(|a| a.at_ms == target.answer_at_ms) {
+            rec.question_answer = None;
+        }
+        rec.carried_answers.retain(|receipt| !target.matches_receipt(receipt));
     }
 
     pub(crate) fn pending_input_changed(&self, pane: &DeliveryPane, stamp: Option<&str>) -> bool {

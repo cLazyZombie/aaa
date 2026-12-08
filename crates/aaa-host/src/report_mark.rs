@@ -294,7 +294,7 @@ impl Host {
             };
             let parsed = questions(&report);
             let repeated = if question_warning(&report).is_none() && !default_review(&report) {
-                self.repeated_answer(&rec, &parsed)?
+                self.repeated_answer(&rec, &parsed, &self.answers_in_delivery(&rec)?)?
             } else {
                 None
             };
