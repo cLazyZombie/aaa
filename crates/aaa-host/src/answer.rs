@@ -271,15 +271,9 @@ impl Host {
         let delivery = match result {
             Ok(delivery) => delivery,
             Err(e) => {
-                // 보내지 못했다: 다시 답할 수 있게 자리를 푼다(그사이 새 보고면 이미 비었다)
+                // 보내지 못한 답의 자리를 풀어 다시 답할 수 있게 한다.
                 aaa_common::diagnostic::ignored(
-                    self.update_rec(project, id, |r| {
-                        if target.same_report(r)
-                            && r.question_answer.as_ref().is_some_and(|a| a.at_ms == answer.at_ms && a.by == answer.by)
-                        {
-                            r.question_answer = None;
-                        }
-                    }),
+                    self.update_rec(project, id, |r| Self::release_card_answer(r, &target)),
                     "보조 작업 실패 뒤 기존 처리를 계속한다",
                 );
                 return Err(self.implementation_delivery_error(&rec, restart, e));
@@ -293,14 +287,8 @@ impl Host {
         if target.landing_changed_before_enter(&rec, delivery.input) {
             return Err(err(ErrorCode::Conflict, "새 착지 보고가 와 이전 카드 답을 제출하지 않았다"));
         }
-        // 답할 때의 원문을 남긴다(plan §8.345): 새 보고가 질문을 비워도 「답한 것」과 대화 칩이 읽는다.
-        // 입력을 마치는 사이 thread가 이미 새 보고를 써 질문이 비었으면 답할 때의 기록(`asked`)으로 남긴다(t-2117:
-        // 그러지 않으면 전달된 답의 기록이 사라져 「답한 것」에도 없고 고칠 수도 없다)
-        match rec.question_answer.as_ref().filter(|a| a.at_ms == answer.at_ms) {
-            Some(a) => self.record_answer(&rec, a),
-            None if !target.same_report(&rec) => self.record_answer(&asked, &answer),
-            None => {}
-        }
+        // 새 보고가 질문을 비워도 「답한 것」은 처음 답한 보고와 질문을 읽는다(t-2117).
+        self.finish_card_answer(&target, &asked, &answer)?;
         self.handle_question_requests(project, requests, &by, "질문 카드로 답해")?;
         self.flow(&rec, "question_answered", Some(format!("threads/{id}.md")), format!("{summary} · {by}"));
         if actor.starts_with("device:") {

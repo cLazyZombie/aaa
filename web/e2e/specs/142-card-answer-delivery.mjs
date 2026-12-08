@@ -48,7 +48,7 @@ process.stdin.on("data", bytes => {
 showMode();
 `);
 
-async function answerInPane(engine, width) {
+async function answerInPane(engine, width, omitBeforeResume = false) {
   const t = aaa("thread", "start", "demo", "--title", "한도 대기", "--machine", "labA",
     "--profile", "limit-test", "--kind", "dir", "--task-file", task);
   const dir = `${root}/${t.id}`;
@@ -57,11 +57,20 @@ async function answerInPane(engine, width) {
   fs.writeFileSync(`${t.work_dir}/report.md`, report);
   fs.writeFileSync(`${dir}/mode`, "limit");
   await waitOutput(t.pane, "Wait here, then continue automatically");
+  const saveReport = async (body) => {
+    const hash = createHash("sha256").update(body).digest("hex");
+    fs.writeFileSync(`${t.work_dir}/report.md`, body);
+    return until("새 보고 회수", () => {
+      const view = aaa("thread", "show", t.id);
+      return view.report_hash === hash && view;
+    });
+  };
   const hash = createHash("sha256").update(report).digest("hex");
   const question = await until("질문 수집", () => {
     const view = aaa("thread", "show", t.id);
     return view.report_hash === hash && view.questions?.items[0];
   });
+  const originalReport = aaa("thread", "show", t.id).report_id;
   const answer = `보고의 질문에 대한 사용자 답(1A)\n1A. ${question.id} 자리를 유지할까 — 유지`;
   const { page, errors } = await pairPage(engine, aaa("web", "pair").code, { width, height: 844 }, { hash: `#question=${t.id}` });
   const notice = () => aaa("inbox", "list", "demo", "--all", "--peek").items
@@ -89,6 +98,25 @@ async function answerInPane(engine, width) {
       const card = document.querySelector('[data-testid="ask-done-card"][data-delivery="waiting"]');
       return card?.textContent.includes("전달 대기 1A");
     });
+    const allQuestionIds = () => aaa("question", "list", "--all").questions
+      .filter(q => q.thread === t.id).map(q => q.id);
+    const repeated = await saveReport(report.replace("진행", "앞서 온 지시 처리"));
+    assert.equal(repeated.questions.items[0].id, question.id);
+    assert.equal(repeated.questions.answer.delivery, "waiting");
+    const omitted = await saveReport("[진행 중] 작업 갱신\n");
+    assert.equal(omitted.questions, undefined);
+    const again = await saveReport(report.replace("진행", "뒤이어 온 알림 처리"));
+    assert.equal(again.questions.items[0].id, question.id);
+    assert.deepEqual(again.questions.answer, repeated.questions.answer);
+    assert.deepEqual(allQuestionIds(), [question.id]);
+    assert.ok(!aaa("inbox", "list", "demo", "--all", "--peek").items
+      .some(i => i.subject === t.id && i.event === "report drops an unanswered question"));
+    assert.equal(notice().id, waiting.id);
+    assert.equal(fs.existsSync(`${dir}/blocked`), false);
+    if (omitBeforeResume) {
+      const latest = await saveReport("[진행 중] 질문을 뺀 채 재개 대기\n");
+      assert.equal(latest.questions, undefined);
+    }
     fs.writeFileSync(`${dir}/mode`, "prompt");
     await until("pane 재개 감지", () => aaa("thread", "show", t.id).agent?.activity === "idle"
       || notice()?.event === "question answered");
@@ -99,11 +127,24 @@ async function answerInPane(engine, width) {
     });
     assert.match(accepted.summary, /카드 답 전달됨/);
     assert.deepEqual(fs.readFileSync(`${dir}/answers`, "utf8").trimEnd().split("\n").map(JSON.parse), [answer]);
+    const archived = await until("원래 보고의 답 보관", async () => {
+      const { ok } = await page.evaluate(async () => (await fetch("/api/v1/call", {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ op: "asks" }),
+      })).json());
+      return ok.done.find(r => r.subject === t.id && r.items.some(q => q.id === question.id));
+    });
+    assert.equal(archived.report_id, originalReport);
+    const delivered = await saveReport(report.replace("진행", "답 전달 뒤 갱신"));
+    assert.equal(delivered.questions.items[0].id, question.id);
+    assert.deepEqual(delivered.questions.answer.picks, [0]);
     await domIs(page, "재개 이후 카드 답함", () => {
       const card = document.querySelector('[data-testid="ask-done-card"]:not([data-delivery])');
       return card?.textContent.includes("답함 1A");
     });
     assert.equal(await done.count(), 1);
+    const changed = await saveReport(report.replace("- B 바꿈", "- B 가운데로 이동"));
+    assert.notEqual(changed.questions.items[0].id, question.id);
+    assert.equal(changed.questions.answer, null);
     assert.deepEqual(errors, []);
   } finally {
     await page.context().close();
@@ -117,6 +158,6 @@ export default async function () {
   });
   await step("한도 대기 카드 답을 재개 후 한 번만 받는다 — WebKit", async () => {
     const wk = await webkit.launch();
-    try { await answerInPane(wk, 390); } finally { await wk.close(); }
+    try { await answerInPane(wk, 390, true); } finally { await wk.close(); }
   });
 }

@@ -1,9 +1,17 @@
 //! 답한 질문을 보고의 다른 문장 때문에 새 질문으로 만들지 않는다.
 use crate::{
     Host,
+    answer_delivery::CarriedAnswer,
     orch::{ThreadRec, internal},
 };
-use aaa_proto::{AskKind, AskRecord, ErrorBody, QuestionAnswerView, ThreadQuestion};
+use aaa_proto::{AskKind, ErrorBody, QuestionAnswerView, ThreadQuestion};
+use std::path::{Path, PathBuf};
+
+struct AnsweredQuestions {
+    items: Vec<ThreadQuestion>,
+    answer: QuestionAnswerView,
+    library: Option<PathBuf>,
+}
 
 pub(crate) struct RepeatedQuestions {
     pub items: Vec<ThreadQuestion>,
@@ -25,35 +33,77 @@ pub(crate) fn same_question(a: &ThreadQuestion, b: &ThreadQuestion) -> bool {
 }
 
 impl Host {
-    fn same_question_files(&self, rec: &ThreadRec, item: &ThreadQuestion, old: &AskRecord) -> Result<bool, ErrorBody> {
-        let dir = self.project_dir(&rec.project)?;
+    fn same_question_files(dir: &Path, thread: &str, item: &ThreadQuestion, old: Option<&Path>) -> bool {
         for text in item.body.iter().chain(item.after.iter()).chain(item.choices.iter().filter_map(|c| c.body.as_ref()))
         {
             for rel in crate::asks::library_refs(text) {
-                let Ok((current, _)) = crate::library::local_file(&dir, &rec.id, &rel) else { return Ok(false) };
-                let previous = dir.join("asks").join(&old.id).join("library").join(rel);
+                let Some(old) = old else { return false };
+                let Ok((current, _)) = crate::library::local_file(dir, thread, &rel) else { return false };
+                let previous = old.join(rel);
                 // 같은 URL의 그림 변경·누락·읽기 실패는 이미 답한 질문으로 흡수하지 않는다.
                 match (std::fs::read(current), std::fs::read(previous)) {
                     (Ok(a), Ok(b)) if a == b => {}
-                    _ => return Ok(false),
+                    _ => return false,
                 }
             }
         }
-        Ok(true)
+        true
     }
 
-    /// 전달을 마쳐 보존한 답과 비교한다. 임시 claim·다른 thread·post는 근거가 아니다.
+    /// 호스트에 접수됐고 전달 기록으로 아직 옮겨지지 않은 원래 답 묶음.
+    pub(crate) fn answers_in_delivery(&self, rec: &ThreadRec) -> Result<Vec<CarriedAnswer>, ErrorBody> {
+        let mut answers = rec.carried_answers.clone();
+        let Some(answer) = &rec.question_answer else { return Ok(answers) };
+        let same_answer = |a: &QuestionAnswerView| a.at_ms == answer.at_ms && a.by == answer.by;
+        if let Some(report) = &rec.report_hash
+            && !answers.iter().any(|r| same_answer(&r.answer))
+            && !self.db.ask_list(&rec.project).map_err(internal)?.iter().any(|r| {
+                r.kind == AskKind::Question
+                    && r.subject == rec.id
+                    && r.answer.iter().chain(&r.revisions).any(same_answer)
+            })
+        {
+            answers.push(CarriedAnswer {
+                report: report.clone(),
+                report_changed_ms: rec.report_changed_ms,
+                report_id: self.thread_report_id(&rec.project, &rec.id, Some(report)),
+                items: self.identify_questions(&rec.project, "thread", &rec.id, report, &rec.questions)?,
+                answer: answer.clone(),
+            });
+        }
+        Ok(answers)
+    }
+
     pub(crate) fn repeated_answer(
         &self,
         rec: &ThreadRec,
         items: &[ThreadQuestion],
+        receipts: &[CarriedAnswer],
     ) -> Result<Option<RepeatedQuestions>, ErrorBody> {
         if items.is_empty() {
             return Ok(None);
         }
-        let mut history = self.db.ask_list(&rec.project).map_err(internal)?;
-        history.retain(|a| a.kind == AskKind::Question && a.subject == rec.id && a.answer.is_some());
-        history.sort_by_key(|a| std::cmp::Reverse(a.done_ms));
+        let dir = self.project_dir(&rec.project)?;
+        let mut history: Vec<_> = self
+            .db
+            .ask_list(&rec.project)
+            .map_err(internal)?
+            .into_iter()
+            .filter(|a| a.kind == AskKind::Question && a.subject == rec.id)
+            .filter_map(|a| {
+                Some(AnsweredQuestions {
+                    items: a.items,
+                    answer: a.answer?,
+                    library: Some(dir.join("asks").join(a.id).join("library")),
+                })
+            })
+            .collect();
+        history.extend(receipts.iter().map(|r| AnsweredQuestions {
+            items: r.items.clone(),
+            answer: r.answer.clone(),
+            library: r.report_id.as_ref().map(|id| dir.join("library").join(id)),
+        }));
+        history.sort_by_key(|a| std::cmp::Reverse(a.answer.at_ms));
         let mut matched = Vec::new();
         let mut pending = Vec::new();
         let mut picks = Vec::new();
@@ -70,7 +120,7 @@ impl Host {
                     .enumerate()
                     .find(|(_, q)| same_question(item, q) && !ids.contains(&q.id.clone().unwrap_or_default()))
                 {
-                    if !self.same_question_files(rec, item, old)? {
+                    if !Self::same_question_files(&dir, &rec.id, item, old.library.as_deref()) {
                         continue;
                     }
                     found = Some((old, n, q));
@@ -78,7 +128,7 @@ impl Host {
                 }
             }
             if let Some((old, n, q)) = found {
-                let previous = old.answer.as_ref().unwrap();
+                let previous = &old.answer;
                 answer.get_or_insert_with(|| previous.clone());
                 picks.push(previous.picks.get(n).copied().flatten());
                 comments.push(previous.comments.get(n).cloned().flatten());
@@ -155,20 +205,20 @@ mod tests {
             at_ms: 10,
         };
         rec.question_answer = Some(answer.clone());
-        assert!(h.repeated_answer(&rec, &items).unwrap().is_none(), "전달 중 claim은 답함이 아니다");
+        assert!(h.repeated_answer(&rec, &items, &[]).unwrap().is_none(), "전달 중 claim은 답함이 아니다");
         h.record_answer(&rec, &answer);
-        let repeated = h.repeated_answer(&rec, &items).unwrap().unwrap();
+        let repeated = h.repeated_answer(&rec, &items, &[]).unwrap().unwrap();
         assert_eq!(repeated.items[0].id, rec.questions[0].id);
         assert_eq!(repeated.answer, Some(answer));
         let mut changed = items.clone();
         changed[0].body = Some("새 판단 내용".into());
-        assert!(h.repeated_answer(&rec, &changed).unwrap().is_none());
+        assert!(h.repeated_answer(&rec, &changed, &[]).unwrap().is_none());
         std::fs::write(dir.join("library/t-0001/a.png"), b"changed").unwrap();
-        assert!(h.repeated_answer(&rec, &items).unwrap().is_none(), "같은 URL의 다른 그림은 새 판단이다");
+        assert!(h.repeated_answer(&rec, &items, &[]).unwrap().is_none(), "같은 URL의 다른 그림은 새 판단이다");
         std::fs::remove_file(dir.join("library/t-0001/a.png")).unwrap();
-        assert!(h.repeated_answer(&rec, &items).unwrap().is_none());
+        assert!(h.repeated_answer(&rec, &items, &[]).unwrap().is_none());
         rec.id = "t-0002".into();
-        assert!(h.repeated_answer(&rec, &items).unwrap().is_none());
+        assert!(h.repeated_answer(&rec, &items, &[]).unwrap().is_none());
         drop(h);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -198,7 +248,7 @@ mod tests {
             at_ms: 10,
         };
         h.record_answer(&rec, &answer);
-        let repeated = h.repeated_answer(&rec, &[items[1].clone(), items[0].clone()]).unwrap().unwrap();
+        let repeated = h.repeated_answer(&rec, &[items[1].clone(), items[0].clone()], &[]).unwrap().unwrap();
         let answer = repeated.answer.unwrap();
         assert_eq!(answer.picks, vec![Some(1), None]);
         assert_eq!(answer.comments, vec![Some("둘째 의견".into()), Some("첫째 원문".into())]);
@@ -221,7 +271,7 @@ mod tests {
                 at_ms: 20,
             },
         );
-        let repeated = h.repeated_answer(&rec, &items).unwrap().unwrap();
+        let repeated = h.repeated_answer(&rec, &items, &[]).unwrap().unwrap();
         let answer = repeated.answer.unwrap();
         assert_eq!(answer.text.as_deref(), Some("옛 공통 답 원문"));
         assert_eq!(answer.comments, vec![Some("첫째 원문".into()), None]);

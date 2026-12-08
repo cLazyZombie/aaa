@@ -676,6 +676,69 @@ async fn missing_library_files_warn_with_the_paths() {
 }
 
 /// 진행 목록만 바뀐 검수는 일반 보고로 알리고, 바뀌거나 섞인 새 질문은 원문 번호로 연다.
+/// 접수 뒤 재보고는 원래 카드의 자료로 판단하고, 회수 보류됐던 보고도 받을 수 있다.
+#[tokio::test]
+async fn accepted_answer_survives_repeated_reports_and_a_previously_rejected_omission() {
+    const QUESTION: &str = "[결정 필요] 시안\n## Questions\n### 1. 시안\n![시안](library/a.png)\n- A 적용\n- B 보류\n";
+    const REPEATED: &str =
+        "[결정 필요] 진행 갱신\n## Questions\n### 1. 시안\n![시안](library/a.png)\n- A 적용\n- B 보류\n";
+    const OMITTED: &str = "[진행 중] 작업을 이어 간다\n";
+    const WITHDRAWN: &str = "[진행 중] 질문을 거뒀다\n## 질문 철회\n- q-1000\n";
+    for (next, clears_delivery) in [(REPEATED, false), (WITHDRAWN, true)] {
+        let lab = Lab::with_report(0, b"original material", "a.png", b"original material", QUESTION);
+        let h = &lab.h;
+        h.collect("p", "t-0001", false).await.unwrap();
+        let original = h.thread_show("p", "t-0001").unwrap();
+        let q = original.questions.unwrap();
+        let id = q.items[0].id.clone().unwrap();
+        assert_eq!(id, "q-1000");
+
+        *lab.report.lock().unwrap() = OMITTED;
+        h.collect("p", "t-0001", false).await.unwrap();
+        assert_eq!(h.thread_show("p", "t-0001").unwrap().report_hash, original.report_hash);
+
+        let answer = aaa_proto::QuestionAnswerView {
+            delivery: Some(aaa_proto::AnswerDelivery::Waiting),
+            implementation_model: None,
+            comments: vec![Some("같은 자료를 승인".into())],
+            picks: vec![Some(0)],
+            text: None,
+            summary: "1A+의견".into(),
+            by: "CLI".into(),
+            at_ms: 10,
+        };
+        h.update_rec("p", "t-0001", |r| r.question_answer = Some(answer.clone())).unwrap();
+        h.collect("p", "t-0001", false).await.unwrap();
+        let omitted = h.load("p", "t-0001").unwrap();
+        assert_ne!(omitted.report_hash, original.report_hash);
+        assert!(omitted.rejected_question_report_hash.is_none());
+        assert!(omitted.questions.is_empty());
+        assert_eq!(omitted.carried_answers.len(), 1);
+        assert_eq!(omitted.carried_answers[0].report_id, original.report_id);
+        assert_eq!(omitted.carried_answers[0].answer, answer);
+
+        *lab.report.lock().unwrap() = next;
+        h.collect("p", "t-0001", false).await.unwrap();
+        if clears_delivery {
+            assert!(h.load("p", "t-0001").unwrap().carried_answers.is_empty());
+        } else {
+            let card = h.thread_show("p", "t-0001").unwrap().questions.unwrap();
+            assert_eq!(card.items[0].id.as_deref(), Some(id.as_str()));
+            assert_eq!(card.answer, Some(answer));
+
+            // 같은 URL이라도 새 자료면 새 답을 받는다.
+            *lab.file.lock().unwrap() = (b"new material", b"new material");
+            *lab.report.lock().unwrap() = QUESTION;
+            h.collect("p", "t-0001", false).await.unwrap();
+            let card = h.thread_show("p", "t-0001").unwrap().questions.unwrap();
+            assert_ne!(card.items[0].id.as_deref(), Some(id.as_str()));
+            assert!(card.answer.is_none());
+            assert!(h.load("p", "t-0001").unwrap().carried_answers.is_empty());
+        }
+        lab.close().await;
+    }
+}
+
 #[tokio::test]
 async fn answered_reports_reuse_ids_and_mixed_reports_open_only_new_questions() {
     const BEFORE: &str =

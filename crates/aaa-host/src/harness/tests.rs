@@ -629,6 +629,14 @@ async fn card_answers_wait_for_the_same_report_and_pane_and_start_input_once() {
         h.on_harness("m", HarnessEvent { harness: "claude".into(), ..codex_event("idle", 2) });
         h.pending_delivery_pass("demo").await;
         h.pending_delivery_pass("demo").await;
+        if case == Case::ChangedOnAgent {
+            // 원격 hash만 바뀐 동안에는 자료를 대조할 수 없어 회수가 끝날 때까지 기다린다.
+            assert_eq!(pending().len(), 1);
+            assert!(writes.lock().unwrap().is_empty());
+            assert_eq!(answer_delivery(h.thread_show("demo", &rec.id).unwrap()), Some(AnswerDelivery::Waiting));
+            fake.abort();
+            continue;
+        }
         assert!(pending().is_empty(), "{case:?}");
         let updated = notices().into_iter().find(|i| i.id == notice.id).unwrap();
         assert_eq!(updated.body, notice.body);
@@ -2113,6 +2121,16 @@ async fn agy_defers_unwritten_input_until_the_same_empty_pane() {
                     AgentRequest::ReportHash { .. } => AgentResponse::ReportHash {
                         hash: if case == Case::ReportChanged { "report-b" } else { "report-a" }.into(),
                     },
+                    AgentRequest::ReportCollect { .. } if case == Case::ReportChanged => {
+                        AgentResponse::Report(aaa_proto::ReportSnapshot {
+                            hash: "report-b".into(),
+                            report: B64("[결정 필요] 새 자리\n## Questions\n### 1. 자리\n- A 바닥\n- B 가운데\n"
+                                .as_bytes()
+                                .to_vec()),
+                            files: vec![],
+                            skipped: vec![],
+                        })
+                    }
                     AgentRequest::Input { data, .. } => {
                         if let Some(text) = data.0.strip_prefix(b"\x1b[200~").and_then(|d| d.strip_suffix(b"\x1b[201~"))
                         {
@@ -2160,6 +2178,17 @@ async fn agy_defers_unwritten_input_until_the_same_empty_pane() {
                 .unwrap();
         }
         agy_test_activity(&h, "idle", 3);
+        if case == Case::ReportChanged {
+            let lock = h.report_collect_lock("demo", &rec.id);
+            let _guard = lock.lock().await;
+            h.pending_delivery_pass("demo").await;
+            assert_eq!(h.db.pending_deliveries("demo").unwrap().len(), 1, "새 판을 회수할 때까지 대기한다");
+            assert!(writes.lock().unwrap().is_empty());
+            h.collect("demo", &rec.id, false).await.unwrap();
+            let card = h.thread_show("demo", &rec.id).unwrap().questions.unwrap();
+            assert!(card.answer.is_none());
+            assert_eq!(card.items[0].choices[0].label, "바닥");
+        }
         h.pending_delivery_pass("demo").await;
         h.pending_delivery_pass("demo").await;
         assert!(h.db.pending_deliveries("demo").unwrap().is_empty(), "{case:?}");

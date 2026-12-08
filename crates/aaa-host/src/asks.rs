@@ -701,7 +701,12 @@ impl Host {
     }
 
     /// 질문에 답했다: 그때의 질문·답과 보고 글·본문이 가리킨 library 파일을 사본으로 남긴다(thread_answer가 보낸 뒤)
+    #[cfg(test)]
     pub(crate) fn record_answer(&self, rec: &ThreadRec, answer: &QuestionAnswerView) {
+        self.record_answer_at(rec, answer, None);
+    }
+
+    pub(crate) fn record_answer_at(&self, rec: &ThreadRec, answer: &QuestionAnswerView, report_id: Option<String>) {
         let project = &rec.project;
         let Ok(dir) = self
             .project_dir(project)
@@ -711,7 +716,8 @@ impl Host {
         };
         let id = aaa_common::util::new_id();
         let root = dir.join("asks").join(&id);
-        if let Err(e) = self.snapshot_question(&dir, rec, &root) {
+        let version = report_id.or_else(|| self.thread_report_id(project, &rec.id, rec.report_hash.as_deref()));
+        if let Err(e) = Self::snapshot_question_at(&dir, rec, &root, version.as_deref()) {
             tracing::warn!("답한 질문 사본을 다 두지 못했다({}/{}): {e:#}", project, rec.id);
         }
         if let Err(e) = snapshot_answer_images(&dir, &root, answer) {
@@ -720,7 +726,7 @@ impl Host {
         self.ask_save(
             project,
             &AskRecord {
-                report_id: self.thread_report_id(project, &rec.id, rec.report_hash.as_deref()),
+                report_id: version,
                 question_id: None,
                 id: id.clone(),
                 kind: AskKind::Question,
@@ -755,14 +761,14 @@ impl Host {
     }
 
     pub(crate) fn snapshot_question(&self, dir: &Path, rec: &ThreadRec, root: &Path) -> std::io::Result<()> {
-        std::fs::create_dir_all(root)?;
-        // 답한 보고 판(r-ID)의 불변 사본을 먼저 쓴다: 답을 보내는 사이 새 보고가 와도 그때 보고·그림을 남긴다(t-2117)
         let version = self.thread_report_id(&rec.project, &rec.id, rec.report_hash.as_deref());
-        let report = version
-            .as_ref()
-            .map(|v| dir.join("threads").join(format!("{v}.md")))
-            .filter(|p| p.is_file())
-            .unwrap_or_else(|| dir.join("threads").join(format!("{}.md", rec.id)));
+        Self::snapshot_question_at(dir, rec, root, version.as_deref())
+    }
+
+    fn snapshot_question_at(dir: &Path, rec: &ThreadRec, root: &Path, version: Option<&str>) -> std::io::Result<()> {
+        std::fs::create_dir_all(root)?;
+        // 답한 보고 판(r-ID)의 불변 사본을 먼저 쓴다.
+        let report = dir.join("threads").join(format!("{}.md", version.unwrap_or(&rec.id)));
         if report.is_file() {
             std::fs::copy(&report, root.join("report.md"))?;
         }
@@ -778,10 +784,7 @@ impl Host {
         }
         let mut total = 0u64;
         for rel in refs {
-            let found = version
-                .as_deref()
-                .and_then(|v| crate::library::local_file(dir, v, &rel).ok())
-                .map_or_else(|| crate::library::local_file(dir, &rec.id, &rel), Ok);
+            let found = crate::library::local_file(dir, version.unwrap_or(&rec.id), &rel);
             let Ok((from, size)) = found.inspect_err(|error| {
                 aaa_common::diagnostic::observe(error, "선택 자료 실패 뒤 기존 복구·거부를 따른다")
             }) else {

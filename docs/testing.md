@@ -5245,3 +5245,5 @@ E2E 134의 Codex 초기 사용량 응답·native press 경합 대조와 수리�
 
 - [새 저장소 자동 복제 검증](testing-repo-clone-t-2338.md)
 - [열린 thread의 검수 모델 변경 검증](testing-thread-review-profile-t-2469.md)
+
+- [보고 갱신 중 질문 답 보존(t-2728)](testing-question-answer-delivery-t-2728.md)

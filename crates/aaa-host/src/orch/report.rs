@@ -30,7 +30,7 @@ impl Host {
         hash: &str,
         report: &str,
     ) -> Result<Option<String>, ErrorBody> {
-        if rec.questions.is_empty() || rec.report_hash.as_deref() == Some(hash) {
+        if rec.questions.is_empty() || rec.report_hash.as_deref() == Some(hash) || rec.question_answer.is_some() {
             return Ok(None);
         }
         if rec.rejected_question_report_hash.as_deref() == Some(hash) {
@@ -38,10 +38,6 @@ impl Host {
                 "{}: 미답 질문을 빠뜨린 보고다. 질문을 복원하거나 철회를 적어 다시 쓴다.",
                 rec.id
             )));
-        }
-        // 사용자 답을 접수한 카드는 기존 갱신 경로로 보낸다. 전송 대기 중에는 자료를 계속 지킨다.
-        if rec.question_answer.as_ref().is_some_and(|answer| answer.delivery.is_none()) {
-            return Ok(None);
         }
         let previous_default_review = crate::report_mark::default_review(report) && self.default_review_for(rec);
         let omitted = crate::report_mark::omitted_questions(rec, report, previous_default_review);
@@ -55,7 +51,14 @@ impl Host {
              ## 질문 철회에 거둘 q-ID를 한 줄씩 적어 다시 쓴다.",
             rec.id
         );
-        self.update_rec(&rec.project, &rec.id, |r| r.rejected_question_report_hash = Some(hash.into()))?;
+        let current = self.update_rec(&rec.project, &rec.id, |r| {
+            if r.question_answer.is_none() {
+                r.rejected_question_report_hash = Some(hash.into());
+            }
+        })?;
+        if current.question_answer.is_some() {
+            return Ok(None);
+        }
         self.inbox_add_body(
             &rec.project,
             "question-report-rejected",
@@ -554,19 +557,6 @@ impl Host {
                 let carry_only = crate::report_mark::carries_questions(&text);
                 // 사본을 받는 동안 답 전송을 시작하거나 마칠 수 있다.
                 rec.question_answer = self.load(project, id)?.question_answer;
-                let recorded = if let Some(answer) = rec.question_answer.as_ref().filter(|_| carry_only) {
-                    self.db.ask_list(project).map_err(internal)?.iter().any(|record| {
-                        record.kind == aaa_proto::AskKind::Question
-                            && record.subject == id
-                            && record
-                                .answer
-                                .iter()
-                                .chain(&record.revisions)
-                                .any(|a| a.at_ms == answer.at_ms && a.by == answer.by)
-                    })
-                } else {
-                    false
-                };
                 if !secret_notes.is_empty() && (rec.report_hash.as_ref() != Some(&hash) || changed) {
                     self.inbox_add_body(
                         project,
@@ -597,7 +587,8 @@ impl Host {
                 // library가 앞 사본과 달라졌을 때만 알린다
                 if rec.report_hash.as_ref() == Some(&hash) {
                     // 본문 hash가 같아도 같은 경로의 그림이 달라질 수 있다.
-                    if changed && (rec.question_answer.is_none() || carry_only && !recorded) {
+                    let in_delivery = carry_only && !self.answers_in_delivery(&rec)?.is_empty();
+                    if changed && (rec.question_answer.is_none() || in_delivery) {
                         let mut questions = rec.questions.clone();
                         for q in &mut questions {
                             q.id = None;
@@ -615,6 +606,7 @@ impl Host {
                         self.update_rec(project, id, |r| {
                             if changed_cards {
                                 r.question_answer = None;
+                                r.carried_answers.clear();
                                 r.report_changed_ms = Some(
                                     aaa_common::util::now_ms()
                                         .max(r.report_changed_ms.unwrap_or_default().saturating_add(1)),
@@ -661,40 +653,85 @@ impl Host {
                 let question_evidence = crate::report_mark::question_evidence(&text);
                 let question_missing = self.report_missing_files(project, id, &text, &failures).unwrap_or_default();
                 let questions = crate::report_mark::questions(&text);
-                let repeated = if question_warning.is_none() && !crate::report_mark::default_review(&text) {
-                    self.repeated_answer(&rec, &questions)?
-                } else {
-                    None
-                };
-                let repeated_ids = repeated.as_ref().filter(|_| !carry_only).map(|r| r.ids.clone()).unwrap_or_default();
-                let (mut questions, answer) = match repeated {
-                    Some(r) if carry_only && r.answer.is_some() => (Vec::new(), None),
-                    Some(r) => (r.items, r.answer),
-                    None => (questions, None),
-                };
-                self.carry_pending_questions(
-                    &rec,
-                    if failures.is_empty()
-                        && question_warning.is_none()
-                        && !crate::report_mark::default_review(&text)
-                        && (rec.question_answer.is_none() || carry_only && !recorded)
-                    {
-                        &pending_materials
+                let withdrawn = aaa_proto::section_lines(&text, "질문 철회");
+                let mut repeated_ids = Vec::new();
+                let mut closed = None;
+                let rec = self.try_update_rec(project, id, |r| {
+                    let receipts = self.answers_in_delivery(r)?;
+                    let default_review = crate::report_mark::default_review(&text);
+                    let mut repeated = if question_warning.is_none() && !default_review && failures.is_empty() {
+                        self.repeated_answer(r, &questions, &receipts)?
                     } else {
-                        &[]
-                    },
-                    &hash,
-                    &mut questions,
-                    carry_only,
-                )?;
-                let questions = self.identify_questions(project, "thread", id, &hash, &questions)?;
-                let closed =
-                    if carry_only || question_warning.is_none() { closed_questions(&rec, &questions) } else { None };
-                let previous = rec;
-                let rec = self.update_rec(project, id, |r| {
+                        None
+                    };
+                    let matched = repeated.as_ref().map_or(&[][..], |found| found.ids.as_slice());
+                    let only_answered = matched.len() == questions.len();
+                    // 빈 일반 보고나 같은 질문의 재보고에서 원래 전달을 이어 간다.
+                    // 새 질문을 덧붙일 때도 기존 답 묶음 전체가 그대로 있으면 전달할 수 있다.
+                    r.carried_answers = receipts
+                        .iter()
+                        .filter(|receipt| {
+                            receipt.answer.delivery != Some(aaa_proto::AnswerDelivery::Held)
+                                && question_warning.is_none()
+                                && !default_review
+                                && !receipt.items.iter().any(|q| q.id.as_ref().is_some_and(|id| withdrawn.contains(id)))
+                                && (only_answered
+                                    || receipt
+                                        .items
+                                        .iter()
+                                        .all(|q| q.id.as_ref().is_some_and(|id| matched.contains(id))))
+                        })
+                        .cloned()
+                        .collect();
+                    if !carry_only {
+                        repeated_ids.extend(
+                            matched
+                                .iter()
+                                .filter(|id| {
+                                    !receipts
+                                        .iter()
+                                        .any(|receipt| receipt.items.iter().any(|q| q.id.as_ref() == Some(id)))
+                                })
+                                .cloned(),
+                        );
+                    }
+                    if carry_only && r.carried_answers.len() != receipts.len() {
+                        // 바뀐 착지 보고에 전달할 수 없게 된 답은 기존 카드 유지 판단에 쓰지 않는다.
+                        repeated = self.repeated_answer(r, &questions, &r.carried_answers)?;
+                    }
+                    let (mut questions, mut answer) = match repeated {
+                        Some(found) if carry_only && found.answer.is_some() => (Vec::new(), None),
+                        Some(found) => (found.items, found.answer),
+                        None => (questions, None),
+                    };
+                    if let Some(answer) = &mut answer
+                        && receipts.iter().any(|r| r.answer.at_ms == answer.at_ms && r.answer.by == answer.by)
+                        && !r.carried_answers.iter().any(|r| r.answer.at_ms == answer.at_ms && r.answer.by == answer.by)
+                    {
+                        answer.delivery = Some(aaa_proto::AnswerDelivery::Held);
+                    }
+                    self.carry_pending_questions(
+                        r,
+                        if failures.is_empty()
+                            && question_warning.is_none()
+                            && !default_review
+                            && (r.question_answer.is_none() || carry_only && !receipts.is_empty())
+                        {
+                            &pending_materials
+                        } else {
+                            &[]
+                        },
+                        &hash,
+                        &mut questions,
+                        carry_only,
+                    )?;
+                    let questions = self.identify_questions(project, "thread", id, &hash, &questions)?;
+                    if carry_only || question_warning.is_none() {
+                        closed = closed_questions(r, &questions);
+                    }
                     r.report_stage = crate::report_mark::stage(&text);
                     crate::followups::capture(r, &hash, &text);
-                    accept_report_hash(r, &previous, &hash);
+                    accept_report_hash(r, &rec, &hash);
                     r.report_hash = Some(hash);
                     r.report_copy_hash = Some(hex::encode(sha2::Sha256::digest(&report)));
                     r.report_changed_ms = Some(aaa_common::util::now_ms());
@@ -711,6 +748,7 @@ impl Host {
                         r.copy_retry_at_ms = 0;
                     }
                     r.copy_notes = skipped.clone();
+                    Ok(())
                 })?;
                 self.followup_notice(&rec);
                 if !repeated_ids.is_empty() {
