@@ -2067,18 +2067,34 @@ fn agy_test_snapshot(ansi: String) -> aaa_proto::ScreenText {
 #[tokio::test(start_paused = true)]
 async fn agy_defers_unwritten_input_until_the_same_empty_pane() {
     use aaa_proto::{AgentResponse, AnswerDelivery, LinkMsg, Outcome};
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Case {
         Message,
         Answer,
+        GeneratingMessage,
+        GeneratingAnswer,
+        GeneratingBeforePaste,
+        Draft,
         ReportChanged,
         PaneChanged,
         ManualAnswer,
     }
-    for case in [Case::Message, Case::Answer, Case::ReportChanged, Case::PaneChanged, Case::ManualAnswer] {
+    for case in [
+        Case::Message,
+        Case::Answer,
+        Case::GeneratingMessage,
+        Case::GeneratingAnswer,
+        Case::GeneratingBeforePaste,
+        Case::Draft,
+        Case::ReportChanged,
+        Case::PaneChanged,
+        Case::ManualAnswer,
+    ] {
         let (h, _lab) = host_with_pane();
-        agy_test_pane(&h, "working");
+        let generating = matches!(case, Case::GeneratingMessage | Case::GeneratingAnswer | Case::GeneratingBeforePaste);
+        agy_test_pane(&h, if generating || case == Case::Draft { "idle" } else { "working" });
         h.project_create("demo", Default::default(), "test").unwrap();
         let mut rec = ThreadRec::starting(
             "demo",
@@ -2094,6 +2110,14 @@ async fn agy_defers_unwritten_input_until_the_same_empty_pane() {
         rec.work_dir = Some("fixture".into());
         rec.brief = BriefState::Delivered;
         rec.status = ThreadStatus::Open;
+        rec.launch = Some(aaa_proto::Launch {
+            profile: "gemini".into(),
+            harness: "agy".into(),
+            argv: vec!["agy".into()],
+            env: vec![],
+            resume_argv: vec![],
+            session_key: None,
+        });
         rec.report_hash = Some("report-a".into());
         rec.questions = aaa_proto::report_questions("## Questions\n### 1. 자리\n- A 유지\n- B 이동\n");
         h.db.thread_import("demo", &rec.id, "open", &serde_json::to_string(&rec).unwrap()).unwrap();
@@ -2105,16 +2129,39 @@ async fn agy_defers_unwritten_input_until_the_same_empty_pane() {
         let writes = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
         let captured = writes.clone();
         let current = h.clone();
+        let release = Arc::new(AtomicBool::new(false));
+        let released = release.clone();
         let fake = tokio::spawn(async move {
             let mut draft = None::<String>;
+            let mut screens = 0;
             while let Some((_, bytes)) = frames.recv().await {
                 let LinkMsg::Req { id, body, .. } = serde_json::from_slice(&bytes).unwrap() else { panic!("요청") };
                 let reply = match body {
                     AgentRequest::Screen { .. } => {
+                        screens += 1;
                         let screen = if let Some(body) = &draft {
                             agy_test_screen(&body.replace('\n', "\n  "), true)
+                        } else if case == Case::Draft {
+                            agy_test_screen("사람이 쓰던 글", true)
                         } else {
                             agy_test_screen("", false)
+                        };
+                        let screen = screen.replacen(
+                            "\n────────────────\n",
+                            "\n● [15:19:26] 1h 6m timer running\n────────────────\n",
+                            1,
+                        );
+                        let screen = if generating
+                            && !released.load(Ordering::Relaxed)
+                            && (case != Case::GeneratingBeforePaste || screens >= 3)
+                        {
+                            if case == Case::GeneratingMessage {
+                                "⠋ Generating…\n─── esc to cancel\n● [15:19:26] 1h 6m timer running".into()
+                            } else {
+                                format!("⠋ Generating...\n{screen}")
+                            }
+                        } else {
+                            screen
                         };
                         AgentResponse::Screen(agy_test_snapshot(screen))
                     }
@@ -2150,15 +2197,23 @@ async fn agy_defers_unwritten_input_until_the_same_empty_pane() {
                 }
             }
         });
-        if case == Case::Message {
+        let message = matches!(case, Case::Message | Case::GeneratingMessage);
+        if message {
             let m = h.thread_message("demo", &rec.id, "메시지".into(), MessageMode::Queue, "test").await.unwrap();
             assert_eq!(m.state, DeliveryState::Queued);
             assert_eq!(m.input, Some(MessageInput::NotWritten));
         } else {
-            let answer = h
-                .thread_answer("demo", &rec.id, "report-a", vec![Some(0)], None, vec![], "device:fixture")
-                .await
-                .unwrap();
+            let result =
+                h.thread_answer("demo", &rec.id, "report-a", vec![Some(0)], None, vec![], "device:fixture").await;
+            if case == Case::Draft {
+                assert!(result.unwrap_err().message.starts_with("draft_in_box:"));
+                assert!(h.thread_show("demo", &rec.id).unwrap().questions.unwrap().answer.is_none());
+                assert!(h.db.pending_deliveries("demo").unwrap().is_empty());
+                assert!(writes.lock().unwrap().is_empty());
+                fake.abort();
+                continue;
+            }
+            let answer = result.unwrap();
             assert_eq!(answer.questions.unwrap().answer.unwrap().delivery, Some(AnswerDelivery::Waiting));
         }
         h.pending_delivery_pass("demo").await;
@@ -2177,6 +2232,7 @@ async fn agy_defers_unwritten_input_until_the_same_empty_pane() {
                 .await
                 .unwrap();
         }
+        release.store(true, Ordering::Relaxed);
         agy_test_activity(&h, "idle", 3);
         if case == Case::ReportChanged {
             let lock = h.report_collect_lock("demo", &rec.id);
@@ -2193,10 +2249,15 @@ async fn agy_defers_unwritten_input_until_the_same_empty_pane() {
         h.pending_delivery_pass("demo").await;
         assert!(h.db.pending_deliveries("demo").unwrap().is_empty(), "{case:?}");
         let writes = writes.lock().unwrap();
-        if matches!(case, Case::Message | Case::Answer) {
+        if message || generating || case == Case::Answer {
             assert_eq!(writes.len(), 2, "{case:?}");
             assert!(writes[0].starts_with(b"\x1b[200~"));
             assert_eq!(writes[1], b"\r");
+            if !message {
+                let answer = h.thread_show("demo", &rec.id).unwrap().questions.unwrap().answer.unwrap();
+                assert_eq!(answer.delivery, None, "{case:?}");
+                assert!(h.inbox("demo", true, true).unwrap().items.iter().any(|n| n.event == "question answered"));
+            }
         } else {
             assert_eq!(writes.len(), usize::from(case == Case::ManualAnswer), "{case:?}");
             let notice = h.inbox("demo", true, true).unwrap().items;

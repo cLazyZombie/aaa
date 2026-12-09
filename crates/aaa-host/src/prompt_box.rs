@@ -238,7 +238,12 @@ fn input_box(kind: &str, lines: &[Line]) -> Option<(usize, Vec<Line>)> {
 
 // 슬래시 목록·사용량 창은 상자 아래에 별도 줄을 그린다. 글이 있으면 단축키 대신 모델을 표시한다.
 fn agy_box(lines: &[Line]) -> Option<(usize, Vec<Line>, bool)> {
-    let filled = || (0..lines.len()).rev().filter(|&i| !text(&lines[i]).trim().is_empty());
+    let filled = || {
+        (0..lines.len()).rev().filter(|&i| {
+            let row = text(&lines[i]);
+            !row.trim().is_empty() && !agy_task_row(row.trim_start())
+        })
+    };
     let footer = filled().next()?;
     let model_hint = |hint: &str| hint.starts_with("  ") && hint.contains(" · ") && !hint.contains("esc");
     let hint = text(&lines[footer]);
@@ -268,11 +273,57 @@ fn agy_box(lines: &[Line]) -> Option<(usize, Vec<Line>, bool)> {
             && matches!(text(&lines[i]).strip_prefix('>'), Some(rest) if rest.is_empty() || rest.starts_with(' '))
     })?;
     let mut rows = vec![after(&lines[at], '>')?];
-    rows.extend(lines[at + 1..bottom].iter().cloned());
+    // 편집기의 이어지는 행은 두 칸 들여쓴다. 왼쪽 끝에 그린 작업 패널만 분리한다.
+    let mut end = bottom;
+    for i in (at + 1..bottom).rev() {
+        let row = text(&lines[i]);
+        if agy_task_row(&row) {
+            end = i;
+        } else if !row.trim().is_empty() {
+            break;
+        }
+    }
+    rows.extend(lines[at + 1..end].iter().cloned());
     if !shortcuts && rows.iter().all(|row| typed(row).trim().is_empty()) {
         return None;
     }
     Some((at, rows, shortcuts))
+}
+
+fn agy_task_row(row: &str) -> bool {
+    let Some((time, description)) = row.strip_prefix("● [").and_then(|rest| rest.split_once("] ")) else {
+        return false;
+    };
+    let &[h1, h2, b':', m1, m2, b':', s1, s2] = time.as_bytes() else { return false };
+    [h1, h2, m1, m2, s1, s2].iter().all(u8::is_ascii_digit)
+        && description.trim_end().strip_suffix(" running").is_some_and(|name| !name.trim().is_empty())
+}
+
+/// 상태 사건과 화면 그리기는 별개다. 지금 화면의 생성 표지도 입력 전·재개 판정에 쓴다.
+pub(crate) fn agy_generating(screen: &aaa_proto::ScreenText, draft: Option<&AgyDraft>) -> bool {
+    let visible = screen.lines.iter().rev().map(|row| row.trim()).filter(|row| !row.is_empty() && !agy_task_row(row));
+    let working_footer = visible.clone().next().is_some_and(|row| {
+        let hint = row.trim_start_matches('─').trim_start();
+        hint == "esc to cancel" || hint.starts_with("esc to cancel · ")
+    });
+    if working_footer {
+        return true;
+    }
+    let spinner = |row: &str| {
+        let state = row.trim_start_matches(|ch| matches!(ch, '\u{2801}'..='\u{28ff}')).trim_start();
+        state.len() < row.len() && (state.starts_with("Generating...") || state.starts_with("Generating…"))
+    };
+    if let Some(draft) = draft {
+        // 편집기 위의 스피너만 본다. 초안이나 위쪽 기록에 같은 글이 있을 수 있다.
+        screen.lines[..draft.screen_start - 1]
+            .iter()
+            .rev()
+            .map(|row| row.trim())
+            .find(|row| !row.is_empty())
+            .is_some_and(spinner)
+    } else {
+        visible.take(12).any(spinner)
+    }
 }
 
 const AGY_MODE_HINTS: &[&str] = &[
@@ -460,6 +511,26 @@ mod tests {
             Draft::Unknown
         );
         assert_eq!(check("agy", &screen("").replace("? for shortcuts", "esc to cancel")), Draft::Unknown);
+    }
+
+    #[test]
+    fn agy_keeps_draft_rows_and_excludes_background_tasks() {
+        let rule = "─".repeat(50);
+        let timer = "● [15:19:26] 1h 6m timer running";
+        let command = "● [20:10:34] SAMPLE_RENDER=1 render running";
+        let footer = "? for shortcuts · 2 tasks";
+        for screen in [
+            format!("{rule}\n>\n{timer}\n{command}\n\n{rule}\n{footer}"),
+            format!("{rule}\n>\n{rule}\n{timer}\n{footer}\n{command}"),
+        ] {
+            assert_eq!(check("agy", &screen), Draft::Empty, "{screen}");
+        }
+        let screen = format!("{rule}\n> first\n  {timer}\n{command}\n{rule}\n    Gemini 4 Neon · high");
+        assert_eq!(box_text("agy", &screen).as_deref(), Some(format!("first {timer}").as_str()));
+        let screen = format!("{rule}\n> {timer}\n{command}\n{rule}\n{footer}");
+        assert_eq!(box_text("agy", &screen).as_deref(), Some(timer));
+        let screen = format!("{rule}\n> /\n{rule}\n↑/↓ Navigate · enter Select · tab Complete\n{footer}\n{command}");
+        assert_eq!(check("agy", &screen), Draft::Unknown);
     }
 
     #[test]

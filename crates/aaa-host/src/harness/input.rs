@@ -2,7 +2,14 @@
 
 use super::*;
 use crate::answer_delivery::MessageOrigin;
-use crate::prompt_box::AgyDraft;
+use crate::prompt_box::{AgyDraft, agy_generating};
+
+fn agy_busy_frame(screen: &aaa_proto::ScreenText, draft: Option<&AgyDraft>, activity: Option<AgentActivity>) -> bool {
+    draft.is_none_or(AgyDraft::empty)
+        && !limit_wait_screen(&screen.lines)
+        && modal_of(&screen.lines).is_none()
+        && (activity == Some(AgentActivity::Working) || agy_generating(screen, draft))
+}
 
 fn agy_frame(screen: Option<&aaa_proto::ScreenText>, draft: Option<&AgyDraft>, result: &str) -> String {
     let Some(screen) = screen else { return format!("result={result} screen=unavailable") };
@@ -163,6 +170,15 @@ impl Host {
         let watch = nudge_watch.or_else(|| agy.then(|| conn.watch_input(pane, true)));
         let agy_pane = if agy { Some(self.delivery_pane(mid, pane).map_err(|e| before(e.message))?) } else { None };
         let input_stamp = (agy && submission.message).then(|| conn.input_stamp(pane));
+        let agy_wait = |screen: &aaa_proto::ScreenText, draft: Option<&AgyDraft>, watch: Option<&crate::InputWatch>| {
+            if watch.is_some_and(|w| *w.borrow())
+                && agy_busy_frame(screen, draft, self.pane_agent(pane).map(|a| a.activity))
+            {
+                agy_pane.clone().zip(input_stamp.clone())
+            } else {
+                None
+            }
+        };
         let screen = self.screen(mid, pane).await;
         let agy_draft = if agy {
             let draft = screen.as_ref().and_then(AgyDraft::read);
@@ -202,17 +218,16 @@ impl Host {
         }
         if agy {
             let activity = agent.as_ref().map(|a| a.activity);
-            if let Some(stamp) = input_stamp
-                && let Some(target) = agy_pane.as_ref()
-                && activity == Some(AgentActivity::Working)
-                && watch.as_ref().is_some_and(|w| *w.borrow())
-                && screen.is_some()
-                && agy_draft.as_ref().is_none_or(AgyDraft::empty)
-            {
-                submission.agy_busy = Some((target.clone(), stamp));
+            let generating = screen.as_ref().is_some_and(|s| agy_generating(s, agy_draft.as_ref()));
+            if let Some(pending) = screen.as_ref().and_then(|s| agy_wait(s, agy_draft.as_ref(), watch.as_ref())) {
+                submission.agy_busy = Some(pending);
                 return Err(before("agy가 작업 중이라 입력을 시작하지 않았다".into()));
             }
-            if text.is_none() || activity != Some(AgentActivity::Idle) || !agy_draft.is_some_and(|d| d.empty()) {
+            if text.is_none()
+                || activity != Some(AgentActivity::Idle)
+                || generating
+                || !agy_draft.is_some_and(|d| d.empty())
+            {
                 self.input_event(pane, trace, "agy_prompt_blocked", &format!("activity={activity:?}"));
                 return Err(before("agy의 빈 입력창을 확인하지 못했다".into()));
             }
@@ -289,6 +304,7 @@ impl Host {
             let latest = tokio::time::timeout_at(deadline, self.screen(mid, pane)).await.ok().flatten();
             if !latest.as_ref().is_some_and(|s| self.delivery_screen_ready(pane, s)) {
                 let draft = latest.as_ref().and_then(AgyDraft::read);
+                submission.agy_busy = latest.as_ref().and_then(|s| agy_wait(s, draft.as_ref(), watch.as_ref()));
                 self.input_event(
                     pane,
                     trace,
@@ -317,6 +333,7 @@ impl Host {
             }
             if agy && !self.delivery_screen_ready(pane, &screen) {
                 let draft = AgyDraft::read(&screen);
+                submission.agy_busy = agy_wait(&screen, draft.as_ref(), watch.as_ref());
                 self.input_event(
                     pane,
                     trace,
@@ -605,7 +622,9 @@ impl Host {
                     self.input_event(pane, trace, "agy_draft_blocked", &frame("modal"));
                     return Err("치는 동안 agy 확인창이 떠 Enter를 보내지 않았다".into());
                 }
-                let reason = if !self.pane_agent(pane).is_some_and(|a| a.activity == AgentActivity::Idle) {
+                let reason = if !self.pane_agent(pane).is_some_and(|a| a.activity == AgentActivity::Idle)
+                    || agy_generating(&screen, draft.as_ref())
+                {
                     tail = None;
                     "activity_changed"
                 } else if let Some(draft) = draft.as_ref() {
