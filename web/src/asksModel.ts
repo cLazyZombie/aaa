@@ -94,18 +94,15 @@ export function doneOf<T extends AskBrief>(key: string, done: T[]): T | null {
  * 둘 다 없으면 null(목록만)
  */
 export function questionKey(thread: string, threads: ThreadView[], done: AskBrief[], requests: UserRequestView[] = []): string | null {
-  const t = threads.find((t) => t.questions && (
-    (asks(t) && t.questions.items.some((q) => q.id === thread))
-    || (t.questions.answer?.delivery && (t.id === thread || t.questions.items.some(q => q.id === thread)))
-  ));
-  if (t) return t.questions?.answer?.delivery ? `q:${t.project}/${t.id}` : `q:${t.id}`;
-  const request = requests.find((r) => r.question_id === thread || r.questions?.items.some((q) => q.id === thread));
-  if (request) return `r:${request.id}`;
-  const record = done.find((r) => r.question_id === thread || questionIds(r).includes(thread));
+  const t = threads.find((t) => t.questions && (t.id === thread || t.questions.items.some(q => q.id === thread)));
+  if (t?.questions?.answer?.delivery) return `q:${t.project}/${t.id}`;
+  if (t && asks(t)) return `q:${t.id}`;
+  // 연결 알림은 thread 답 기록이 생긴 뒤에도 조회 응답에 잠시 남을 수 있다.
+  const record = done.find((r) => r.question_id === thread || questionIds(r).includes(thread)) ?? lastAnswer(done, thread);
   if (record) return `d:${record.id}`;
-  if (threads.some((t) => t.id === thread && asks(t))) return `q:${thread}`;
-  const r = lastAnswer(done, thread);
-  return r ? `d:${r.id}` : null;
+  if (t) return null;
+  const request = requests.find((r) => r.question_id === thread || r.questions?.items.some((q) => q.id === thread));
+  return request ? `r:${request.id}` : null;
 }
 
 const choiceLetter = (c: { letter?: string }, i: number) => c.letter ?? String.fromCharCode(65 + i);

@@ -547,7 +547,8 @@ impl Host {
                 && crate::harness::modal_of(&screen.lines).is_none()
                 && !crate::harness::limit_wait_screen(&screen.lines)
                 && if agent.harness == "agy" {
-                    crate::prompt_box::AgyDraft::read(screen).is_some_and(|draft| draft.empty())
+                    crate::prompt_box::AgyDraft::read(screen)
+                        .is_some_and(|draft| draft.empty() && !crate::prompt_box::agy_generating(screen, Some(&draft)))
                 } else {
                     crate::prompt_box::check(&agent.harness, &screen.ansi) == crate::prompt_box::Draft::Empty
                 }

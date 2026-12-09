@@ -71,8 +71,17 @@ async function answerInPane(engine, width, omitBeforeResume = false) {
     return view.report_hash === hash && view.questions?.items[0];
   });
   const originalReport = aaa("thread", "show", t.id).report_id;
+  const linkedTitle = `기존 질문 aaa:question/${question.id}`;
+  const linkedBody = `${dir}/linked.md`;
+  fs.writeFileSync(linkedBody, "기존 카드에서 답한다\n");
+  const post = aaa("post", "demo", "user", "--request", "--needs-user", "--topic", "user-action", "--title", linkedTitle, "--body-file", linkedBody);
+  assert.equal(post.state, "accepted");
+  const linked = () => aaa("inbox", "list", "demo", "--all", "--peek").items
+    .find(i => i.event === "post request for user" && i.id.endsWith(`-post-${post.id}`));
+  const initialLink = linked();
+  assert.ok(initialLink?.summary.includes(question.id) && initialLink.summary.includes(`aaa:question/${t.id}`));
   const answer = `보고의 질문에 대한 사용자 답(1A)\n1A. ${question.id} 자리를 유지할까 — 유지`;
-  const { page, errors } = await pairPage(engine, aaa("web", "pair").code, { width, height: 844 }, { hash: `#question=${t.id}` });
+  const { page, errors } = await pairPage(engine, aaa("web", "pair").code, { width, height: 844 }, { hash: `#question=${question.id}` });
   const notice = () => aaa("inbox", "list", "demo", "--all", "--peek").items
     .find(i => i.subject === t.id && ["question answer waiting", "question answered"].includes(i.event));
   try {
@@ -90,6 +99,7 @@ async function answerInPane(engine, width, omitBeforeResume = false) {
     });
     assert.match(waiting.summary, /카드 답 전달 대기/);
     assert.equal(waiting.body, answer);
+    assert.equal(linked().done, false);
     assert.equal(fs.existsSync(`${dir}/blocked`), false);
     assert.equal(fs.existsSync(`${dir}/answers`), false);
     await page.evaluate(id => { location.hash = `question=${id}`; }, question.id);
@@ -134,6 +144,7 @@ async function answerInPane(engine, width, omitBeforeResume = false) {
       return ok.done.find(r => r.subject === t.id && r.items.some(q => q.id === question.id));
     });
     assert.equal(archived.report_id, originalReport);
+    await until("연결 알림 종료", () => linked()?.done === true);
     const delivered = await saveReport(report.replace("진행", "답 전달 뒤 갱신"));
     assert.equal(delivered.questions.items[0].id, question.id);
     assert.deepEqual(delivered.questions.answer.picks, [0]);
