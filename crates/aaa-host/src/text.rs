@@ -66,6 +66,16 @@ fn match_output(text: &str, matcher: &OutputMatch, regex: Option<&regex::Regex>)
 }
 
 impl Host {
+    pub(crate) fn submission_gate(&self, pane: &str) -> Result<Arc<tokio::sync::Mutex<()>>, ErrorBody> {
+        self.inner
+            .lock()
+            .unwrap()
+            .panes
+            .get(pane)
+            .map(|p| p.submission_gate.clone())
+            .ok_or_else(|| err(ErrorCode::NotFound, "pane을 찾을 수 없다"))
+    }
+
     /// 웹의 Ctrl+Enter(steering, 줄바꿈 없음). detection과 색을 같은 mirror에서 읽어 회색 suggestion과 초안을 구별한다.
     /// 빈 입력도 현재 작업과 대기 메시지가 확인되면 보낸다. 쉬거나 입력 상태를 모르면 키를 보내지 않는다.
     pub(crate) fn ctrl_enter_data(&self, id: &str, trace: Option<&str>) -> Vec<u8> {

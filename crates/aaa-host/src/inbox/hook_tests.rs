@@ -335,6 +335,29 @@ async fn other_pane_and_approval_proceed_while_a_local_cwd_is_resolved() {
 }
 
 #[tokio::test]
+async fn nudge_waits_for_web_submission_without_marking_the_item_told() {
+    let (h, _lab) = host(0, 0, 60);
+    let (mut typed, fake) = coordinator(&h);
+    h.on_harness("m", harness("idle", aaa_common::util::now_ms()));
+    h.inbox_add("demo", "thread-state", "t-0001", "new report", "보고");
+    let dir = h.project_dir("demo").unwrap();
+    let gate = h.submission_gate("coord").unwrap();
+    let web = gate.lock().await;
+    h.nudge("demo", &dir).await;
+    h.nudge("demo", &dir).await;
+    assert!(typed.try_recv().is_err());
+    assert_eq!(h.unseen_open("demo").0.len(), 1);
+
+    drop(web);
+    for _ in 0..2 {
+        h.nudge("demo", &dir).await;
+    }
+    assert!(typed.try_recv().unwrap().contains("t-0001"));
+    assert!(typed.try_recv().is_err(), "보류한 알림을 한 번만 보낸다");
+    fake.abort();
+}
+
+#[tokio::test]
 async fn user_input_after_nudge_paste_prevents_enter_and_is_preserved() {
     let (h, _lab) = host(0, 0, 60);
     let (pasted, mut events) = tokio::sync::mpsc::unbounded_channel();

@@ -331,6 +331,36 @@ fn msg(role: ChatRole, text: &str) -> Option<ChatMessage> {
     (!text.is_empty()).then_some(ChatMessage { id: None, role, text, pending: false, receipt })
 }
 
+/// inbox를 붙여넣은 뒤 웹 Enter가 함께 제출한 옛 기록은 알림과 사용자 말의 영수증을 각각 만든다.
+/// 짧은 ID와 조회 명령이 있는 host 알림만 자른다. 화면 길이 한도로 자르기 전 원문을 대조한다.
+fn claude_user_messages(text: &str) -> impl Iterator<Item = ChatMessage> + use<> {
+    static HEADER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"^\[aaa inbox\] .+? \[i-[0-9]+(?: i-[0-9]+)*\](?:; [0-9]+ more)? \(aaa inbox list [^()\r\n]+\)",
+        )
+        .unwrap()
+    });
+    let split = if text.contains("[aaa inbox] ") {
+        let canonical = aaa_proto::input::receipt_text(text);
+        HEADER.find(&canonical).and_then(|header| {
+            use aaa_proto::input::{INBOX_QUESTION_REMINDER, INBOX_STALE_QUESTION_REMINDER};
+            let (notice, rest) = canonical.split_at(header.end());
+            let reminder = rest.strip_prefix('\n').and_then(|rest| {
+                [INBOX_QUESTION_REMINDER, INBOX_STALE_QUESTION_REMINDER]
+                    .into_iter()
+                    .find(|reminder| rest.starts_with(reminder))
+            });
+            let end = notice.len() + reminder.map_or(0, |r| 1 + r.len());
+            let (notice, user) = canonical.split_at(end);
+            (!user.trim().is_empty()).then(|| (msg(ChatRole::User, notice), msg(ChatRole::User, user)))
+        })
+    } else {
+        None
+    };
+    let (first, second) = split.unwrap_or_else(|| (msg(ChatRole::User, text), None));
+    first.into_iter().chain(second)
+}
+
 /// Claude 기록 한 줄 → 보일 줄(0개 이상, 순서대로)
 fn claude_line(v: &Value, thinking: bool) -> Vec<ChatMessage> {
     let ty = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
@@ -349,8 +379,8 @@ fn claude_line(v: &Value, thinking: bool) -> Vec<ChatMessage> {
             return a["prompt"]
                 .as_str()
                 .filter(|s| claude_human(a, s))
-                .and_then(|s| msg(ChatRole::User, s))
                 .into_iter()
+                .flat_map(claude_user_messages)
                 .collect();
         }
         return vec![];
@@ -361,14 +391,14 @@ fn claude_line(v: &Value, thinking: bool) -> Vec<ChatMessage> {
     let content = &v["message"]["content"];
     let mut out = Vec::new();
     match (ty, content) {
-        ("user", Value::String(s)) if claude_human(v, s) => out.extend(msg(ChatRole::User, s)),
+        ("user", Value::String(s)) if claude_human(v, s) => out.extend(claude_user_messages(s)),
         (_, Value::Array(blocks)) => {
             for b in blocks {
                 match (ty, b.get("type").and_then(|t| t.as_str())) {
                     ("user", Some("text")) => {
                         let t = b["text"].as_str().unwrap_or("");
                         if claude_human(v, t) {
-                            out.extend(msg(ChatRole::User, t));
+                            out.extend(claude_user_messages(t));
                         }
                     }
                     ("user", Some("image")) if claude_human(v, "") => out.extend(msg(ChatRole::User, "[그림]")),
@@ -501,9 +531,15 @@ fn claude_pending(path: &Path, history: &str) -> std::io::Result<Vec<ChatMessage
     Ok(queue
         .into_iter()
         .filter(|(_, human, _)| *human)
-        .filter_map(|(text, _, offset)| {
-            let m = msg(ChatRole::User, &text?)?;
-            Some(ChatMessage { id: Some(format!("{history}:{offset:020}:queue")), pending: true, ..m })
+        .flat_map(|(text, _, offset)| {
+            claude_user_messages(text.as_deref().unwrap_or_default()).enumerate().map(move |(index, m)| {
+                let id = if index == 0 {
+                    format!("{history}:{offset:020}:queue")
+                } else {
+                    format!("{history}:{offset:020}:queue:{index}")
+                };
+                ChatMessage { id: Some(id), pending: true, ..m }
+            })
         })
         .collect())
 }

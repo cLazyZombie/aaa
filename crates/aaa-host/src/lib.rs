@@ -265,6 +265,8 @@ struct PaneRt {
     info: SessionInfo,
     mirror: Option<Mirror>,
     events: broadcast::Sender<PaneEvent>,
+    /// 웹 제출과 자동 inbox 알림은 붙여넣기부터 Enter까지 같은 pane을 한 번에 쓴다.
+    submission_gate: Arc<tokio::sync::Mutex<()>>,
     /// 지금 쓰는 대화형 front(lease, 연결 하나). PTY 크기를 그 화면이 정한다. 다른 front가 입력·크기·그림을 보내면
     /// 그 front로 바뀌고(마지막 입력이 이긴다), 연결이 끝나거나 놓으면 비운다.
     lease: Option<FrontRef>,
