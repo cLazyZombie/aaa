@@ -3314,7 +3314,7 @@ host summary keeper와 기존 웹 E2E 28이 긴 여러 줄 지시의 끝까지 A
 
 ## 설치 앱 아이콘 배지
 
-`app_badge::tests::counts_shared_unseen_and_open_decisions_once_per_pane`는 host 정본의 보고 열람·미처리 요청·질문/thread 중복 제거를 본다. `web/test/appBadge.test.mjs`는 실제 숫자 전달·0 지우기·미지원/거부와 창 없는 worker push(최신 host 수·offline payload·로그아웃)를 본다. `33-app-badge.mjs`는 실제 host·agent의 보고 도착 1 → 다른 기기 열람 0 → 확인 필요 증가 → resolve 감소를 Chromium·WebKit의 가짜 Badging API 기록으로 기다리고, 허용된 coordinator push의 암호문을 독립적으로 풀어 같은 수인지 본다. OS 배지 모양은 [실기기 절차](app-badging.md)를 따른다.
+[설치 앱과 탭 아이콘의 보고서 제외 검증(t-2762)](testing-app-badge-t-2762.md)
 
 ## Git 감시와 thread 없는 사건 repo(t-0420 L2)
 

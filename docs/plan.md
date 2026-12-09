@@ -5460,9 +5460,9 @@ primary 근거:
 
 ### 8.277 설치 앱 아이콘의 공통 배지(10-19, t-0428)
 
-- host의 안 본 사용자 보고서와 처리 전 사용자 결정을 합산한다. 같은 pane의 질문/thread/미처리 확인 보고는 한 건, needs_user post는 요청마다 한 건이다. 다른 기기의 열람·처리도 공유한다. 웹은 연결·재연결과 사건에서 받은 수를 `setAppBadge`/`clearAppBadge`로 반영한다.
+- host는 처리 전 사용자 결정을 센다. 같은 pane의 질문/thread/미처리 확인 보고는 한 건, needs_user post는 요청마다 한 건이다. 다른 기기의 처리도 공유한다. 웹은 연결·재연결과 사건에서 받은 수를 `setAppBadge`/`clearAppBadge`로 반영한다.
 - 기존 허용 Web Push에 수를 넣고 worker도 반영한다. 지연 push는 인증 API로 최신 수를 읽으며 offline은 payload를 쓴다. 배지 전용 외부 push는 없으므로 닫힌 다른 기기는 다음 허용 push나 실행 전까지 이전 수가 남을 수 있다.
-- favicon의 창별 알림 수/focus 지우기는 유지한다. 설치 앱의 아직 볼 일 수와 의미가 다르다. 고정 herdr-web-ui·t3code 웹 소스에는 같은 OS 배지 기능이 없어 공식 API를 쓴다. [지원 표·숫자 정의·실기기 절차](app-badging.md), [시험](testing.md#설치-앱-아이콘-배지)을 따른다.
+- 일반 보고서는 설치 앱 배지와 favicon 집계에서 제외한다(t-2762). favicon은 창별로 알림 자리를 세며 focus에 지운다. [지원 표·숫자 정의·실기기 절차](app-badging.md), [시험](testing.md#설치-앱-아이콘-배지)을 따른다.
 
 ### 8.278 보고 복사 오류와 사람 대기의 분리(10-19)
 

@@ -4,6 +4,8 @@
 // 빨간 원과 수(9 넘으면 「9+」)를 그린 64px 그림으로 바꾸고, 0이면 원래 `<link>`를 되돌린다.
 // 다른 곳(aaa 구조): 참고는 OS 알림을 띄웠을 때만 센다. aaa는 push를 구독한 기기에 host가 알림을 보내 이 페이지가 OS 알림을 띄우지
 // 않으므로, 이 페이지가 알린 것(raiseAlert: 앱 안 알림·소리·탭 알림·push가 맡은 것)을 focus가 없는 동안이면 센다.
+// 일반 보고 알림은 제외한다. 보고에서 온 확인 요청의 종류는 asks다.
+import type { NotificationTopic } from "./notificationSummary.ts";
 
 const pending = new Set<string>();
 let badgeFavicon: HTMLLinkElement | undefined;
@@ -51,8 +53,8 @@ function setNotificationBadge(count: number): void {
 }
 
 /** 알림 하나를 냈다: 창에 focus가 없으면 그 자리(tag)를 센다(참고 onNotification) */
-export function noteAlert(tag: string): void {
-  if (document.hasFocus()) return;
+export function noteAlert(tag: string, topic: NotificationTopic | undefined): void {
+  if (topic === "reports" || document.hasFocus()) return;
   pending.add(tag);
   setNotificationBadge(pending.size);
 }

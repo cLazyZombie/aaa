@@ -257,8 +257,7 @@ export function raiseAlert(a: Alert): string {
   if (!alertSetting(a.kind === "blocked" ? "alertInput" : "alertDone")) return "종류 꺼짐";
   const visible = document.visibilityState === "visible";
   const did: string[] = [];
-  // 창에 focus가 없는 동안 알린 자리는 탭 아이콘 수로 센다(faviconBadge.ts, t3code onNotification)
-  noteAlert(a.notice.tag);
+  noteAlert(a.notice.tag, a.topic);
   // In-app alerts: only while the app is on screen, never for what is already in front of the user
   if (!alertSetting("alertInApp")) did.push("앱 안 꺼짐");
   else if (!visible) did.push("가려짐");
