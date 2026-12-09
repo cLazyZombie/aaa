@@ -76,6 +76,7 @@ mod tests {
             options: vec![],
             state: QuestionState::Open,
             answer: None,
+            withdrawal: None,
             created_at_ms: 1,
             menu: None,
         };

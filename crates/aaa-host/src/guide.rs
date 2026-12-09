@@ -357,6 +357,8 @@ thread 질문이면 제목 끝에 `aaa:question/<thread>`를 붙인다: 알림�
 질문마다 프로젝트별 `q-1000`부터 짧은 ID를 받는다(t=thread, q=질문, d=할 일, r=보고서).
 `aaa question list`로 ID와 선택지를 읽는다. 채팅의 `q-1000 A`는 `aaa question answer q-1000 A`로,
 직접 쓴 답은 `aaa question answer q-1000 --text '사용자 원문'`으로 기록한다(`aaa thread answer q-1000 A`도 같다).
+끝났거나 대체된 미답 보고 질문은 같은 프로젝트의 coordinator가 `aaa question withdraw q-1000 --reason '새 지시로 대체됨'`으로 거둔다.
+질문 하나만 닫히며 거둔 사람·시각·까닭은 `aaa question list --all`과 웹 이력에 남는다. 작성 thread에는 철회 알림이 간다.
 여러 질문이 든 카드는 각각 답하고 모두 답했을 때 닫힌다. 이미 전달한 채팅 답의 처리만 표시하려면
 `aaa post handled q-1000`을 쓴다. 기존 thread ID·post ID도 계속 받으며 선택·실행을 대신 만들지 않는다.
 새 질문 ID는 기존 무작위 확인창 ID·p-번호를 지우지 않는 별칭이다. thread의 질문은 새 보고 판에서 새 번호다.

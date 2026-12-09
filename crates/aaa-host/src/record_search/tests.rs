@@ -71,6 +71,7 @@ impl Lab {
             files_base: None,
             revisions: Vec::new(),
             thread: None,
+            withdrawal_reason: None,
             correction: None,
         }
     }

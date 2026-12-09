@@ -179,6 +179,11 @@ pub(crate) struct ThreadRec {
     /// 지금 보고의 `## Questions`(plan §8.329). 사람을 기다리는 표지의 보고일 때만 읽고, 새 보고마다 답을 비운다
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub questions: Vec<aaa_proto::ThreadQuestion>,
+    /// 보고 본문에 남아 있는 철회 카드와 thread에 보낼 알림.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub withdrawn_questions: Vec<aaa_proto::ThreadQuestion>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub withdrawal_notices: Vec<crate::question_withdraw::WithdrawalNotice>,
     /// 보고 문법 누락·글자 불일치. 질문이 전부 빠져도 경고 카드가 남는다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question_warning: Option<String>,
@@ -289,7 +294,7 @@ impl ThreadRec {
     /// 착지 본문이 같아도 앞 판에서 이어 온 카드 묶음은 달라질 수 있다.
     pub(crate) fn question_revision(&self) -> Option<String> {
         let hash = self.report_hash.as_ref()?;
-        if self.report_stage != Some(aaa_proto::ThreadStage::Landing) {
+        if self.report_stage != Some(aaa_proto::ThreadStage::Landing) && self.withdrawn_questions.is_empty() {
             return Some(hash.clone());
         }
         let mut digest = sha2::Sha256::new();
@@ -368,6 +373,8 @@ impl ThreadRec {
             next: vec![],
             questions: Vec::new(),
             question_answer: None,
+            withdrawn_questions: Vec::new(),
+            withdrawal_notices: Vec::new(),
             carried_answers: Vec::new(),
             question_warning: None,
             question_warning_sent: None,

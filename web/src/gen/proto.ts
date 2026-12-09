@@ -1635,7 +1635,7 @@ paged?: boolean, } | { "op": "ask_history", project?: string, before: string | n
 /**
  * 질문 배열 순서의 직접 답·의견. text는 옛 공통 답으로 유지한다.
  */
-comments?: Array<string | null>, } | { "op": "auto_decisions", project: string, before: string | null, id: string | null, } | { "op": "auto_mode_get", project: string, } | { "op": "auto_mode_set", project: string, on: boolean, } | { "op": "question_auto_answer", project: string, id: string, choice: string | null, text: string | null, reason: string, } | { "op": "auto_decision_review", project: string, id: string, answer: string | null, } | { "op": "auto_decision_forget", project: string, ids: Array<string>, all: boolean, } | { "op": "question_reply", project?: string, id: string, choice: string | null, text: string | null, } | { "op": "ask_correct", project?: string, id: string, base_at_ms: number, picks: Array<number | null>, text: string | null, comments?: Array<string | null>, } | { "op": "ask_forget", project?: string, ids: Array<string>, all: boolean, } | { "op": "post_unmute", project?: string, thread: string, } | { "op": "status" } | { "op": "machines" } | { "op": "panes", role: Role | null, } | { "op": "pane_run", machine: string | null, name: string | null, argv: Array<string>, cwd: string | null, cols: number | null, rows: number | null,
+comments?: Array<string | null>, } | { "op": "auto_decisions", project: string, before: string | null, id: string | null, } | { "op": "auto_mode_get", project: string, } | { "op": "auto_mode_set", project: string, on: boolean, } | { "op": "question_auto_answer", project: string, id: string, choice: string | null, text: string | null, reason: string, } | { "op": "auto_decision_review", project: string, id: string, answer: string | null, } | { "op": "auto_decision_forget", project: string, ids: Array<string>, all: boolean, } | { "op": "question_reply", project?: string, id: string, choice: string | null, text: string | null, } | { "op": "question_withdraw", project?: string, id: string, reason: string, } | { "op": "ask_correct", project?: string, id: string, base_at_ms: number, picks: Array<number | null>, text: string | null, comments?: Array<string | null>, } | { "op": "ask_forget", project?: string, ids: Array<string>, all: boolean, } | { "op": "post_unmute", project?: string, thread: string, } | { "op": "status" } | { "op": "machines" } | { "op": "panes", role: Role | null, } | { "op": "pane_run", machine: string | null, name: string | null, argv: Array<string>, cwd: string | null, cols: number | null, rows: number | null,
 /**
  * host 정본 profile로 harness를 띄운다(`argv`는 비운다, herdr-web-ui 새 세션의 agent 고르기)
  */
@@ -2554,7 +2554,7 @@ summary: string,
 /**
  * 질문 원문(본문·선택지 본문 포함)과 답
  */
-items: Array<ThreadQuestion>, answer?: QuestionAnswerView,
+items: Array<ThreadQuestion>, answer?: QuestionAnswerView, withdrawal_reason?: string,
 /**
  * 확인 필요 post 본문·할 일 확인 필요 까닭(Markdown 글)
  */
@@ -2811,11 +2811,13 @@ question_kind: string, text: string,
 /**
  * 고를 수 있는 답(예: yes·no)
  */
-options: Array<string>, state: QuestionState, answer: string | null, created_at_ms: number,
+options: Array<string>, state: QuestionState, answer: string | null, withdrawal?: QuestionWithdrawal, created_at_ms: number,
 /**
  * 화면에서 읽은 선택 창(못 읽었으면 None: 그때는 `options`의 예·아니오로 답한다)
  */
 menu: QuestionMenu | null, };
+
+export type QuestionWithdrawal = { by: string, at_ms: number, reason: string, };
 
 export type QuestionMenu = { id: string,
 /**

@@ -88,6 +88,7 @@ impl Host {
             options: vec!["yes".into(), "no".into()],
             state: QuestionState::Open,
             answer: None,
+            withdrawal: None,
             created_at_ms: aaa_common::util::now_ms(),
             menu: None,
         };

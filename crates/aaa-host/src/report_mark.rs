@@ -67,7 +67,10 @@ pub(crate) fn carries_questions(report: &str) -> bool {
 
 /// 회수기가 모두 답한 카드에만 답을 이어 붙인다. 미답 카드가 남거나 카드 없는 요청이면 답 칸은 비어 있다.
 pub(crate) fn pending_attention(r: &ThreadRec, attention: Option<ReportAttention>) -> Option<ReportAttention> {
-    attention.filter(|&kind| kind != ReportAttention::NeedsUser || r.question_answer.is_none())
+    attention.filter(|&kind| {
+        kind != ReportAttention::NeedsUser
+            || (r.question_answer.is_none() && (r.withdrawn_questions.is_empty() || !r.questions.is_empty()))
+    })
 }
 
 /// 검수 결과를 보고도 채팅으로 따로 답하지 않게 한다. 명시한 Questions는 그대로 정본이다.
@@ -100,6 +103,7 @@ pub(crate) fn omitted_questions<'a>(rec: &'a ThreadRec, report: &str, previous_d
     } else {
         Vec::new()
     };
+    crate::question_withdraw::suppress_withdrawn(rec, &mut new);
     let withdrawn = aaa_proto::section_lines(report, "질문 철회");
     let omitted: Vec<_> = rec
         .questions
@@ -286,7 +290,10 @@ impl Host {
     pub(crate) fn backfill_review_questions(&self) -> Result<(), aaa_proto::ErrorBody> {
         for data in self.db.threads(None).map_err(crate::orch::internal)? {
             let rec: ThreadRec = serde_json::from_str(&data).map_err(crate::orch::internal)?;
-            if rec.status != aaa_proto::ThreadStatus::Open || rec.question_answer.is_some() {
+            if rec.status != aaa_proto::ThreadStatus::Open
+                || rec.question_answer.is_some()
+                || !rec.withdrawn_questions.is_empty()
+            {
                 continue;
             }
             let Some(report) = self.verified_report(&rec).filter(|r| needs_user(r)) else {

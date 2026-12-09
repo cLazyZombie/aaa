@@ -62,11 +62,23 @@ pub struct QuestionView {
     pub options: Vec<String>,
     pub state: QuestionState,
     pub answer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub withdrawal: Option<Box<QuestionWithdrawal>>,
     #[ts(type = "number")]
     pub created_at_ms: u64,
     /// 화면에서 읽은 선택 창(못 읽었으면 None: 그때는 `options`의 예·아니오로 답한다)
     #[serde(default)]
     pub menu: Option<QuestionMenu>,
+}
+
+/// 확인한 질문 철회 이력. 답이나 선택은 담지 않는다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct QuestionWithdrawal {
+    pub by: String,
+    #[ts(type = "number")]
+    pub at_ms: u64,
+    pub reason: String,
 }
 
 /// 앱 안 알림의 종류(plan §8.185). 휴대폰 push는 아니다
@@ -348,6 +360,9 @@ pub struct AskRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub answer: Option<QuestionAnswerView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub withdrawal_reason: Option<String>,
     /// 확인 필요 post 본문·할 일 확인 필요 까닭(Markdown 글)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

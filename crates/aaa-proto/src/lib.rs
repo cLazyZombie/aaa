@@ -346,6 +346,7 @@ pub fn typescript_bindings() -> String {
         AgentStatus::decl(&cfg),
         QuestionState::decl(&cfg),
         QuestionView::decl(&cfg),
+        QuestionWithdrawal::decl(&cfg),
         QuestionMenu::decl(&cfg),
         NoticeKind::decl(&cfg),
         NoticeView::decl(&cfg),

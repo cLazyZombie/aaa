@@ -125,6 +125,7 @@ pub(super) fn render_question(s: &mut String, q: &aaa_proto::QuestionView) {
     let state = match q.state {
         aaa_proto::QuestionState::Open => "열림",
         aaa_proto::QuestionState::Answered => "답함",
+        aaa_proto::QuestionState::Gone if q.withdrawal.is_some() => "거둠",
         aaa_proto::QuestionState::Gone => "사라짐",
     };
     let _ = writeln!(
@@ -138,4 +139,7 @@ pub(super) fn render_question(s: &mut String, q: &aaa_proto::QuestionView) {
         q.text,
         q.options.join("·")
     );
+    if let Some(w) = &q.withdrawal {
+        let _ = writeln!(s, "\t{} · {} · {}", aaa_common::util::utc_iso(w.at_ms), w.by, w.reason);
+    }
 }

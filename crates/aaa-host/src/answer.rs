@@ -236,6 +236,7 @@ impl Host {
         let mut claimed = false;
         self.update_rec(project, id, |r| {
             if !target.same_report(r)
+                || r.question_revision() != asked.question_revision()
                 || r.pane.as_deref() != Some(target.delivery_pane.pane.as_str())
                 || r.machine_id != target.delivery_pane.machine
             {
