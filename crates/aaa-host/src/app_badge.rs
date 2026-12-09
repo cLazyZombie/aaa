@@ -1,4 +1,4 @@
-//! 설치 앱 배지: 기기별 알림 수가 아니라 host의 아직 볼 일 수다.
+//! 설치 앱 배지에는 host의 처리 전 사용자 결정을 센다.
 use std::collections::HashSet;
 
 use crate::{Host, orch::internal};
@@ -6,8 +6,7 @@ use aaa_proto::{ErrorBody, ReportAttention, ThreadGroup, ThreadStatus};
 
 impl Host {
     pub(crate) fn app_badge_count(&self) -> Result<u32, ErrorBody> {
-        let reports = self.db.library_unseen_count().map_err(internal)?;
-        // 같은 pane의 thread 확인 필요·미처리 보고·열린 질문은 한 자리다.
+        // 같은 pane의 확인 필요 상태·미처리 결정 보고·열린 질문은 한 자리다.
         let mut panes = HashSet::new();
         for t in self.unresolved_threads_of(None, None)? {
             if t.status != ThreadStatus::Resolved
@@ -24,10 +23,10 @@ impl Host {
             .inbox_list(None, false)
             .map_err(internal)?
             .into_iter()
-            .filter(|i| i.item_kind == "post" && i.event == "post request for user")
+            .filter(crate::asks::is_user_request)
             .filter(|i| !self.request_has_open_question(i))
             .count();
-        Ok(reports.saturating_add(panes.len() as u32).saturating_add(posts as u32))
+        Ok((panes.len() as u32).saturating_add(posts as u32))
     }
 }
 
@@ -38,7 +37,7 @@ mod tests {
     use aaa_proto::{BriefState, InboxItem, QuestionState, QuestionView, Role, ThreadKind};
 
     #[test]
-    fn counts_shared_unseen_and_open_decisions_once_per_pane() {
+    fn excludes_unseen_reports_and_counts_open_decisions_once_per_pane() {
         let path = std::env::temp_dir().join(format!("aaa-badge-{}", aaa_common::util::new_id()));
         let mut cfg = aaa_config::HostConfig::default();
         cfg.projects.root = path.join("projects").to_string_lossy().into();
@@ -57,6 +56,8 @@ mod tests {
             })
             .unwrap();
         }
+        assert_eq!(h.db.library_unseen_count().unwrap(), 1);
+        assert_eq!(h.app_badge_count().unwrap(), 0, "안 본 보고서만으로는 배지가 생기지 않는다");
         let mut t = ThreadRec::starting("demo", "decision", "mac-a", "fake", Role::Worker, ThreadKind::Dir, 1);
         t.id = "t-0001".into();
         t.pane = Some("p1".into());
@@ -94,26 +95,29 @@ mod tests {
             done_at_ms: None,
         };
         h.db.inbox_put(&item).unwrap();
-        assert_eq!(h.app_badge_count().unwrap(), 3, "보고 1 + 같은 pane 1 + 요청 1");
+        assert_eq!(h.app_badge_count().unwrap(), 2, "같은 pane 1 + 요청 1");
         h.db.library_opened_at("demo", "unseen", 30).unwrap();
+        assert_eq!(h.db.library_unseen_count().unwrap(), 0);
+        assert_eq!(h.app_badge_count().unwrap(), 2, "보고서를 열어도 결정 수는 같다");
         item.done = true;
         h.db.inbox_put(&item).unwrap();
-        assert_eq!(h.app_badge_count().unwrap(), 1, "다른 기기에서 보고 처리한 상태");
+        assert_eq!(h.app_badge_count().unwrap(), 1, "확인 요청을 처리해 한 건 줄었다");
         t.status = ThreadStatus::Resolved;
         h.save(&mut t);
         q.state = QuestionState::Answered;
         h.save_question(&q);
         assert_eq!(h.app_badge_count().unwrap(), 0);
-        // pane이 닫힌 보고도 표지가 실제 사본 hash와 맞고 아직 ack하지 않았으면 결정이다.
+        // pane이 닫혀도 보고가 사용자 결정을 요청하는지 확인한다.
         use sha2::{Digest, Sha256};
-        let report = "[결정 필요] 설치 방식 선택\n";
         let report_path = h.project_dir("demo").unwrap().join("threads").join("t-0001.md");
         std::fs::create_dir_all(report_path.parent().unwrap()).unwrap();
-        std::fs::write(&report_path, report).unwrap();
         t.status = ThreadStatus::Open;
-        t.report_hash = Some(hex::encode(Sha256::digest(report.as_bytes())));
-        h.save(&mut t);
-        assert_eq!(h.app_badge_count().unwrap(), 1, "미처리 결정 보고");
+        for (report, count) in [("[완료] 설치 끝\n", 0), ("[결정 필요] 설치 방식 선택\n", 1)] {
+            std::fs::write(&report_path, report).unwrap();
+            t.report_hash = Some(hex::encode(Sha256::digest(report.as_bytes())));
+            h.save(&mut t);
+            assert_eq!(h.app_badge_count().unwrap(), count, "{report}");
+        }
         t.acked_hash = t.report_hash.clone();
         h.save(&mut t);
         assert_eq!(h.app_badge_count().unwrap(), 0, "처리한 결정 보고");
