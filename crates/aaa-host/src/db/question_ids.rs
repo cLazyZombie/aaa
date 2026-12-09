@@ -133,3 +133,128 @@ impl Db {
         Ok(())
     }
 }
+
+impl Db {
+    /// 질문 번호·thread 카드·철회 이력을 함께 저장한다. 부분 답을 받은 질문은 거둘 수 없다.
+    pub(crate) fn withdraw_question(
+        &self,
+        target: &Target,
+        remaining: &[aaa_proto::ThreadQuestion],
+        thread_json: &str,
+        record: &aaa_proto::AskRecord,
+        actor: &str,
+    ) -> Result<bool> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let retired = tx.execute(
+            "UPDATE question_ids SET revision='withdrawn:' || id
+             WHERE project=?1 AND id=?2 AND revision=?3 AND position=?4 AND draft IS NULL",
+            params![target.project, target.id, target.revision, target.position as i64],
+        )?;
+        if retired == 0 {
+            return Ok(false);
+        }
+        // 먼저 거둔 자리의 번호를 비웠으므로 남은 번호를 앞에서부터 한 칸씩 옮길 수 있다.
+        for (position, item) in remaining.iter().enumerate().skip(target.position) {
+            let moved = tx.execute(
+                "UPDATE question_ids SET position=?5
+                 WHERE project=?1 AND id=?2 AND revision=?3 AND position=?4",
+                params![target.project, item.id, target.revision, position as i64 + 1, position as i64],
+            )?;
+            anyhow::ensure!(moved == 1, "남은 질문의 번호가 달라졌다");
+        }
+        let updated = tx.execute(
+            "UPDATE threads SET data=?3,updated_at=?4 WHERE project=?1 AND id=?2 AND status='open'",
+            params![target.project, target.subject, thread_json, record.done_ms as i64],
+        )?;
+        anyhow::ensure!(updated == 1, "철회할 thread가 열려 있지 않다");
+        tx.execute(
+            "INSERT INTO asks(project,id,kind,subject,done_ms,data) VALUES(?1,?2,'question',?3,?4,?5)",
+            params![target.project, record.id, record.subject, record.done_ms as i64, serde_json::to_string(record)?],
+        )?;
+        tx.execute(
+            "INSERT INTO audit(ts,actor,action,detail) VALUES(?1,?2,'question_withdraw',?3)",
+            params![
+                record.done_ms as i64,
+                actor,
+                format!(
+                    "{}/{} {} · {}",
+                    target.project,
+                    target.subject,
+                    target.id,
+                    record.withdrawal_reason.as_deref().unwrap_or_default()
+                )
+            ],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aaa_proto::{AskKind, AskRecord, QuestionAnswerView};
+    use std::sync::Barrier;
+
+    // 짧은 ID의 부분 답과 철회를 같은 행에 동시에 요청해도 하나만 확정한다.
+    #[test]
+    fn question_withdrawal_and_draft_claim_exclude_each_other() {
+        let db = Db::open(Path::new(":memory:")).unwrap();
+        let id = db.question_id("demo", "thread", "t-0001", "report", 0).unwrap();
+        let target = db.question_target(Some("demo"), &id).unwrap().unwrap();
+        db.thread_import("demo", "t-0001", "open", "{}").unwrap();
+        let history = AskRecord {
+            id: "history".into(),
+            report_id: None,
+            question_id: Some(id.clone()),
+            kind: AskKind::Question,
+            subject: target.subject.clone(),
+            title: "제목".into(),
+            asked_ms: 1,
+            done_ms: 2,
+            by: "coordinator".into(),
+            summary: "질문 철회".into(),
+            items: vec![],
+            answer: None,
+            withdrawal_reason: Some("새 지시".into()),
+            body: None,
+            files_base: None,
+            revisions: vec![],
+            thread: None,
+            correction: None,
+        };
+        let answer = QuestionAnswerView {
+            delivery: None,
+            implementation_model: None,
+            picks: vec![Some(0)],
+            text: None,
+            comments: vec![],
+            summary: "A".into(),
+            by: "CLI".into(),
+            at_ms: 2,
+        };
+        let gate = Barrier::new(3);
+        let (withdrawn, answered) = std::thread::scope(|s| {
+            let withdraw = s.spawn(|| {
+                gate.wait();
+                db.withdraw_question(&target, &[], r#"{"questions":[]}"#, &history, "local:cli@coord").unwrap()
+            });
+            let answer = s.spawn(|| {
+                gate.wait();
+                db.question_claim_draft(&target, &answer).unwrap()
+            });
+            gate.wait();
+            (withdraw.join().unwrap(), answer.join().unwrap())
+        });
+        assert_ne!(withdrawn, answered);
+        let target = db.question_target(Some("demo"), &id).unwrap().unwrap();
+        let archived = db.ask_list("demo").unwrap();
+        assert_eq!(target.draft.is_some(), answered);
+        assert_eq!(target.revision.starts_with("withdrawn:"), withdrawn);
+        assert_eq!(archived.len(), usize::from(withdrawn));
+        let thread = db.thread_get("demo", "t-0001").unwrap().unwrap();
+        assert_eq!(thread, if withdrawn { r#"{"questions":[]}"# } else { "{}" });
+        assert_eq!(db.audit_actions().len(), usize::from(withdrawn));
+    }
+}

@@ -438,6 +438,7 @@ mod tests {
             files_base: None,
             revisions: Vec::new(),
             thread: None,
+            withdrawal_reason: None,
             correction: None,
         };
         h.db.ask_put("demo", &record).unwrap();

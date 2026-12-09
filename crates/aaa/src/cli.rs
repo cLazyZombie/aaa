@@ -1183,6 +1183,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             match cmd {
                 QuestionCmd::Check { file } => return check_question_file(json, &file),
                 QuestionCmd::List { all } => FrontRequest::Questions { all },
+                QuestionCmd::Withdraw { id, reason } => {
+                    FrontRequest::QuestionWithdraw { project: String::new(), id, reason }
+                }
                 QuestionCmd::Answer { id, choice, text, auto, reason_file } => {
                     if auto {
                         FrontRequest::QuestionAutoAnswer {

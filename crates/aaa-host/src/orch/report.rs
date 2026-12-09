@@ -162,8 +162,7 @@ impl Host {
     /// 실패한 회수는 report hash가 더 바뀌지 않아도 다음 ticker에서 다시 한다. 연결이 없으면 건너뛴다.
     pub(crate) fn retry_report_copies(self: &Arc<Self>, project: &str, now: u64) {
         for r in self.open_threads(project) {
-            if r.copy.as_deref() == Some("failed")
-                && r.copy_retry_at_ms <= now
+            if (r.copy.as_deref() == Some("failed") && r.copy_retry_at_ms <= now || !r.withdrawal_notices.is_empty())
                 && self
                     .live_conn(&r.machine_id)
                     .as_ref()
@@ -210,8 +209,9 @@ impl Host {
         if rec.status != ThreadStatus::Open {
             return;
         }
-        let (Some(_), Ok(conn)) = (rec.work_dir.as_ref(), self.live_conn(&rec.machine_id)) else { return };
+        let (Some(work), Ok(conn)) = (rec.work_dir.as_ref(), self.live_conn(&rec.machine_id)) else { return };
         self.warn_question_format(&rec).await;
+        Box::pin(self.deliver_withdrawal_notices(&rec, work, &conn)).await;
         let probe = self.current_report_hash(&rec, &conn).await;
         if let Ok(hash) = &probe {
             let pending = (rec.report_hash.as_ref() != Some(hash)).then_some(hash);
@@ -305,6 +305,9 @@ impl Host {
         let dir = self.project_dir(project)?;
         let work_dir = rec.work_dir.clone().ok_or_else(|| bad("작업 폴더가 없다"))?;
         let conn = self.live_conn(&rec.machine_id)?;
+        if last {
+            Box::pin(self.deliver_withdrawal_notices(&rec, &work_dir, &conn)).await;
+        }
         let summary_seen = self.summary_report_seen(&dir, id);
         // Ok(None): 이미 받은 보고와 같거나 빈 본문이라 다음 쓰기를 기다린다
         // (보고 hash, 건너뛴 것, 사본 상태, 보고, library가 앞 사본과 달라졌나)
@@ -648,11 +651,12 @@ impl Host {
                 let question_warning = crate::report_mark::question_warning(&text);
                 let question_evidence = crate::report_mark::question_evidence(&text);
                 let question_missing = self.report_missing_files(project, id, &text, &failures).unwrap_or_default();
-                let questions = crate::report_mark::questions(&text);
                 let withdrawn = aaa_proto::section_lines(&text, "질문 철회");
                 let mut repeated_ids = Vec::new();
                 let mut closed = None;
                 let rec = self.try_update_rec(project, id, |r| {
+                    let mut questions = crate::report_mark::questions(&text);
+                    let withdrawn_questions = crate::question_withdraw::suppress_withdrawn(r, &mut questions);
                     let receipts = self.answers_in_delivery(r)?;
                     let default_review = crate::report_mark::default_review(&text);
                     let mut repeated = if question_warning.is_none() && !default_review && failures.is_empty() {
@@ -733,6 +737,7 @@ impl Host {
                     r.report_changed_ms = Some(aaa_common::util::now_ms());
                     r.next = next;
                     r.questions = questions;
+                    r.withdrawn_questions = withdrawn_questions;
                     r.question_warning = question_warning;
                     r.question_evidence = question_evidence;
                     r.question_missing = question_missing;

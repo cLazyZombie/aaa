@@ -79,6 +79,7 @@ fn tagged_views_round_trip() {
         options: vec!["yes".into(), "no".into()],
         state: QuestionState::Open,
         answer: None,
+        withdrawal: None,
         created_at_ms: 1,
         menu: None,
     };

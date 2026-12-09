@@ -578,9 +578,15 @@ pub(super) enum QuestionCmd {
         file: String,
     },
     List {
-        /// 답한 것도 보인다
+        /// 답하거나 거둔 질문도 보인다
         #[arg(long)]
         all: bool,
+    },
+    /// 같은 프로젝트의 coordinator가 미답 보고 질문 하나를 거둔다
+    Withdraw {
+        id: String,
+        #[arg(long)]
+        reason: String,
     },
     /// 질문 ID에 답한다(A·B 또는 --text). 기존 확인창의 yes·no도 받는다
     Answer {

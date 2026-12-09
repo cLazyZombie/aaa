@@ -186,6 +186,8 @@ pub fn aaa_group(f: &Facts, now_s: i64) -> ThreadGroup {
         next: Vec::new(),
         questions: Vec::new(),
         question_answer: None,
+        withdrawn_questions: Vec::new(),
+        withdrawal_notices: Vec::new(),
         carried_answers: Vec::new(),
         question_warning: None,
         question_warning_sent: None,

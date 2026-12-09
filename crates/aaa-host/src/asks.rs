@@ -56,7 +56,7 @@ pub(crate) fn question_files_base(project: &str, thread: &str, hash: &str) -> St
     format!("/api/v1/projects/{project}/questions/{thread}/{hash}/")
 }
 
-fn record_files_base(project: &str, id: &str) -> String {
+pub(crate) fn record_files_base(project: &str, id: &str) -> String {
     format!("/api/v1/projects/{project}/asks/{id}/")
 }
 
@@ -325,6 +325,7 @@ impl Host {
                 files_base: None,
                 revisions: Vec::new(),
                 thread: None,
+                withdrawal_reason: None,
                 correction: None,
             },
         );
@@ -569,6 +570,7 @@ impl Host {
             files_base: Some(record_files_base(project, &id)),
             revisions: Vec::new(),
             thread: self.request_link(i, &post.input.title),
+            withdrawal_reason: None,
             correction: None,
         };
         if let Some(answer) = &record.answer
@@ -717,7 +719,7 @@ impl Host {
         let id = aaa_common::util::new_id();
         let root = dir.join("asks").join(&id);
         let version = report_id.or_else(|| self.thread_report_id(project, &rec.id, rec.report_hash.as_deref()));
-        if let Err(e) = Self::snapshot_question_at(&dir, rec, &root, version.as_deref()) {
+        if let Err(e) = Self::snapshot_question_at(&dir, &rec.id, &rec.questions, &root, version.as_deref()) {
             tracing::warn!("답한 질문 사본을 다 두지 못했다({}/{}): {e:#}", project, rec.id);
         }
         if let Err(e) = snapshot_answer_images(&dir, &root, answer) {
@@ -750,6 +752,7 @@ impl Host {
                 files_base: Some(record_files_base(project, &id)),
                 revisions: Vec::new(),
                 thread: None,
+                withdrawal_reason: None,
                 correction: None,
             },
         );
@@ -762,18 +765,24 @@ impl Host {
 
     pub(crate) fn snapshot_question(&self, dir: &Path, rec: &ThreadRec, root: &Path) -> std::io::Result<()> {
         let version = self.thread_report_id(&rec.project, &rec.id, rec.report_hash.as_deref());
-        Self::snapshot_question_at(dir, rec, root, version.as_deref())
+        Self::snapshot_question_at(dir, &rec.id, &rec.questions, root, version.as_deref())
     }
 
-    fn snapshot_question_at(dir: &Path, rec: &ThreadRec, root: &Path, version: Option<&str>) -> std::io::Result<()> {
+    pub(crate) fn snapshot_question_at(
+        dir: &Path,
+        thread: &str,
+        questions: &[aaa_proto::ThreadQuestion],
+        root: &Path,
+        version: Option<&str>,
+    ) -> std::io::Result<()> {
         std::fs::create_dir_all(root)?;
         // 답한 보고 판(r-ID)의 불변 사본을 먼저 쓴다.
-        let report = dir.join("threads").join(format!("{}.md", version.unwrap_or(&rec.id)));
+        let report = dir.join("threads").join(format!("{}.md", version.unwrap_or(thread)));
         if report.is_file() {
             std::fs::copy(&report, root.join("report.md"))?;
         }
         let mut refs = Vec::new();
-        for q in &rec.questions {
+        for q in questions {
             for text in q.body.iter().chain(q.choices.iter().filter_map(|c| c.body.as_ref())).chain(q.after.iter()) {
                 for r in library_refs(text) {
                     if !refs.contains(&r) {
@@ -784,7 +793,7 @@ impl Host {
         }
         let mut total = 0u64;
         for rel in refs {
-            let found = crate::library::local_file(dir, version.unwrap_or(&rec.id), &rel);
+            let found = crate::library::local_file(dir, version.unwrap_or(thread), &rel);
             let Ok((from, size)) = found.inspect_err(|error| {
                 aaa_common::diagnostic::observe(error, "선택 자료 실패 뒤 기존 복구·거부를 따른다")
             }) else {
@@ -877,6 +886,7 @@ impl Host {
                 files_base,
                 revisions: Vec::new(),
                 thread: None,
+                withdrawal_reason: None,
                 correction: None,
             },
         );
@@ -909,6 +919,7 @@ impl Host {
                 files_base: None,
                 revisions: Vec::new(),
                 thread: None,
+                withdrawal_reason: None,
                 correction: None,
             },
         );

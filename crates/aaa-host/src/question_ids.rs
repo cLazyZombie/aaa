@@ -280,7 +280,8 @@ impl Host {
                         out.push(q);
                     }
                     for (n, item) in r.items.iter().enumerate().filter(|(_, q)| q.id.is_some()) {
-                        if out.iter().any(|q| Some(&q.id) == item.id.as_ref()) {
+                        if out.iter().any(|q| q.project.as_deref() == Some(&project) && Some(&q.id) == item.id.as_ref())
+                        {
                             continue;
                         }
                         let mut q = catalog_item(
@@ -293,6 +294,13 @@ impl Host {
                             r.asked_ms,
                         );
                         q.state = if r.answer.is_some() { QuestionState::Answered } else { QuestionState::Gone };
+                        q.withdrawal = r.withdrawal_reason.as_ref().map(|reason| {
+                            Box::new(aaa_proto::QuestionWithdrawal {
+                                by: r.by.clone(),
+                                at_ms: r.done_ms,
+                                reason: reason.clone(),
+                            })
+                        });
                         out.push(q);
                     }
                 }
@@ -349,6 +357,9 @@ impl Host {
                     FrontResponse::Question(q)
                 },
             );
+        }
+        if target.revision.starts_with("withdrawn:") {
+            return Err(err(ErrorCode::Conflict, "이미 거둔 질문이다"));
         }
         if target.draft.is_some() {
             return Err(err(ErrorCode::BadRequest, "이미 답한 질문이다"));
@@ -413,8 +424,18 @@ impl Host {
             by: if auto { "coordinator(auto)".into() } else { self.answered_by(actor) },
             at_ms: aaa_common::util::now_ms(),
         };
-        if !self.db.question_claim_draft(&target, &answer).map_err(internal)? {
-            return Err(err(ErrorCode::BadRequest, "이미 답한 질문이다"));
+        {
+            let _guard = self.rec_lock.lock().unwrap();
+            if target.kind == "thread" {
+                let current = self.load(project, &target.subject)?;
+                // 개별 ID와 위치는 아래 DB claim이 맞춘다. 이전 기록의 질문 본문에는 ID가 없을 수 있다.
+                if current.question_answer.is_some() || current.question_revision().as_deref() != Some(&hash) {
+                    return Err(err(ErrorCode::Conflict, "이미 답했거나 바뀐 질문이다"));
+                }
+            }
+            if !self.db.question_claim_draft(&target, &answer).map_err(internal)? {
+                return Err(err(ErrorCode::Conflict, "이미 답했거나 바뀐 질문이다"));
+            }
         }
         let complete = items.iter().all(|q| {
             q.id.as_ref().is_some_and(|id| {
@@ -509,6 +530,7 @@ fn catalog_item(
             (None, Some(text)) => Some(format!("직접: {text}")),
             (letter, None) => letter,
         },
+        withdrawal: None,
         created_at_ms: at,
         menu: None,
     }

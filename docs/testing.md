@@ -1,3 +1,4 @@
+- t-2774 [미답 보고 질문 철회 검증](testing-question-withdraw-t-2774.md)
 - t-2767 [agy 작업 줄과 카드 답 전달 검증](testing-agy-background-delivery-t-2767.md)
 - t-2749 [질문 형식 수리 뒤 미답 카드와 부분 답 검증](testing-question-format-carry-t-2749.md)
 - t-2730 [대화 끝 묶음 펼침 검증](testing-chat-fold-scroll-t-2730.md)

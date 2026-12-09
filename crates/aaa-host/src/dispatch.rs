@@ -387,6 +387,10 @@ impl Host {
                 self.ask_history(&project, before.as_deref(), id.as_deref())
             }
             FrontRequest::AskHandle { project, item } => self.ask_handle(&project, &item, actor),
+            FrontRequest::QuestionWithdraw { project, id, reason } => {
+                Box::pin(self.withdraw_question(&project, &id, &reason, actor)).await?;
+                Ok(FrontResponse::Done)
+            }
             FrontRequest::QuestionReply { project, id, choice, text } => {
                 self.reply_by_id(&project, &id, choice.as_deref(), text, actor).await
             }

@@ -291,6 +291,14 @@ pub enum FrontRequest {
         choice: Option<String>,
         text: Option<String>,
     },
+    /// 현재 보고의 미답 질문 하나를 거둔다.
+    QuestionWithdraw {
+        #[serde(default)]
+        #[ts(optional, as = "Option<String>")]
+        project: String,
+        id: String,
+        reason: String,
+    },
     /// 답한 것 기록의 답을 고친다(FRONT_API 1.191, t-2117). `base_at_ms`는 고치기 시작할 때 본 지금 답의 시각이다:
     /// 그사이 다른 기기가 고쳤으면 거절한다. 같은 thread·coordinator에 정정을 알리고 처음 답은 이력에 남긴다
     AskCorrect {
@@ -1975,6 +1983,7 @@ impl FrontRequest {
             | FrontRequest::AskHandle { project, .. }
             | FrontRequest::AskAnswer { project, .. }
             | FrontRequest::QuestionReply { project, .. }
+            | FrontRequest::QuestionWithdraw { project, .. }
             | FrontRequest::AutoModeGet { project, .. }
             | FrontRequest::AutoDecisions { project, .. }
             | FrontRequest::AutoModeSet { project, .. }

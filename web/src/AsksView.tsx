@@ -207,7 +207,7 @@ export function AsksView({
           ? { title: selection.ask.request.title, sub: "답할 것 · coordinator 확인 필요" }
           : { title: selection.ask.task.title, sub: "답할 것 · 할 일 확인 필요" }
       : selection.kind === "done"
-        ? { title: doneTitle(selection.record), sub: `${selection.record.answer?.delivery ? answerStatus(selection.record.answer.delivery) : "답한 것"} · ${selection.record.summary}` }
+        ? { title: doneTitle(selection.record), sub: `${selection.record.withdrawal_reason ? "거둔 질문" : selection.record.answer?.delivery ? answerStatus(selection.record.answer.delivery) : "답한 것"} · ${selection.record.summary}` }
         : { title: "답할 것", sub: "질문·확인 필요·할 일" };
   // 본문 그림을 누르면 크게, 같은 본문의 다른 그림으로 넘긴다(선택지 단추 안의 그림은 그 단추가 고르기다: 따로 「크게」 단추가 있다)
   const onBodyClick = (e: MouseEvent<HTMLDivElement>) => {
@@ -720,7 +720,8 @@ function DoneCard({ r, canControl, uploads: uploadsNow, project, onForget, onCor
       {r.kind !== "question" && <h2 className="ask-card-title">{r.items.length === 0 && r.question_id && <code>{r.question_id} </code>}{r.title}</h2>}
       <p className="ask-done-when" data-testid="ask-done-when">{r.asked_ms > 0 && <>물은 때 {when(r.asked_ms)} · </>}{first && now
         ? <>처음 답 {when(first.at_ms)} · {first.by} · <strong>고친 때 {when(now.at_ms)} · {now.by}</strong></>
-        : <>{r.kind === "question" && !r.answer ? "닫힌 때" : "답한 때"} {when(r.done_ms)} · {r.by}</>}</p>
+        : <>{r.withdrawal_reason ? "거둔 때" : r.kind === "question" && !r.answer ? "닫힌 때" : "답한 때"} {when(r.done_ms)} · {r.by}</>}</p>
+      {r.withdrawal_reason && <p className="ask-done-text" data-testid="ask-withdrawal-reason">{r.withdrawal_reason}</p>}
       {edit && (
         <div className={`ask-correct-note${stale ? " is-warn" : ""}`} data-testid="ask-correct-note">
           {stale && now
