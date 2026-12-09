@@ -141,6 +141,16 @@ impl Host {
         let trace = submission.id;
         let before = |msg: String| SubmitErr { typed: false, msg };
         let after = |msg: String| SubmitErr { typed: true, msg };
+        // 웹 제출이 먼저 쓰고 있으면 다음 판정으로 미룬다. 잠금 안에서 새로 빈 입력창을 확인한다.
+        let nudge_gate = if submission.nudge {
+            let gate = self.submission_gate(pane).map_err(|e| before(e.message))?;
+            Some(gate.try_lock_owned().map_err(|_| {
+                submission.nudge_input.reason = Some("pane_submit_busy");
+                before("지금 다른 글을 제출하는 중이다".into())
+            })?)
+        } else {
+            None
+        };
         let conn = self.live_conn(mid).map_err(|e| before(e.message))?;
         // 화면 조회·입력보다 먼저 구독한다. 응답 처리 중 도착한 출력도 놓치지 않는다.
         let mut changes = Some(self.pane_events(pane).map_err(|e| before(e.message))?);
@@ -495,6 +505,7 @@ impl Host {
             submission.nudge_input.entered = Some(Instant::now());
         }
         self.input_event(pane, trace, "enter_written", "key=enter bytes=0d enter_count=1");
+        drop(nudge_gate);
         let valid = || watch.as_ref().is_none_or(|watch| *watch.borrow());
         if prior_unknown || !valid() {
             return Ok(false);

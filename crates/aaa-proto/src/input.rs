@@ -66,6 +66,10 @@ pub struct ChatReceipt {
     pub method: InputReceiptMethod,
 }
 
+// pane에 쓰는 알림의 선택 안내. 대화 기록을 읽을 때도 같은 끝을 찾아야 한다.
+pub const INBOX_QUESTION_REMINDER: &str = "사용자 답을 구하는 표현과 연결된 질문 카드를 확인하지 못했습니다. 실제 답이 필요한 요청이면 aaa post user --request --needs-user --topic user-action --title '<질문 제목>' --body-file <질문 파일>로 카드를 만드세요. 기존 카드 안내라면 해당 q-ID와 상태를 확인하세요.";
+pub const INBOX_STALE_QUESTION_REMINDER: &str = "안내한 질문 카드에 이미 답했거나 카드가 닫혔습니다. 최신 카드와 이미 받은 답을 확인해 안내를 갱신하세요. 같은 질문을 새로 만들지 마세요.";
+
 /// 웹 receiptText와 같은 wire 계약. 온전한 전체 봉투만 걷고 본문의 공백은 바꾸지 않는다.
 pub fn receipt_text(text: &str) -> String {
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");

@@ -57,6 +57,40 @@ fn claude_tail_filters() {
 }
 
 #[test]
+fn claude_splits_inbox_prefix_before_hashing_the_user_text() {
+    use aaa_proto::input::{INBOX_QUESTION_REMINDER, INBOX_STALE_QUESTION_REMINDER};
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+
+    let header =
+        "[aaa inbox] t-0001 post request [i-0042]; t-0002 new report [i-0043 i-0044]; 2 more (aaa inbox list demo)";
+    let user = "사용자 말".repeat(1000) + "\n두 번째 줄";
+    let hash = format!("{:x}", Sha256::digest(user.as_bytes()));
+    for notice in [
+        header.into(),
+        format!("{header}\n{INBOX_QUESTION_REMINDER}"),
+        format!("{header}\n{INBOX_STALE_QUESTION_REMINDER}"),
+    ] {
+        let text = format!("<pasted_content id=\"mixed\">\n{notice}{user}\n</pasted_content id=\"mixed\">");
+        for content in [json!(text), json!([{"type":"text","text":text}])] {
+            let row = json!({"type":"user","message":{"content":content}});
+            let messages = claude_line(&row, false);
+            assert_eq!(messages.len(), 2);
+            assert_eq!(messages[0].text, notice);
+            assert_eq!(messages[1].text, "사용자 말".repeat(800) + "…");
+            assert_eq!(messages[1].receipt.as_ref().unwrap().sha256, hash);
+        }
+        let row = json!({"type":"user","message":{"content":notice}});
+        assert_eq!(claude_line(&row, false).len(), 1, "알림만 있는 기록은 그대로 둔다");
+    }
+
+    for text in ["[aaa inbox] 이 문구가 왜 뜨나요?", "[aaa inbox] 예시 (aaa inbox list demo)뒤에 쓴 말"] {
+        let row = json!({"type":"user","message":{"content":text}});
+        assert_eq!(claude_line(&row, false), [msg(ChatRole::User, text).unwrap()]);
+    }
+}
+
+#[test]
 fn claude_user_origin_separates_notifications_from_literal_receipts() {
     use serde_json::json;
     let notification = "<task-notification><task-id>task-1</task-id><status>completed</status><summary>작업 끝</summary></task-notification>";

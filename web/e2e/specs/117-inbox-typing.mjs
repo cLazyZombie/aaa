@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { execFile } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
-import { root, AA, env, aaa, until, step, browser, webkit, pairPage, waitOutput, domIs, openSettings } from "../lib/harness.mjs";
+import { root, AA, env, aaa, until, step, browser, webkit, pairPage, waitOutput, domIs, openSettings, sentFrames } from "../lib/harness.mjs";
 
 const config = `${root}/c/host.toml`;
 fs.writeFileSync(config, fs.readFileSync(config, "utf8")
@@ -23,25 +23,39 @@ for (const [name, count] of [["main", 20], ["typing", 8]]) {
 }
 const control = `${root}/inbox-control`;
 const receipts = `${root}/inbox-received.jsonl`;
+const hold = `${root}/inbox-hold`;
+const pasted = `${root}/inbox-pasted`;
+const merge = `${root}/inbox-merge`;
 fs.writeFileSync(receipts, "");
-fs.writeFileSync(`${root}/inbox.py`, `import os,sys,json,select,subprocess
-buf=b''; count=0
+fs.writeFileSync(`${root}/inbox.py`, `import os,sys,json,select,subprocess,pathlib
+buf=b''; hidden=b''; count=0
+hold,pasted,merge=map(pathlib.Path,sys.argv[5:8])
 os.mkfifo(sys.argv[4]); ctl=os.open(sys.argv[4],os.O_RDWR|os.O_NONBLOCK)
 subprocess.run([sys.argv[1],'hook','--agent','claude',json.dumps({'hook_event_name':'SessionStart','session_id':'6a1f0c2e-3b4d-4e5f-8a9b-0c1d2e3f4a99','source':'startup','transcript_path':sys.argv[2]})],check=True,stdout=subprocess.DEVNULL)
 print('\\x1b[?2004hinbox-ready\\r\\n❯ ',end='',flush=True)
 while True:
     ready,_,_=select.select([0,ctl],[],[])
     if ctl in ready:
-        os.read(ctl,4096)
-        print('\\x1b[2J\\x1b[HINBOX_IDLE_'+str(count)+'\\r\\n────────────────────────\\r\\n❯ \\r\\n────────────────────────\\r\\n  ? for shortcuts',end='',flush=True)
+        if os.read(ctl,4096)==b'release\\n':
+            os.write(1,hidden); hidden=b''
+        else:
+            print('\\x1b[2J\\x1b[HINBOX_IDLE_'+str(count)+'\\r\\n────────────────────────\\r\\n❯ \\r\\n────────────────────────\\r\\n  ? for shortcuts',end='',flush=True)
     if 0 not in ready: continue
     data=os.read(0,4096)
     if not data: break
-    os.write(1,data); buf+=data
+    if hold.exists():
+        hidden+=data
+        if b'\\x1b[201~' in hidden: pasted.write_bytes(hidden)
+    else:
+        os.write(1,data)
+    buf+=data
     while b'\\r' in buf:
         message,buf=buf.split(b'\\r',1); count+=1
         text=message.replace(b'\\x1b[200~',b'').replace(b'\\x1b[201~',b'').decode()
         with open(sys.argv[3],'a') as f:f.write(json.dumps(text)+'\\n')
+        if merge.exists():
+            text=merge.read_text()+text
+            merge.unlink()
         with open(sys.argv[2],'a') as f:f.write(json.dumps({'type':'user','message':{'content':text}})+'\\n')
         print('\\x1b[2J\\x1b[HINBOX_RECEIVED_'+str(count)+'\\r\\n✻ Working… (1s · esc to interrupt)\\r\\n\\r\\n────────────────────────\\r\\n❯ \\r\\n────────────────────────\\r\\n  ? for shortcuts\\r\\n',end='',flush=True)
 `);
@@ -49,7 +63,7 @@ const quote = s => `'${s.replaceAll("'", "'\\''")}'`;
 fs.writeFileSync(`${root}/fake.sh`, `#!/bin/sh
 if [ "$1" = "--version" ]; then printf 'Claude Code test\\n'; exit 0; fi
 stty raw -echo
-exec python3 ${[`${root}/inbox.py`, AA, `${records}/main.jsonl`, receipts, control].map(quote).join(" ")}
+exec python3 ${[`${root}/inbox.py`, AA, `${records}/main.jsonl`, receipts, control, hold, pasted, merge].map(quote).join(" ")}
 `);
 const tick = () => new Promise((resolve, reject) => execFile(AA, ["--json", "ticker", "tick"], { env }, error => error ? reject(error) : resolve()));
 let main, typing, sequence = 0;
@@ -288,6 +302,78 @@ async function inboxVisibility() {
   }
 }
 
+async function overlappingSubmission() {
+  const client = await typingClient(browser, 1280);
+  const p = client.page;
+  const chat = p.getByTestId("chat");
+  const box = p.getByRole("textbox", { name: "메시지", exact: true });
+  const notices = chat.locator(".chat-turn.is-inbox");
+  const normal = text => domIs(p, "독립된 사용자 말", t =>
+    [...document.querySelectorAll('.chat-turn-user:not(.is-inbox) .chat-msg.user:not(.is-pending)')]
+      .some(el => el.textContent.trim() === t), text);
+  const send = async text => {
+    await box.fill(text);
+    await p.getByRole("button", { name: "메시지 보내기", exact: true }).click();
+  };
+  let ticking;
+  const release = () => {
+    if (!fs.existsSync(hold)) return;
+    fs.unlinkSync(hold);
+    fs.writeFileSync(control, "release\n");
+  };
+  try {
+    await openChat(p, main, 20);
+    const before = read().length;
+    fs.writeFileSync(hold, "");
+    const id = seed();
+    ticking = tick().then(tick);
+    await until("Enter가 보류된 inbox 붙여넣기", () => fs.existsSync(pasted));
+    const first = "알림 도중 보낸 웹 메시지";
+    const from = (await sentFrames(p)).length;
+    await send(first);
+    const submit = await until("웹 대화 제출 frame", async () => (await sentFrames(p, from)).find(f => f.t === "submit"));
+    await until("같은 pane의 inbox 제출을 기다리는 웹 입력", () =>
+      aaa("debug", "input", "--pane", main, "--since", "1h").events.some(event =>
+        event.id.endsWith(`:${submit.trace}`) && event.event === "waiting_for_submission"));
+    assert.equal(read().length, before, "알림의 Enter를 아직 쓰지 않았다");
+    release();
+    await waitOutput(main, `INBOX_RECEIVED_${before + 2}`);
+    await ticking;
+    const item = aaa("inbox", "list", "demo", "--peek").items.find(i => i.id === id);
+    const received = read().slice(before);
+    assert.equal(received.length, 2);
+    assert.ok(item?.short_id && received[0].includes(item.short_id));
+    assert.ok(received[0].startsWith("[aaa inbox] "));
+    assert.equal(received[1], first, "각 붙여넣기를 자체 Enter가 제출한다");
+    await normal(first);
+
+    fs.writeFileSync(control, "idle\n");
+    await until("coordinator 입력 대기", () => aaa("pane", "list").panes.find(pane => pane.id === main)?.agent?.activity === "idle");
+    const legacyNotice = "[aaa inbox] t-0001 post request [i-8675] (aaa inbox list demo)";
+    const second = "기존 기록에서 복원한 사용자 메시지";
+    fs.writeFileSync(merge, legacyNotice);
+    await send(second);
+    await waitOutput(main, `INBOX_RECEIVED_${before + 3}`);
+    await normal(second);
+    await notices.filter({ hasText: legacyNotice }).waitFor();
+    await chat.getByTestId("chat-pending").waitFor({ state: "detached" });
+    assert.equal(await chat.getByText(legacyNotice + second, { exact: true }).count(), 0);
+
+    const settings = await openSettings(p, "채팅");
+    await settings.getByRole("switch", { name: "inbox 안내·명령·도구 표시" }).click();
+    await settings.getByRole("button", { name: "설정 닫기", exact: true }).click();
+    await domIs(p, "inbox 숨김 반영", () => !document.querySelector(".chat-turn.is-inbox"));
+    await normal(second);
+    assert.deepEqual(client.errors, []);
+  } finally {
+    release();
+    await ticking;
+    await p.context().close();
+    fs.writeFileSync(control, "idle\n");
+    await until("coordinator 입력 대기", () => aaa("pane", "list").panes.find(pane => pane.id === main)?.agent?.activity === "idle");
+  }
+}
+
 export default async function () {
   await step("다른 pane inbox 입력 실험실 준비", async () => {
     aaa("project", "create", "demo");
@@ -301,6 +387,7 @@ export default async function () {
     await waitOutput(typing, "typing-ready");
   }, { always: true });
   await step("coordinator 안내 숨김, 알림 전달 및 브라우저별 표시 복원", inboxVisibility);
+  await step("같은 pane의 알림과 웹 제출 분리 및 합쳐진 기록 복원", overlappingSubmission);
   await step("다른 pane inbox 타이핑: Chromium 데스크톱", () => scenario(browser, 1280));
   await step("다른 pane inbox 타이핑: Chromium 휴대폰", () => scenario(browser, 390));
   const safari = await webkit.launch({ headless: true });

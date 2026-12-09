@@ -1000,6 +1000,20 @@ pub(super) async fn submit_work(
     stage: &AtomicU8,
 ) -> SubmitEnd {
     let typed = |data: Vec<u8>| FrontRequest::PaneInput { pane: pane.to_string(), data: B64(data) };
+    let gate = match host.submission_gate(pane) {
+        Ok(gate) => gate,
+        Err(error) => return SubmitEnd::Done(Err(error)),
+    };
+    let _submission = match gate.try_lock() {
+        Ok(guard) => guard,
+        Err(_) => {
+            host.input_event(pane, trace, "waiting_for_submission", "pane_busy=true");
+            gate.lock().await
+        }
+    };
+    if host.is_revoked(dev) {
+        return SubmitEnd::Revoked;
+    }
     if !advance_submit(stage, SUBMIT_BEFORE, SUBMIT_TYPING) {
         return SubmitEnd::Stopped(SubmitStage::NotSent);
     }
