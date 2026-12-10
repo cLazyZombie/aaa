@@ -178,6 +178,32 @@ impl Watch {
 }
 
 impl Host {
+    fn waiting_for_landing_close(&self, r: &ThreadRec, a: &AgentStatus, report: &str) -> bool {
+        let (Some(received), Some(repo)) = (r.report_changed_ms, r.repo.as_deref().map(crate::brief_text::repo_leaf))
+        else {
+            return false;
+        };
+        if a.progress_since_ms.or(a.progress_at_ms).is_some_and(|at| at > received)
+            || a.provider_turn.as_ref().is_some_and(|turn| turn.started_ms > received)
+            || !crate::report_mark::landing_success(report, repo)
+        {
+            return false;
+        }
+        match self.db.landing_window(&r.project, &r.id) {
+            Ok(window) => window.is_some_and(|w| w.repo == repo && w.issued_ms < received),
+            Err(error) => {
+                tracing::warn!(thread = %r.id, %error, "멈춤 감시에서 열린 착지 창을 읽지 못했다");
+                false
+            }
+        }
+    }
+
+    fn stall_candidate(&self, r: &ThreadRec, a: &AgentStatus, group: ThreadGroup) -> bool {
+        let report = self.verified_report(r);
+        let attention = report.as_deref().and_then(crate::report_mark::attention).is_some();
+        eligible(r, a, group, attention) && !report.is_some_and(|text| self.waiting_for_landing_close(r, a, &text))
+    }
+
     async fn resume_stalled(self: &Arc<Self>, expected: &ThreadRec, idle: &AgentStatus) -> Result<bool, String> {
         // 다른 입력과 직렬화한 뒤 보고·상태·빈 입력창을 다시 확인한다. 기다리는 사이 새 일을 시작했으면 보내지 않는다.
         let _guard = self.deliver_lock.lock().await;
@@ -192,7 +218,7 @@ impl Host {
             || r.report_hash != expected.report_hash
             || a.since_ms != idle.since_ms
             || a.progress_at_ms != idle.progress_at_ms
-            || !eligible(&r, &a, self.thread_view(&r).group, self.report_attention(&r).is_some())
+            || !self.stall_candidate(&r, &a, self.thread_view(&r).group)
             || self.report_refresh.lock().unwrap().contains_key(&format!("{}/{}", r.project, r.id))
             || crate::prompt_box::check(&a.harness, &screen.ansi) != crate::prompt_box::Draft::Empty
             || crate::trust_screen::detect(&a.harness, &screen.ansi).is_some()
@@ -219,7 +245,7 @@ impl Host {
         self.thread_stall_pass_at(project, aaa_common::util::now_ms()).await;
     }
 
-    async fn thread_stall_pass_at(self: &Arc<Self>, project: &str, now: u64) {
+    pub(crate) async fn thread_stall_pass_at(self: &Arc<Self>, project: &str, now: u64) {
         let limit = self.cfg.projects.thread_stall_secs.saturating_mul(1000);
         if limit == 0 {
             return;
@@ -249,8 +275,7 @@ impl Host {
                 continue;
             }
             let group = self.thread_view(&r).group;
-            let candidate =
-                exists && agent.as_ref().is_some_and(|a| eligible(&r, a, group, self.report_attention(&r).is_some()));
+            let candidate = exists && agent.as_ref().is_some_and(|a| self.stall_candidate(&r, a, group));
             let mut action = None;
             let mut summary = String::new();
             if candidate {

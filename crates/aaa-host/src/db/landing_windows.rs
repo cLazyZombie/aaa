@@ -15,7 +15,7 @@ pub(crate) struct LandingWindow {
     pub repo: String,
     pub candidate: String,
     pub base: String,
-    issued_ms: u64,
+    pub issued_ms: u64,
 }
 
 impl LandingWindow {
