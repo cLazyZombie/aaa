@@ -1509,6 +1509,134 @@ async fn landing_reports_keep_only_identical_open_questions_and_the_landing_stag
 }
 
 #[tokio::test]
+async fn landing_success_defers_stall_until_window_or_work_changes() {
+    const SUCCESS: &str = "착지: repo main abc1234d · push함 · 실패 없음\n";
+    const FAILED: &str = "착지: repo main abc1234d · push 실패\n";
+    const WORKING: &str = "[진행 중] 통합 검증 중\n";
+    let lab = Lab::with_report(0, b"", "unused", b"", SUCCESS);
+    let h = &lab.h;
+    let target = crate::db::LandingTarget {
+        project: "p",
+        thread: "t-0001",
+        repo: "repo",
+        candidate: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        base: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    };
+    h.update_rec("p", "t-0001", |r| {
+        r.pane = Some("s".into());
+        r.repo = Some("/source/repo".into());
+    })
+    .unwrap();
+    h.on_session(
+        "m",
+        aaa_proto::SessionInfo {
+            responsibility: None,
+            id: "s".into(),
+            name: "codex".into(),
+            argv: vec!["codex".into()],
+            cwd: None,
+            pid: None,
+            started_at_ms: 0,
+            boot_id: "b".into(),
+            cols: 80,
+            rows: 24,
+            state: aaa_proto::SessionState::Running,
+            role: None,
+            label: None,
+            harness: Some("codex".into()),
+        },
+        false,
+    );
+    h.on_subscribed(
+        "s",
+        Some(aaa_proto::Snapshot {
+            compression: None,
+            session: "s".into(),
+            offset: 0,
+            cols: 80,
+            rows: 24,
+            replay: B64("› ".as_bytes().to_vec()),
+            history_more: false,
+        }),
+        0,
+    );
+    let window = h.db.grant_landing_window(&target, "test").unwrap();
+    let FrontResponse::LandingWindow { window, issued_ms, .. } = window.response("p", "t-0001") else {
+        unreachable!();
+    };
+    let cases = [
+        ("현재 창의 성공", SUCCESS, "repo", issued_ms + 1, false, false),
+        ("착지 결과 전", WORKING, "repo", issued_ms + 2, false, true),
+        ("실패 보고", FAILED, "repo", issued_ms + 3, false, true),
+        ("앞 창의 성공", SUCCESS, "repo", issued_ms - 1, false, true),
+        ("같은 밀리초", SUCCESS, "repo", issued_ms, false, true),
+        ("다른 저장소의 보고", "착지: other main abc1234d · push함 · 실패 없음\n", "repo", issued_ms + 4, false, true),
+        ("다른 저장소의 창", "착지: other main abc1234d · push함 · 실패 없음\n", "other", issued_ms + 5, false, true),
+        ("후속 작업 진행 보고", SUCCESS, "repo", issued_ms + 6, true, true),
+    ];
+    let stalled =
+        || h.db.inbox_list(Some("p"), false).unwrap().iter().filter(|item| item.event == "thread stalled").count();
+    for (index, (name, report, repo, receipt, followup, expect_stall)) in cases.into_iter().enumerate() {
+        let tick = h.started_ms + index as u64 * 200_000;
+        *lab.report.lock().unwrap() = report;
+        h.collect_snapshot("p", "t-0001", false).await.unwrap();
+        let r = h
+            .update_rec("p", "t-0001", |r| {
+                assert!(r.report_changed_ms.is_some());
+                r.report_changed_ms = Some(receipt);
+                r.repo = Some(format!("/source/{repo}"));
+            })
+            .unwrap();
+        assert_eq!(h.verified_report(&r).as_deref(), Some(report));
+        let progress_at = if followup { receipt + 1 } else { issued_ms - 2 };
+        h.inner.lock().unwrap().panes.get_mut("s").unwrap().agent = Some(
+            serde_json::from_value(serde_json::json!({
+                "activity":"idle", "since_ms":tick, "harness":"codex",
+                "percent":50, "progress":"작업 중", "progress_at_ms":progress_at
+            }))
+            .unwrap(),
+        );
+        let before = stalled();
+        h.thread_stall_pass_at("p", tick).await;
+        h.thread_stall_pass_at("p", tick + 90_000).await;
+        assert_eq!(stalled() - before, usize::from(expect_stall), "{name}");
+    }
+    let tick = h.started_ms + 2_000_000;
+    {
+        let mut inner = h.inner.lock().unwrap();
+        let a = inner.panes.get_mut("s").unwrap().agent.as_mut().unwrap();
+        a.since_ms = tick;
+        a.progress_at_ms = Some(issued_ms - 2);
+        a.provider_turn = Some(aaa_proto::ProviderTurn {
+            generation_ms: issued_ms - 3,
+            harness_session: "00000000-0000-4000-8000-000000000001".into(),
+            started_ms: issued_ms + 7,
+            at_ms: issued_ms + 8,
+            finished_ms: Some(issued_ms + 8),
+            error: None,
+        });
+    }
+    let before = stalled();
+    h.thread_stall_pass_at("p", tick).await;
+    h.thread_stall_pass_at("p", tick + 90_000).await;
+    assert_eq!(stalled() - before, 1, "새 턴이 진행률 갱신 없이 끝나도 다시 감시한다");
+
+    assert!(h.db.close_landing_window("p", "t-0001", &window).unwrap(), "감시는 창을 닫지 않는다");
+    let tick = tick + 200_000;
+    {
+        let mut inner = h.inner.lock().unwrap();
+        let a = inner.panes.get_mut("s").unwrap().agent.as_mut().unwrap();
+        a.since_ms = tick;
+        a.provider_turn = None;
+    }
+    let before = stalled();
+    h.thread_stall_pass_at("p", tick).await;
+    h.thread_stall_pass_at("p", tick + 90_000).await;
+    assert_eq!(stalled() - before, 1, "창을 닫으면 성공 보고의 보류가 끝난다");
+    lab.close().await;
+}
+
+#[tokio::test]
 async fn identical_landing_text_rejects_answers_for_a_previous_set_of_cards() {
     const LANDING: &str =
         "[착지] 검사 중\n## Questions\n### 1. 자리\n- A 아래\n- B 위\n### 2. 색\n- A 파랑\n- B 회색\n";

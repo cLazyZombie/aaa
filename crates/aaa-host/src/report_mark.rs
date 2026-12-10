@@ -60,6 +60,27 @@ pub(crate) fn needs_user(report: &str) -> bool {
     matches!(marker(report), Some("[결정 필요]" | "[검수 대기]" | "[확인 필요]" | "[사람 필요]"))
 }
 
+pub(crate) fn attention(report: &str) -> Option<ReportAttention> {
+    if needs_user(report) {
+        return Some(ReportAttention::NeedsUser);
+    }
+    done(marker(report)).then_some(ReportAttention::Completed)
+}
+
+/// 여러 묶음을 착지하는 thread가 첫 줄에 쓴 결과. 끝난 보고의 [완료] 표지는 별도로 읽는다.
+pub(crate) fn landing_success(report: &str, repo: &str) -> bool {
+    let Some(result) = report.trim_start_matches('\u{feff}').lines().next().and_then(|l| l.strip_prefix("착지: "))
+    else {
+        return false;
+    };
+    let main =
+        result.strip_prefix(repo).and_then(|rest| rest.strip_prefix(" main ")).or_else(|| result.strip_prefix("main "));
+    let Some((sha, "push함 · 실패 없음")) = main.and_then(|line| line.trim_end().split_once(" · ")) else {
+        return false;
+    };
+    (7..=64).contains(&sha.len()) && sha.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 /// 착지 보고의 Questions는 앞 보고의 미답 카드를 이어 갈 후보로만 읽는다.
 pub(crate) fn carries_questions(report: &str) -> bool {
     stage(report) == Some(aaa_proto::ThreadStage::Landing)
@@ -402,17 +423,30 @@ impl Host {
 
     /// 사본의 표지 의도. 알림을 낼 때는 현재 카드의 답 상태도 본다.
     pub(crate) fn report_attention(&self, r: &ThreadRec) -> Option<ReportAttention> {
-        let report = self.verified_report(r)?;
-        if needs_user(&report) {
-            return Some(ReportAttention::NeedsUser);
-        }
-        done(marker(&report)).then_some(ReportAttention::Completed)
+        attention(&self.verified_report(r)?)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn landing_success_requires_an_unambiguous_first_line() {
+        for (report, expected) in [
+            ("착지: repo main 1a2b3c4d · push함 · 실패 없음\n다음 묶음 대기", true),
+            ("\u{feff}착지: main 1a2b3c4d · push함 · 실패 없음\r\n", true),
+            ("착지: other main 1a2b3c4d · push함 · 실패 없음", false),
+            ("착지: repo main 없음 · push함 · 실패 없음", false),
+            ("착지: repo main 1a2b3c4d · push함 · 검증 실패", false),
+            ("착지: repo main 1a2b3c4d · push함 · 실패 없음 (확인 전)", false),
+            ("[진행 중] 후속 작업\n착지: repo main 1a2b3c4d · push함 · 실패 없음", false),
+            ("```text\n착지: repo main 1a2b3c4d · push함 · 실패 없음\n```", false),
+        ] {
+            assert_eq!(landing_success(report, "repo"), expected, "{report}");
+        }
+    }
+
     #[test]
     fn only_review_without_explicit_questions_gets_an_approval_card() {
         let q = questions("[검수 대기] 시안\n## Report\n검토할 결과\n");
