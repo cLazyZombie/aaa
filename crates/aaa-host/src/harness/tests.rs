@@ -2146,11 +2146,12 @@ async fn agy_defers_unwritten_input_until_the_same_empty_pane() {
                         } else {
                             agy_test_screen("", false)
                         };
-                        let screen = screen.replacen(
-                            "\n────────────────\n",
-                            "\n● [15:19:26] 1h 6m timer running\n────────────────\n",
-                            1,
-                        );
+                        let tasks = if matches!(case, Case::Answer | Case::Draft) {
+                            "\n────────────────\n  ● [13:08:44] SAMPLE_RENDER=1 render running\n────────────────\n"
+                        } else {
+                            "\n● [15:19:26] 1h 6m timer running\n────────────────\n"
+                        };
+                        let screen = screen.replacen("\n────────────────\n", tasks, 1);
                         let screen = if generating
                             && !released.load(Ordering::Relaxed)
                             && (case != Case::GeneratingBeforePaste || screens >= 3)

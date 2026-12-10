@@ -478,14 +478,14 @@ async fn call(
     if let Some(operation) = &mut operation {
         operation.identify_result(&result);
     }
-    let reason = result.as_ref().err().map(|error| error.code);
+    let error = operation.as_ref().and(result.as_ref().err()).cloned();
     let result = result.map(|mut response| {
         attachment_views(&host, &id, &mut response);
         response
     });
     let mut response = api_json(&headers, &Outcome::from(result));
     if let Some(operation) = operation {
-        operation.complete(&host, id, [started, dispatched, handled], reason, &mut response);
+        operation.complete(&host, id, [started, dispatched, handled], error.as_ref(), &mut response);
     }
     response
 }
