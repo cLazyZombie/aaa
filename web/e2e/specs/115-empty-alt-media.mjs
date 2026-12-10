@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createHash } from "node:crypto";
-import { finishFixtureFollowups, root, aaa, until, step, browser, webkit, pairPage, shot } from "../lib/harness.mjs";
+import { finishFixtureFollowups, root, aaa, until, step, browser, webkit, pairPage, shot, domIs, waitOutput } from "../lib/harness.mjs";
 
 async function checkMedia(surface, mediaBase) {
   const images = surface.locator("img");
@@ -93,6 +93,59 @@ export default async function () {
   await step("WebKit 휴대폰: 카드·보고의 빈 alt 그림·영상·기존 alt·빈 링크", async () => {
     const wk = await webkit.launch();
     try { await check(wk, 390); } finally { await wk.close(); }
+  });
+  await step("WebKit 휴대폰: 긴 영상 카드의 답 거절 사유가 화면과 host 로그에 그대로 남는다", async () => {
+    await until("brief 전달", () => aaa("thread", "show", thread.id).brief === "delivered");
+    const wk = await webkit.launch();
+    try {
+      const { page } = await pairPage(wk, aaa("web", "pair").code, { width: 390, height: 844 }, { hash: `#question=${thread.id}`, serviceWorkers: "block" });
+      const card = page.getByTestId(`thread-ask-${thread.id}`);
+      const send = card.getByTestId("thread-ask-send");
+      const answerApi = res => res.url().endsWith("/api/v1/call") && res.request().postDataJSON()?.op === "thread_answer";
+      const seen = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      const stale = async route => {
+        const request = route.request().postDataJSON();
+        if (request?.op !== "thread_answer") return route.fallback();
+        seen.resolve();
+        await release.promise;
+        // 실제 host가 지난 판의 답을 거절한다. 카드에는 새 판을 먼저 도착시키지 않는다.
+        await route.continue({ postData: JSON.stringify({ ...request, report_hash: "old" }) });
+      };
+      await page.route("**/api/v1/call", stale);
+      await card.getByTestId("thread-ask-pick-1A").click();
+      const refused = page.waitForResponse(answerApi);
+      try {
+        await send.click();
+        await seen.promise;
+        // 응답을 기다리는 동안 시안으로 돌아가면 제출 위치는 화면에서 벗어난다.
+        await card.locator("video").first().evaluate(video => video.scrollIntoView());
+      } finally { release.resolve(); }
+      const response = await refused;
+      await page.unroute("**/api/v1/call", stale);
+      const { err } = await response.json();
+      assert.deepEqual(err, { code: "bad_request", message: "질문이 바뀌었다(새 보고가 왔다). 다시 읽고 답한다" });
+      await domIs(page, "오류 원문 전체가 화면에 보임", message => {
+        const scroller = document.querySelector('[data-testid="asks-scroll"]');
+        const alert = scroller?.querySelector('.thread-ask-card [role="alert"]');
+        if (!alert || alert.textContent !== message) return false;
+        const box = alert.getBoundingClientRect();
+        const viewport = scroller.getBoundingClientRect();
+        return box.top >= viewport.top && box.bottom <= viewport.bottom;
+      }, err.message);
+      const trace = response.headers()["x-aaa-answer-trace"];
+      assert.match(trace, /^[0-9A-Z]{26}$/);
+      const log = fs.readFileSync(`${root}/host.log`, "utf8").split("\n")
+        .find(line => line.includes("web_rpc") && line.includes(`trace="${trace}"`));
+      assert.ok(log?.includes(`reason=Some(BadRequest) detail="${err.message}"`), log);
+      assert.equal(aaa("thread", "show", thread.id).questions.answer, null);
+      assert.equal(await card.getByTestId("thread-ask-pick-1A").getAttribute("aria-checked"), "true");
+
+      const accepted = page.waitForResponse(answerApi);
+      await send.click();
+      assert.equal((await (await accepted).json()).ok?.questions?.answer?.summary, "1A");
+      await waitOutput(thread.pane, "보고의 질문에 대한 사용자 답(1A)");
+    } finally { await wk.close(); }
   });
   finishFixtureFollowups(thread.id);
   aaa("thread", "resolve", thread.id);

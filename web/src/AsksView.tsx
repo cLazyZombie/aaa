@@ -427,6 +427,10 @@ function QuestionCard({
   const onUploading = useCallback((field: string) => (count: number) => setUploads((u) => (u[field] === count ? u : { ...u, [field]: count })), []);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const errorRef = useRef<HTMLParagraphElement>(null);
+  useLayoutEffect(() => {
+    if (active && error !== null) errorRef.current?.scrollIntoView({ block: "nearest" });
+  }, [active, error]);
   const revision = useRef(q.report_hash);
   revision.current = q.report_hash;
   useLayoutEffect(() => { setPending(false); setError(null); }, [q.report_hash]);
@@ -599,7 +603,7 @@ function QuestionCard({
       </div>
       {!canControl && <p className="prompt-card-hint">보기 권한이라 답할 수 없다</p>}
       {needsReviewText && <p className="muted" data-testid="review-needs-text">고칠 점을 글로 적어 답한다.</p>}
-      {error !== null && <p className="prompt-card-error" role="alert">{error}</p>}
+      {error !== null && <p ref={errorRef} className="prompt-card-error" role="alert">{error}</p>}
     </section>
   );
 }

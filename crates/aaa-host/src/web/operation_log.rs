@@ -1,4 +1,4 @@
-//! 운영 로그에는 요청 본문과 오류 문구 대신 고정 작업명과 결과 코드만 쓴다.
+//! 운영 로그에는 고정 작업명과 결과 코드를 쓴다. thread 카드 답이 BadRequest로 거절되면 host의 거절 사유도 쓴다.
 
 use super::*;
 use std::collections::VecDeque;
@@ -58,7 +58,7 @@ impl Operation {
         host: &Host,
         device: String,
         [started, dispatched, handled]: [Instant; 3],
-        reason: Option<ErrorCode>,
+        error: Option<&ErrorBody>,
         response: &mut Response,
     ) {
         let now = Instant::now();
@@ -67,8 +67,12 @@ impl Operation {
         let prepare_ms = ms(dispatched - started);
         let response_ms = ms(now - handled);
         let trace = self.trace.take();
+        let reason = error.map(|e| e.code);
         let result = if reason.is_some() { "failed" } else { "ok" };
         if total_ms >= 500 || reason.is_some() {
+            let detail = error
+                .filter(|e| self.name == "thread_answer" && e.code == ErrorCode::BadRequest)
+                .map(|e| aaa_common::redact::text(&e.message));
             tracing::info!(
                 op = self.name,
                 target = self.target.as_deref(),
@@ -79,6 +83,7 @@ impl Operation {
                 response_ms,
                 result,
                 ?reason,
+                detail = detail.as_deref(),
                 "web_rpc"
             );
         }

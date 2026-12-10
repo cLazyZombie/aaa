@@ -272,10 +272,28 @@ fn agy_box(lines: &[Line]) -> Option<(usize, Vec<Line>, bool)> {
         is_rule(&lines[i - 1])
             && matches!(text(&lines[i]).strip_prefix('>'), Some(rest) if rest.is_empty() || rest.starts_with(' '))
     })?;
+    // 작업 패널이 별도 테두리를 쓰면, 작업 줄 위의 가로줄이 실제 편집기 아래 테두리다.
+    let footer_rule = text(&lines[bottom]);
+    let mut end = bottom;
+    let mut has_tasks = false;
+    for i in (at + 1..bottom).rev() {
+        let row = text(&lines[i]);
+        if row.trim().is_empty() {
+            continue;
+        }
+        if agy_task_row(row.trim_start()) {
+            has_tasks = true;
+            continue;
+        }
+        if has_tasks && row.trim_end() == footer_rule.trim_end() && row.starts_with('─') {
+            end = i;
+        }
+        break;
+    }
     let mut rows = vec![after(&lines[at], '>')?];
     // 편집기의 이어지는 행은 두 칸 들여쓴다. 왼쪽 끝에 그린 작업 패널만 분리한다.
-    let mut end = bottom;
-    for i in (at + 1..bottom).rev() {
+    let editor_bottom = end;
+    for i in (at + 1..editor_bottom).rev() {
         let row = text(&lines[i]);
         if agy_task_row(&row) {
             end = i;
@@ -531,6 +549,20 @@ mod tests {
         assert_eq!(box_text("agy", &screen).as_deref(), Some(timer));
         let screen = format!("{rule}\n> /\n{rule}\n↑/↓ Navigate · enter Select · tab Complete\n{footer}\n{command}");
         assert_eq!(check("agy", &screen), Draft::Unknown);
+    }
+
+    #[test]
+    fn agy_reads_the_editor_above_a_separately_bordered_task_panel() {
+        let rule = "─".repeat(120);
+        let task = "  ● [13:08:44] SAMPLE_RENDER=1 render running";
+        let footer = "? for shortcuts    Gemini 4 Neon · high · 1 task(s) · /tasks";
+        let screen = |input| format!("{rule}\n>{input}\n{rule}\n{task}\n{rule}\n{footer}");
+        assert_eq!(check("agy", &screen("")), Draft::Empty);
+        let typed = screen(" first\n  second").replace(footer, "    Gemini 4 Neon · high · 1 task(s) · /tasks");
+        assert_eq!(box_text("agy", &typed).as_deref(), Some("first second"));
+        // 들여쓴 가로줄과 작업 모양의 글은 편집기 안에서 직접 입력할 수 있다.
+        let draft = format!("{rule}\n> first\n  {rule}\n{task}\n{rule}\n{footer}");
+        assert!(box_text("agy", &draft).unwrap().ends_with(task.trim()));
     }
 
     #[test]
