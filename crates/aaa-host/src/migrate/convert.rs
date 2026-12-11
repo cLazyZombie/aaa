@@ -154,6 +154,7 @@ pub(crate) fn thread_rec(
         cwd: opt(&t.cwd),
         work_dir: opt(&t.thread_dir),
         pane: None,
+        profile_restart_pane: None,
         status: ThreadStatus::Resolved,
         brief: BriefState::Delivered,
         brief_attempts: 0,

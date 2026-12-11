@@ -1,3 +1,4 @@
+- t-2833 [모델 변경 뒤 답과 메시지의 수락 검증](testing-restarted-message-t-2833.md)
 - t-2774 [미답 보고 질문 철회 검증](testing-question-withdraw-t-2774.md)
 - t-2786 [agy 작업 패널과 웹 카드 거절 검증](testing-card-answer-badrequest-t-2786.md)
 - t-2801 [착지 성공 뒤 멈춤 알림 보류 검증](testing-landing-stall-t-2801.md)

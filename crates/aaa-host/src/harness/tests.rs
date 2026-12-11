@@ -676,6 +676,246 @@ async fn card_answers_wait_for_the_same_report_and_pane_and_start_input_once() {
 
 /// 실제 ConPTY 재현의 버퍼 경계와 Enter 한 번, 경계 중 뜬 승인 창을 지킨다.
 #[tokio::test(start_paused = true)]
+async fn restarted_input_waits_for_its_transcript_and_is_written_once() {
+    use aaa_proto::{
+        AgentResponse, AnswerDelivery, ChatMessage, ChatReceipt, ChatRole, InputReceiptMethod, LinkMsg, Outcome,
+    };
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use crate::answer_delivery::MessageOrigin;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Case {
+        Card,
+        Message,
+        Interrupt,
+        ManualInput,
+        ChangedReport,
+        Replaced,
+    }
+
+    for case in [Case::Card, Case::Message, Case::Interrupt, Case::ManualInput, Case::ChangedReport, Case::Replaced] {
+        let card = !matches!(case, Case::Message | Case::Interrupt);
+        let (h, _lab) = host_with_pane();
+        h.project_create("demo", Default::default(), "test").unwrap();
+        let mut rec = ThreadRec::starting(
+            "demo",
+            "기록 지연",
+            "m",
+            "claude",
+            aaa_proto::Role::Worker,
+            aaa_proto::ThreadKind::Dir,
+            1,
+        );
+        rec.id = "t-0001".into();
+        rec.pane = Some("s".into());
+        rec.profile_restart_pane = rec.pane.clone();
+        rec.work_dir = Some("fixture".into());
+        rec.brief = BriefState::Delivered;
+        rec.status = ThreadStatus::Open;
+        rec.report_hash = Some("report-a".into());
+        rec.questions = aaa_proto::report_questions("## Questions\n### 1. 구현\n- A 지금 구현\n- B 폐기\n");
+        h.db.thread_import("demo", &rec.id, "open", &serde_json::to_string(&rec).unwrap()).unwrap();
+        h.on_harness("m", HarnessEvent { harness: "claude".into(), ..codex_event("idle", 1) });
+
+        let (outgoing, mut frames) = aaa_common::conn::frame_channel();
+        let conn = crate::AgentConn::new(outgoing, 1);
+        submission_machine(&h, conn.clone(), "macos", vec!["chat_pages.v1".into(), "report_hash.v1".into()]);
+        let ready = Arc::new(AtomicBool::new(false));
+        let verification_reads = Arc::new(AtomicUsize::new(0));
+        let (writes, mut written) = tokio::sync::mpsc::unbounded_channel();
+        let fake_host = h.clone();
+        let agent_conn = conn.clone();
+        let has_transcript = ready.clone();
+        let reads = verification_reads.clone();
+        let answer = "지금 구현";
+        let fake = tokio::spawn(async move {
+            let mut entered = false;
+            let mut typed = false;
+            let mut hides_prompt = case == Case::Interrupt;
+            while let Some((_, bytes)) = frames.recv().await {
+                let LinkMsg::Req { id, body, .. } = serde_json::from_slice(&bytes).unwrap() else { panic!("요청") };
+                let reply = match body {
+                    AgentRequest::Screen { .. } => {
+                        let prompt = if typed { answer } else { "" };
+                        let s = if hides_prompt {
+                            "✻ Working… (1s · esc to interrupt)".to_string()
+                        } else {
+                            format!("────────────────\n❯ {prompt}\n────────────────\n  ? for shortcuts")
+                        };
+                        AgentResponse::Screen(aaa_proto::ScreenText {
+                            session: "s".into(),
+                            cols: 80,
+                            rows: 24,
+                            lines: lines(&s),
+                            cursor_row: 0,
+                            cursor_col: 0,
+                            ansi: s,
+                        })
+                    }
+                    AgentRequest::Chat { harness_session, .. } => {
+                        assert_eq!(harness_session.as_deref(), Some("11111111-2222-4333-8444-555555555555"));
+                        let receipt = |id: &str| ChatMessage {
+                            id: Some(id.into()),
+                            role: ChatRole::User,
+                            text: answer.into(),
+                            pending: false,
+                            receipt: Some(ChatReceipt {
+                                sha256: crate::prompt_receipt::receipt_hash(answer),
+                                method: InputReceiptMethod::Normal,
+                            }),
+                        };
+                        let mut messages = Vec::new();
+                        let mut history = None;
+                        if has_transcript.load(Ordering::Relaxed) {
+                            history = Some("resumed".into());
+                            messages.push(receipt("file:0001"));
+                            if entered {
+                                match reads.fetch_add(1, Ordering::Relaxed) {
+                                    // 다른 기록의 같은 본문과, 이 기록에 이미 있던 같은 본문은 수락 증거가 아니다.
+                                    0 => {
+                                        history = Some("previous".into());
+                                        messages.push(receipt("file:0002"));
+                                    }
+                                    1 => {}
+                                    _ => messages.push(receipt("file:0002")),
+                                }
+                            }
+                        }
+                        AgentResponse::Chat { messages, history, truncated: false, before: None }
+                    }
+                    AgentRequest::ReportHash { .. } => AgentResponse::ReportHash { hash: "report-a".into() },
+                    AgentRequest::Input { session, data } => {
+                        assert_eq!(session, "s");
+                        let activity = match data.0.as_slice() {
+                            b"\r" => {
+                                entered = true;
+                                "working"
+                            }
+                            b"\x1b" => {
+                                hides_prompt = false;
+                                "idle"
+                            }
+                            _ => {
+                                typed = true;
+                                "idle"
+                            }
+                        };
+                        fake_host
+                            .on_harness("m", HarnessEvent { harness: "claude".into(), ..codex_event(activity, 4) });
+                        writes.send(data.0).unwrap();
+                        AgentResponse::Done
+                    }
+                    _ => AgentResponse::Done,
+                };
+                if let Some(tx) = agent_conn.pending.lock().unwrap().remove(&id) {
+                    tx.send(Outcome::Ok(reply)).unwrap();
+                }
+            }
+        });
+        let deliver = || h.load("demo", &rec.id).unwrap().question_answer.unwrap().delivery;
+        let message = if card {
+            let target = h.restarted_answer_target(&rec, "report-a", 1).await.unwrap();
+            h.update_rec("demo", &rec.id, |r| {
+                r.question_answer = Some(aaa_proto::QuestionAnswerView {
+                    delivery: None,
+                    implementation_model: None,
+                    picks: vec![Some(0)],
+                    text: None,
+                    comments: vec![],
+                    summary: answer.into(),
+                    by: "검수자".into(),
+                    at_ms: 1,
+                });
+            })
+            .unwrap();
+            let message = h
+                .thread_message_inner(
+                    "demo",
+                    &rec.id,
+                    answer.into(),
+                    MessageMode::Queue,
+                    "device:fixture",
+                    MessageOrigin::Card(CardSend::Initial(&target, answer)),
+                )
+                .await
+                .unwrap();
+            assert_eq!(deliver(), Some(AnswerDelivery::Waiting));
+            assert!(
+                h.thread_answer("demo", &rec.id, "report-a", vec![Some(0)], None, vec![], "device:fixture")
+                    .await
+                    .is_err()
+            );
+            message
+        } else {
+            if case == Case::Interrupt {
+                h.on_harness("m", HarnessEvent { harness: "claude".into(), ..codex_event("working", 2) });
+            }
+            let mode = if case == Case::Interrupt { MessageMode::Interrupt } else { MessageMode::Queue };
+            h.thread_message("demo", &rec.id, answer.into(), mode, "device:fixture").await.unwrap()
+        };
+        let message_row = || {
+            let rows = h.db.rec_list("messages", None).unwrap();
+            assert_eq!(rows.len(), 1);
+            serde_json::from_str::<MessageView>(&rows[0]).unwrap()
+        };
+        let notice = |event: &str| h.inbox("demo", true, true).unwrap().items.into_iter().find(|i| i.event == event);
+        let waiting = notice(if card { "question answer waiting" } else { "message waiting" }).unwrap();
+        assert_eq!(message.state, DeliveryState::Queued);
+        assert_eq!(message.input, Some(MessageInput::NotWritten));
+        assert!(written.try_recv().is_err());
+        let mut session_start = codex_event("session_start", 3);
+        session_start.harness = "claude".into();
+        session_start.harness_session = Some("11111111-2222-4333-8444-555555555555".into());
+        h.on_harness("m", session_start);
+        h.pending_delivery_pass("demo").await;
+        assert_eq!(h.db.pending_deliveries("demo").unwrap().len(), 1);
+        assert!(written.try_recv().is_err());
+
+        match case {
+            Case::ManualInput => {
+                conn.request(AgentRequest::Input { session: "s".into(), data: B64(b"manual".to_vec()) }).await.unwrap();
+                assert_eq!(written.try_recv().unwrap(), b"manual");
+            }
+            Case::ChangedReport => {
+                h.update_rec("demo", &rec.id, |r| {
+                    r.question_answer = None;
+                    r.report_hash = Some("report-b".into());
+                })
+                .unwrap();
+            }
+            Case::Replaced => h.inner.lock().unwrap().panes.get_mut("s").unwrap().info.started_at_ms = 1,
+            _ => {}
+        }
+        ready.store(true, Ordering::Relaxed);
+        h.pending_delivery_pass("demo").await;
+        h.pending_delivery_pass("demo").await;
+        assert!(h.db.pending_deliveries("demo").unwrap().is_empty());
+        match case {
+            Case::ManualInput | Case::ChangedReport | Case::Replaced => {
+                assert_eq!(message_row().input, Some(MessageInput::NotWritten));
+                assert_eq!(notice("question answer held").unwrap().id, waiting.id);
+            }
+            Case::Card | Case::Message | Case::Interrupt => {
+                if case == Case::Interrupt {
+                    assert_eq!(written.try_recv().unwrap(), b"\x1b");
+                }
+                assert_eq!(written.try_recv().unwrap(), answer.as_bytes());
+                assert_eq!(written.try_recv().unwrap(), b"\r");
+                assert_eq!(verification_reads.load(Ordering::Relaxed), 3, "{case:?}");
+                let recorded = message_row();
+                assert_eq!(recorded.id, message.id);
+                assert_eq!(recorded.state, DeliveryState::Accepted, "{case:?}");
+                assert_eq!(recorded.input, Some(MessageInput::Submitted));
+                assert_eq!(notice(if card { "question answered" } else { "message accepted" }).unwrap().id, waiting.id);
+            }
+        }
+        assert!(written.try_recv().is_err(), "{case:?}");
+        fake.abort();
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn windows_codex_flushes_the_paste_before_one_enter_and_rechecks_a_modal() {
     use aaa_proto::{AgentResponse, LinkMsg, Outcome};
     for (os, modal) in [("windows", false), ("windows", true), ("macos", false)] {

@@ -43,6 +43,7 @@ fn open_thread() -> ThreadRec {
         cwd: None,
         work_dir: None,
         pane: Some("pane".into()),
+        profile_restart_pane: None,
         launch_sent: false,
         launch_existing_slot: false,
         status: ThreadStatus::Open,

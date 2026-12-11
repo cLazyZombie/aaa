@@ -1,4 +1,4 @@
-//! 아직 쓰지 않은 카드 답과 agy 메시지를 같은 실행의 빈 입력창에 전달한다.
+//! 아직 쓰지 않은 카드 답과 메시지를 같은 실행의 입력창에 전달한다.
 
 use std::sync::Arc;
 
@@ -23,6 +23,8 @@ pub(crate) struct DeliveryPane {
     pane_started_ms: u64,
     pane_boot_id: String,
     harness_session: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) require_receipt: bool,
 }
 
 impl DeliveryPane {
@@ -139,7 +141,7 @@ pub(crate) enum MessageOrigin<'a> {
 }
 
 impl CardSend<'_> {
-    fn target(&self) -> &AnswerTarget {
+    pub(crate) fn target(&self) -> &AnswerTarget {
         match self {
             Self::Initial(target, _) => target,
             Self::Resume(pending) => &pending.answer_target,
@@ -166,7 +168,7 @@ impl Host {
             thread: rec.id.clone(),
             report_changed_ms: rec.report_changed_ms,
             report_id: self.thread_report_id(&rec.project, &rec.id, Some(report)),
-            delivery_pane: self.delivery_pane(&rec.machine_id, pane)?,
+            delivery_pane: self.thread_delivery_pane(rec, pane)?,
             answer_at_ms,
             require_idle_prompt: false,
         })
@@ -181,7 +183,14 @@ impl Host {
             pane_started_ms: record.info.started_at_ms,
             pane_boot_id: record.info.boot_id.clone(),
             harness_session: record.agent.as_ref().and_then(|agent| agent.harness_session.clone()),
+            require_receipt: false,
         })
+    }
+
+    pub(crate) fn thread_delivery_pane(&self, rec: &ThreadRec, pane: &str) -> Result<DeliveryPane, ErrorBody> {
+        let mut target = self.delivery_pane(&rec.machine_id, pane)?;
+        target.require_receipt = rec.profile_restart_pane.as_deref() == Some(pane);
+        Ok(target)
     }
 
     pub(crate) async fn restarted_answer_target(
@@ -209,6 +218,9 @@ impl Host {
                 {
                     let mut target = self.answer_target(&current, report, answer_at_ms)?;
                     target.require_idle_prompt = true;
+                    target.delivery_pane.require_receipt = self
+                        .pane_agent(&first.delivery_pane.pane)
+                        .is_some_and(|agent| matches!(agent.harness.as_str(), "claude" | "codex"));
                     return Ok(target);
                 }
                 if matches!(events.recv().await, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
@@ -281,6 +293,7 @@ impl Host {
             &format!("{}: {} · 카드 답 전달 대기", m.thread, m.id),
             inbox_body,
         );
+        self.tick_wake.notify_one();
         Ok(())
     }
 
@@ -386,7 +399,7 @@ impl Host {
         let asked = target.receipt(&rec).map_or_else(|| rec.clone(), |receipt| receipt.original(&rec));
         let mut message = m.clone();
         // 대기 표지는 입력을 시작하기 직전에만 제거한다. 화면이 다시 막힌 경우 다음 tick에서 본다.
-        self.deliver(&mut message, &pane.machine, &pane.pane, Some(CardSend::Resume(pending)), None).await?;
+        self.deliver(&mut message, &pane.machine, &pane.pane, Some(CardSend::Resume(pending)), None, None).await?;
         if message.state != DeliveryState::Queued {
             if target.landing_changed_before_enter(&self.load(&m.project, &m.thread)?, message.input) {
                 return Ok(());
@@ -466,6 +479,7 @@ impl Host {
             MESSAGE_WAITING_EVENT,
             &format!("{}: {} · 메시지 전달 대기", m.thread, m.id),
         );
+        self.tick_wake.notify_one();
         Ok(())
     }
 
@@ -526,11 +540,12 @@ impl Host {
                 );
             }
         } else if same_pane == Some(true)
-            && self.delivery_prompt_ready(&target.machine, &target.pane).await
+            && (target.require_receipt && m.mode == aaa_proto::MessageMode::Interrupt
+                || self.delivery_prompt_ready(&target.machine, &target.pane).await)
             && let Ok(_guard) = self.deliver_lock.try_lock()
         {
             let mut message = m.clone();
-            self.deliver(&mut message, &target.machine, &target.pane, None, Some(pending)).await?;
+            self.deliver(&mut message, &target.machine, &target.pane, None, Some(pending), None).await?;
         }
         Ok(())
     }

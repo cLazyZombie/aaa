@@ -28,7 +28,7 @@ use crate::{Host, err};
 
 struct Submission<'a> {
     id: &'a str,
-    message: bool,
+    message_thread: Option<(&'a str, &'a str)>,
     nudge: bool,
     nudge_input: NudgeInput,
     previous_message: PreviousMessage,
@@ -37,6 +37,9 @@ struct Submission<'a> {
     card: Option<CardSend<'a>>,
     limit_wait: bool,
     agy_busy: Option<(DeliveryPane, String)>,
+    restart_input: Option<(&'a DeliveryPane, &'a str)>,
+    receipt_wait: bool,
+    interrupt: bool,
     pending_message: Option<&'a PendingMessage>,
     resume_claimed: bool,
 }
@@ -51,7 +54,7 @@ impl<'a> Submission<'a> {
     fn new(id: &'a str) -> Self {
         Self {
             id,
-            message: false,
+            message_thread: None,
             nudge: false,
             nudge_input: NudgeInput::default(),
             previous_message: PreviousMessage::None,
@@ -60,6 +63,9 @@ impl<'a> Submission<'a> {
             card: None,
             limit_wait: false,
             agy_busy: None,
+            restart_input: None,
+            receipt_wait: false,
+            interrupt: false,
             pending_message: None,
             resume_claimed: false,
         }
