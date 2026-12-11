@@ -28,6 +28,7 @@
 - t-2543 [thread 임시 디스크와 종료 정리 검증](testing-thread-temp-t-2543.md)
 - t-2527 [착지 보고의 미답 질문 검증](testing-landing-questions-t-2527.md)
 - t-2526 [Claude 빌드 감시 중 멈춤 알림 검증](testing-claude-monitor-stall-t-2526.md)
+- t-2811 [시안 검수 카드에서 지금 구현 모델 선택 검증](testing-implementation-model-t-2811.md)
 - t-2495 [구현 결정 카드의 모델 선택 검증](testing-implementation-model-t-2495.md)
 - t-2489 [머신 예약 해제 응답과 중복 알림 검증](testing-machine-release-t-2489.md)
 - t-2473 [활동 막대 작업·머신 수 검증](testing-activity-counts-t-2473.md)

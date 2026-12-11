@@ -8,17 +8,10 @@ use aaa_proto::{
 use crate::orch::{ThreadRec, bad, internal};
 use crate::{Host, err};
 
-fn indices(item: &ThreadQuestion) -> Option<(u32, u32)> {
-    if item.choices.len() != 3 {
-        return None;
-    }
-    let now = item.choice_index("A")?;
-    let task = item.choice_index("B")?;
-    let discard = item.choice_index("C")?;
-    (item.choices[now as usize].label == "지금 구현"
-        && item.choices[task as usize].label == "할 일로 만들기"
-        && item.choices[discard as usize].label == "폐기")
-        .then_some((now, task))
+fn indices(item: &ThreadQuestion) -> Option<(u32, Option<u32>)> {
+    let now = item.choice_index("A").filter(|&i| item.choices[i as usize].label == "지금 구현")?;
+    let task = item.choice_index("B").filter(|&i| item.choices[i as usize].label == "할 일로 만들기");
+    Some((now, task))
 }
 
 pub(crate) fn question(rec: &ThreadRec, items: &[ThreadQuestion]) -> Option<ImplementationQuestion> {
@@ -33,13 +26,31 @@ pub(crate) fn question(rec: &ThreadRec, items: &[ThreadQuestion]) -> Option<Impl
     {
         return None;
     }
-    let harness = &rec.launch.as_ref()?.harness;
-    let mut decisions = items.iter().filter_map(|item| {
+    select_question(items, &rec.launch.as_ref()?.harness)
+}
+
+fn select_question(items: &[ThreadQuestion], harness: &str) -> Option<ImplementationQuestion> {
+    let mut candidates = items.iter().filter_map(|item| {
         let (now, task) = indices(item)?;
-        Some(ImplementationQuestion { id: item.id.clone()?, now, task, harness: harness.clone() })
+        Some((item, item.id.as_deref()?, now, task))
     });
-    let selected = decisions.next()?;
-    decisions.next().is_none().then_some(selected)
+    // 한 보고에 모델 입력은 하나다. 이전에 지원하던 표준 질문이 있으면 그 질문을 우선한다.
+    let mut standard = candidates.clone().filter(|(item, _, _, task)| {
+        task.is_some()
+            && item.choices.len() == 3
+            && item.choice_index("C").is_some_and(|i| item.choices[i as usize].label == "폐기")
+    });
+    let ((_, id, now, task), another) = match standard.next() {
+        Some(selected) => (selected, standard.next()),
+        None => (candidates.next()?, candidates.next()),
+    };
+    // 기존 웹과 답 검증 모두 now를 먼저 확인한다. 같은 위치면 지금 구현에서만 모델을 고른다.
+    another.is_none().then(|| ImplementationQuestion {
+        id: id.into(),
+        now,
+        task: task.unwrap_or(now),
+        harness: harness.into(),
+    })
 }
 
 impl Host {
@@ -121,11 +132,46 @@ impl Host {
             .enumerate()
             .find(|(_, item)| item.id.as_deref() == Some(question))
             .ok_or_else(|| bad("답한 질문의 원문이 없다"))?;
-        if !indices(item).is_some_and(|(_, b)| record.answer.as_ref().is_some_and(|a| a.picks.get(n) == Some(&Some(b))))
+        if !indices(item)
+            .and_then(|(_, task)| task)
+            .is_some_and(|b| record.answer.as_ref().is_some_and(|a| a.picks.get(n) == Some(&Some(b))))
         {
             return Err(bad("웹에서 「할 일로 만들기」를 고른 모델만 쓸 수 있다"));
         }
         *profile = Some(selected.profile.clone());
         self.task_edit_from_answer(project, task, actor, &selected, &title).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{indices, select_question};
+    use aaa_proto::parse_report_questions;
+
+    #[test]
+    fn implementation_choices_match_their_own_labels() {
+        for (choices, expected) in [
+            ("- A 지금 구현 (추천) — 시안 적용\n- B 형태·비율 다듬기\n- C 폐기", Some((0, None))),
+            ("- A 지금 구현\n- B 할 일로 만들기\n- C 폐기", Some((0, Some(1)))),
+            ("- A 지금 구현\n- B 보류", Some((0, None))),
+            ("- A 시안 확정\n- B 할 일로 만들기\n- C 폐기", None),
+        ] {
+            let report = format!("## Questions\n### 1. 시안 검수\n{choices}\n");
+            assert_eq!(indices(&parse_report_questions(&report).items[0]), expected, "{choices}");
+        }
+    }
+
+    #[test]
+    fn standard_question_keeps_the_model_picker_in_a_mixed_report() {
+        let mut report = parse_report_questions(
+            "## Questions\n### 1. 시안 검수\n- A 지금 구현\n- B 형태·비율 다듬기\n- C 폐기\n\n\
+             ### 2. 구현 결정\n- A 지금 구현\n- B 할 일로 만들기\n- C 폐기\n",
+        );
+        report.items[0].id = Some("q-1000".into());
+        report.items[1].id = Some("q-1001".into());
+        let selected = select_question(&report.items, "claude").unwrap();
+        assert_eq!((selected.id.as_str(), selected.now, selected.task), ("q-1001", 0, 1));
+        report.items[1].choices[1].label = "보류".into();
+        assert!(select_question(&report.items, "claude").is_none());
     }
 }

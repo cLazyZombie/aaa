@@ -53,20 +53,22 @@ const show = (thread) => aaa("thread", "show", "demo", thread);
 const rows = (file) => fs.readFileSync(file, "utf8").trimEnd().split("\n").map(JSON.parse);
 const quote = (text) => `'${text.replaceAll("'", "'\\''")}'`;
 
-async function decisionCard(title, engine, width) {
+async function decisionCard(title, engine, width, {
+  status = "결정 필요", secondChoice = "할 일로 만들기",
+} = {}) {
   const thread = aaa("thread", "start", "demo", "--title", title, "--machine", "labA",
     "--profile", "decision-a", "--kind", "dir", "--task-file", taskFile);
   const log = `${root}/${thread.id}`;
   await until("brief 전달", () => show(thread.id).brief === "delivered");
   fs.writeFileSync(`${log}/mode`, "prompt");
-  const report = `[결정 필요] ${title}\n\n## Questions\n### 1. ${title}\n- A 지금 구현 (추천)\n- B 할 일로 만들기\n- C 폐기\n`;
+  const report = `[${status}] ${title}\n\n## Questions\n### 1. ${title}\n- A 지금 구현 (추천) — 시안을 적용한다\n- B ${secondChoice}\n- C 폐기\n`;
   const hash = createHash("sha256").update(report).digest("hex");
   fs.writeFileSync(`${thread.work_dir}/report.md`, report);
-  const view = await until("구현 결정 수집과 빈 입력창", () => {
+  const view = await until("질문 수집과 빈 입력창", () => {
     const v = show(thread.id);
-    return v.report_hash === hash && v.agent?.activity === "idle" && v.questions?.implementation && v;
+    return v.report_hash === hash && v.agent?.activity === "idle" && v.questions?.items[0]?.id && v;
   });
-  const question = view.questions.implementation.id;
+  const question = view.questions.items[0].id;
   const { page, errors } = await pairPage(engine, aaa("web", "pair").code, { width, height: 844 }, { hash: `#question=${question}` });
   const card = page.getByTestId(`thread-ask-${thread.id}`);
   return { page, errors, card, thread, log, question, hash, picker: card.getByTestId("ask-implementation-profile") };
@@ -88,8 +90,8 @@ async function rawAnswer(page, request) {
 }
 
 export default async function () {
+  aaa("project", "create", "demo");
   await step("지금 구현 · 같은 대화 재개 뒤 선택한 모델에서 답을 한 번 받는다", async () => {
-    aaa("project", "create", "demo");
     const { page, errors, card, thread, log, question, hash, picker } =
       await decisionCard("지금 구현할까요?", browser, 1120);
     try {
@@ -135,6 +137,36 @@ export default async function () {
       await domIs(page, "답 기록의 모델", () => document.querySelector('[data-testid="ask-done-model"]')?.textContent.includes("decision-b"));
       assert.deepEqual(errors, []);
     } finally { await page.context().close(); }
+  });
+
+  await step("시안 검수 · B가 다듬기여도 데스크톱 WebKit에서 구현 모델을 고른다", async () => {
+    const wk = await webkit.launch();
+    try {
+      const { page, errors, card, thread, log, question, hash, picker } =
+        await decisionCard("등불 시안 확정", wk, 1120, { status: "검수 대기", secondChoice: "형태·비율 다듬기" });
+      try {
+        await card.getByTestId("thread-ask-pick-1A").click();
+        assert.equal(await picker.count(), 1, "지금 구현 선택에 모델 선택기가 있어야 한다");
+        assert.equal(await picker.inputValue(), "decision-a");
+        await picker.selectOption("decision-b");
+        await shot(page, "150-review-implementation-model");
+        await card.getByTestId("thread-ask-pick-1B").click();
+        assert.equal(await picker.count(), 0);
+        const refused = await rawAnswer(page, { op: "thread_answer", project: "demo", thread: thread.id,
+          report_hash: hash, picks: [1], text: null, implementation_model: { question, profile: "decision-b" } });
+        assert.equal(refused.err?.code, "bad_request");
+        assert.match(refused.err.message, /모델을 적용할 선택지/);
+        await card.getByTestId("thread-ask-pick-1C").click();
+        assert.equal(await picker.count(), 0);
+        await card.getByTestId("thread-ask-pick-1A").click();
+        assert.equal(await picker.inputValue(), "decision-b");
+        const sent = await send(page, card);
+        assert.equal(sent.ok?.kind, "thread", JSON.stringify(sent));
+        await until("새 모델에 구현 답 전달", () => rows(`${log}/inputs`).some(r => r.model === "model-b" && r.draft.includes(question)));
+        await domIs(page, "답 기록의 모델", () => document.querySelector('[data-testid="ask-done-model"]')?.textContent.includes("decision-b"));
+        assert.deepEqual(errors, []);
+      } finally { await page.context().close(); }
+    } finally { await wk.close(); }
   });
 
   await step("할 일로 만들기 · 휴대폰에서 고른 모델을 새 할 일 한 건에 쓴다", async () => {
