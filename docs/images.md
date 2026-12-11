@@ -1,19 +1,19 @@
 # host 계정으로 이미지 생성·편집
 
 어느 harness의 worker thread나 프로젝트 coordinator에서도 `aaa image`를 쓴다.
-현재 머신의 로그인 대신 host가 등록한 Codex 구독 계정으로 생성하고, 결과 파일만 현재 머신에 받는다.
+host 머신에서 기존 Codex 구독 또는 Gemini 개인 구독으로 생성하고 결과 파일을 요청한 머신에 받는다. 생성기는 프로젝트에서 허용한 프로필로 고른다.
 로컬·원격 agent와 host 모두 `imagegen.v1`이 필요하다. 일반 thread의 Front 조작 권한은 그대로다.
 
 ## 준비와 실행
 
-사람이 기존 [계정 관리](accounts.md)로 host의 Codex 기본 계정을 지정하거나 프로젝트의 공통 풀 참여를 켠다.
+Codex를 쓸 때는 사람이 기존 [계정 관리](accounts.md)로 host의 Codex 기본 계정을 지정하거나 프로젝트의 공통 풀 참여를 켠다.
 이 명령은 로그인·기본 계정·풀·profile·시스템 설정을 바꾸지 않는다.
-host Codex의 `--version` 결과는 로그와 이미지 작업의 시작 기록에 남긴다.
+host 생성 도구의 `--version` 결과는 로그와 이미지 작업의 시작 기록에 남긴다.
 판이나 조회 실패로 인증 전달·생성을 막거나 경고하지 않는다.
 
-`--profile`에는 host에서 허용한, 모델을 명시한 Codex profile 이름을 준다.
+`--profile`에는 host에서 허용한, 모델을 명시한 Codex 또는 agy 프로필 이름을 준다.
 예시의 `codex-image`는 그런 profile의 자리표시다. helper는 그 profile의 모델·effort만 사용하며,
-추가 argv·환경·custom command·hook을 실행하지 않는다. profile 변경 뒤 초안 시작은 거부한다.
+프로필에 덧붙인 argv·환경·custom command는 실행하지 않는다. profile 변경 뒤 초안 시작은 거부한다.
 
 thread 안에서 설명을 파일에 쓰고 실행한다:
 
@@ -32,7 +32,23 @@ aaa image generate --profile codex-image --prompt-file edit.txt \
 결과 파일 이름은 `<작업 ID>-<번호>.<형식>`이다. 길이·SHA-256을 확인한 뒤 저장한다.
 같은 파일이면 재사용하고 다른 기존 파일·symlink를 덮어쓰지 않는다. 설명·인증은 명령 인자에 넣지 않는다.
 
-## 계정과 사용량
+## Nano Banana 생성·편집
+
+host 머신의 [Gemini 등록과 로그인](usage.md#gemini-worker)을 사용한다. `--profile`에 기존 agy 프로필 이름을 주면 host의 공식 Antigravity CLI가 내장 이미지 도구를 실행한다. 예시의 `gemini-draw`는 등록한 프로필 이름으로 바꾼다.
+
+```sh
+aaa image generate --profile gemini-draw --prompt-file draw.txt --output-dir library
+aaa image generate --profile gemini-draw --prompt-file edit.txt --image library/reference.png --output-dir library
+```
+
+선택한 프로필의 모델·effort는 agy 대화 모델에 적용된다. 그림은 그 대화의 `generate_image` 도구가 만들며, 이미지 모델 버전은 Google이 제공한다. [Google의 Nano Banana 3 제공 안내](https://antigravity.google/blog/nano-banana-3/)
+
+- 등록된 구독 별칭은 `--account`로 지정할 수 있다. host가 그 머신에 등록한 Google OAuth 계정과 현재 로그인을 대조한다. 실제 생성은 host에서만 진행한다.
+- host에서 등록 구독의 인증을 확인할 수 없으면 작업은 `waiting`이다. macOS의 운영 host와 agent는 같은 사용자의 Aqua 세션에서 agy를 실행한다. SSH의 Background 세션에서는 같은 홈에서도 Keychain 조회 결과가 다를 수 있다. 웹 설정의 계정 → Gemini에서 **host 머신 행**의 상태를 확인하고, 운영 세션에서 구독이 확인되면 같은 ID로 `aaa image start`한다.
+- 결과를 가져오거나 보고서에 붙이는 방법은 두 생성기가 같다. 받은 파일을 thread의 library 안에 두고 `![편집 결과](library/파일이름.png)`처럼 첨부한다.
+- JSON 작업 상태의 `engine`은 `agy` 또는 `codex`이다. Gemini 사용량은 등록한 Gemini 구독에서 관측하고 토큰 합계는 agy가 알려 준 값만 기록한다. Codex 계정 예약과 이름 변경은 Codex 작업에 적용된다.
+
+## Codex 계정과 사용량
 
 - 풀 참여 프로젝트는 현재 허용한 Codex 계정·profile 모델·인증 세대·공유 그룹과 최신 창을 검사한다.
   `--account`는 그 풀의 특정 계정으로 후보를 좁힌다. 공유 별칭의 관측은 계속 제약에 포함한다.

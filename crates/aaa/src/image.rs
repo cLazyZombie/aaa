@@ -16,11 +16,11 @@ use std::{
 pub enum Cmd {
     /// 자기 작업 목록. coordinator는 소속 프로젝트 전체를 본다.
     List,
-    /// host Codex 계정으로 생성·편집하고 결과를 현재 머신에 받는다.
+    /// host의 Codex 또는 Nano Banana로 생성·편집하고 결과를 현재 머신에 받는다.
     Generate {
         #[arg(long)]
         prompt_file: PathBuf,
-        /// 모델을 명시한 host의 Codex profile
+        /// 모델을 명시한 host의 Codex 또는 Gemini(agy) profile
         #[arg(long)]
         profile: String,
         #[arg(long)]

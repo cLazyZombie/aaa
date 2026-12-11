@@ -59,14 +59,25 @@ pub enum ImageState {
     Forgotten,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageEngine {
+    #[default]
+    Codex,
+    Agy,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImageView {
+    /// 구판 원장과 응답은 모두 Codex 작업이다.
+    #[serde(default)]
+    pub engine: ImageEngine,
     pub id: String,
     pub state: ImageState,
     pub account: Option<String>,
     pub reason: String,
     pub outputs: Vec<ImageFile>,
-    /// Codex가 실제로 알린 토큰 합계. 이미지 과금액·남은 %를 추정하지 않는다.
+    /// 생성기가 실제로 알린 토큰 합계. 이미지 과금액·남은 %를 추정하지 않는다.
     pub total_tokens: Option<u64>,
 }
 

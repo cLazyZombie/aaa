@@ -110,7 +110,7 @@ impl Agent {
         };
         let argv = cfg.harnesses.get("agy").map(|h| h.command.as_slice()).unwrap_or_default();
         aaa_config::profile_edit::validate_agy_command(argv).map_err(|e| error(ErrorCode::BadRequest, e))?;
-        super::check_login_environment().map_err(|e| error(ErrorCode::BadRequest, e.to_string()))?;
+        aaa_common::agy_settings::check_login_environment().map_err(|e| error(ErrorCode::BadRequest, e.to_string()))?;
         let home = aaa_config::paths::home();
         let child = Command::new(&argv[0])
             .args(["acp", "--login"])

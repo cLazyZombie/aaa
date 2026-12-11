@@ -77,21 +77,25 @@ fn command(exe: &Path, home: &Path) -> tokio::process::Command {
     c
 }
 async fn line<R: AsyncBufRead + Unpin>(r: &mut R) -> Result<Value, String> {
+    json_line(r, MAX_LINE, FAILED).await
+}
+
+pub(super) async fn json_line<R: AsyncBufRead + Unpin>(r: &mut R, max: usize, reason: &str) -> Result<Value, String> {
     let mut out = Vec::new();
     loop {
-        let b = r.fill_buf().await.map_err(|e| aaa_common::diagnostic::context(e, FAILED.to_string()))?;
+        let b = r.fill_buf().await.map_err(|e| aaa_common::diagnostic::context(e, reason.to_string()))?;
         if b.is_empty() {
-            return Err(FAILED.into());
+            return Err(reason.into());
         }
         let n = b.iter().position(|b| *b == b'\n').map(|n| n + 1).unwrap_or(b.len());
-        if out.len() + n > MAX_LINE {
-            return Err(FAILED.into());
+        if out.len() + n > max {
+            return Err(reason.into());
         }
         let end = b[n - 1] == b'\n';
         out.extend_from_slice(&b[..n]);
         r.consume(n);
         if end {
-            return serde_json::from_slice(&out).map_err(|e| aaa_common::diagnostic::context(e, FAILED.to_string()));
+            return serde_json::from_slice(&out).map_err(|e| aaa_common::diagnostic::context(e, reason.to_string()));
         }
     }
 }
@@ -477,6 +481,7 @@ mod tests {
             model: "model-a".into(),
             effort: "high".into(),
             view: ImageView {
+                engine: aaa_proto::ImageEngine::Codex,
                 id,
                 state: ImageState::Running,
                 account: Some("work".into()),
