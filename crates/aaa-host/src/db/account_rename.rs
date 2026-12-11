@@ -90,6 +90,9 @@ impl Db {
                 || ["account-run:", "account-job:", "image-job:", "review-job:"].iter().any(|p| key.starts_with(p))
             {
                 let mut value: serde_json::Value = serde_json::from_str(&text)?;
+                if key.starts_with("image-job:") && value["view"]["engine"] == "agy" {
+                    continue;
+                }
                 if key.starts_with("account-run:") {
                     crate::account_rename::preserve_label(&mut value, from);
                 }

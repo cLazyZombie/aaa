@@ -22,6 +22,8 @@ mod deployment_trace;
 mod design_branch;
 #[path = "m13/idle_audit.rs"]
 mod idle_audit;
+#[path = "m13/image_agy.rs"]
+mod image_agy;
 #[path = "m13/instance.rs"]
 mod instance;
 mod lab;

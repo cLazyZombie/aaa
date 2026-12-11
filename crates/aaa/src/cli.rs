@@ -1102,6 +1102,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Post(args) => post_cmd(json, args),
         Cmd::Events { project, after, follow } => events_cmd(json, project, after, follow),
         Cmd::Migrate { cmd } => crate::migrate::run(json, cmd),
+        Cmd::Hook { agent, .. } if agent == "agy-image" => {
+            aaa_host::image_agy::tool_hook();
+            Ok(ExitCode::SUCCESS)
+        }
         Cmd::Hook { agent, payload } => {
             // 전역 hook: aaa 환경이 없으면 stdin도 읽지 않고 끝낸다(herdr-projects progress::hook).
             if !aaa_agent::hooks::in_session() {

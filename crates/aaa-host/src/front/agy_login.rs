@@ -18,6 +18,7 @@ struct Target {
     id: String,
     machine: String,
     conn: AgentConn,
+    _host_login: Option<tokio::sync::OwnedRwLockWriteGuard<()>>,
 }
 
 impl Target {
@@ -58,8 +59,18 @@ impl Login {
                 }
                 target.conn.clone().expect("connected machine")
             };
+            let host_login = if host.machine_is_local(&machine) {
+                Some(
+                    host.agy_image_login
+                        .clone()
+                        .try_write_owned()
+                        .map_err(|_| err(ErrorCode::Conflict, "host의 Gemini 이미지 작업 또는 로그인이 진행 중이다"))?,
+                )
+            } else {
+                None
+            };
             host.db.audit(actor, "agy_login_start", &machine);
-            self.0 = Some(Target { id: util::new_id(), machine, conn });
+            self.0 = Some(Target { id: util::new_id(), machine, conn, _host_login: host_login });
         } else if machine.is_some() {
             return Err(err(ErrorCode::BadRequest, "실행 머신은 agy 로그인을 시작할 때 고른다"));
         }

@@ -25,6 +25,14 @@ mod tests;
 // 51% 잔량 - 안전 여유 10%p에서 새 관측 없이도 시안 8건(40%p)을 배정한다.
 pub(crate) const RESERVE: u8 = 5;
 
+fn image_engine(profile: &ResolvedProfile) -> Result<ImageEngine, ErrorBody> {
+    match (profile.harness.as_str(), profile.model.is_empty()) {
+        ("codex", false) => Ok(ImageEngine::Codex),
+        ("agy", false) => Ok(ImageEngine::Agy),
+        _ => Err(bad("이미지 실행에는 모델을 명시한 Codex 또는 Gemini(agy) profile이 필요하다")),
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Job {
     pub begin: ImageBegin,
@@ -109,7 +117,8 @@ impl Host {
         let mut jobs = Vec::new();
         for id in self.db.meta_suffixes(PREFIX).map_err(io_error)? {
             let job = self.image_load(&id)?;
-            if job.view.account.as_deref() == Some(name)
+            if job.view.engine == ImageEngine::Codex
+                && job.view.account.as_deref() == Some(name)
                 && matches!(job.view.state, ImageState::Running | ImageState::Unknown)
             {
                 jobs.push(AccountImageJob {
@@ -135,7 +144,7 @@ impl Host {
         self.accounts.generation(name)?;
         let _guard = self.thread_op_lock("image", id).lock_owned().await;
         let mut job = self.image_load(id)?;
-        if job.view.account.as_deref() != Some(name) {
+        if job.view.engine != ImageEngine::Codex || job.view.account.as_deref() != Some(name) {
             return Err(err(ErrorCode::Conflict, "이미지 작업의 계정이 바뀌었다. 목록을 다시 읽는다"));
         }
         if job.view.state != ImageState::Unknown {
@@ -294,13 +303,12 @@ impl Host {
             }
             self.check_profile_allowed(&project, &begin.profile)?;
             let profile = self.configured_thread_profile(Some(&project), &begin.profile)?;
-            if profile.harness != "codex" || profile.model.is_empty() {
-                return Err(bad("이미지 실행에는 모델을 명시한 Codex profile이 필요하다"));
-            }
-            self.image_account_allowed(&project, begin.account.as_deref())?;
+            let engine = image_engine(&profile)?;
+            self.image_account_allowed(engine, begin.account.as_deref())?;
             util::ensure_private_dir(dir.parent().unwrap()).map_err(io_error)?;
             util::ensure_private_dir(&dir).map_err(io_error)?;
             let view = ImageView {
+                engine,
                 id: id.clone(),
                 state: ImageState::Draft,
                 account: None,
@@ -405,7 +413,7 @@ impl Host {
                     }
                     job.machine = machine.into();
                     job.session = session.into();
-                    self.image_account_allowed(&project, job.begin.account.as_deref())?;
+                    self.image_account_allowed(job.view.engine, job.begin.account.as_deref())?;
                     for (index, expected) in job.begin.inputs.iter().enumerate() {
                         let path = dir.join(format!("input-{index}"));
                         regular(&path)?;
@@ -459,7 +467,10 @@ impl Host {
         }
         Ok(ImageResponse::Job(job.view))
     }
-    fn image_account_allowed(&self, _project: &str, requested: Option<&str>) -> Result<(), ErrorBody> {
+    fn image_account_allowed(&self, engine: ImageEngine, requested: Option<&str>) -> Result<(), ErrorBody> {
+        if engine == ImageEngine::Agy {
+            return Ok(());
+        }
         let pool = self.account_pool()?;
         if self.pool_harness_enabled("codex")? {
             if requested.is_some_and(|a| !pool.members.iter().any(|m| m.account == a)) {
@@ -489,6 +500,19 @@ impl Host {
             return;
         }
         drop(guard);
+        let _agy_login = if job.view.engine == ImageEngine::Agy {
+            match self.agy_image_login.try_read() {
+                Ok(guard) => Some(guard),
+                Err(_) => {
+                    job.view.state = ImageState::Waiting;
+                    job.view.reason = "host Gemini 로그인 진행 중 · 완료 뒤 같은 ID로 시작한다".into();
+                    aaa_common::diagnostic::ignored(self.image_save(&job), "이미지 로그인 대기 기록");
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         let result = self.image_prepare(&mut job).await;
         if let Err(e) = result {
             job.view.state = if e.code == ErrorCode::Unavailable { ImageState::Waiting } else { ImageState::Failed };
@@ -499,7 +523,11 @@ impl Host {
         // 송신 전 영속 표지. host가 중단되면 다음 host는 Unknown으로 남기며 다시 생성하지 않는다.
         job.launched = true;
         job.view.state = ImageState::Running;
-        job.view.reason = "host Codex에서 이미지 생성 중".into();
+        job.view.reason = match job.view.engine {
+            ImageEngine::Codex => "host Codex에서 이미지 생성 중",
+            ImageEngine::Agy => "host Nano Banana에서 이미지 생성 중",
+        }
+        .into();
         if self
             .image_save(&job)
             .as_ref()
@@ -510,13 +538,20 @@ impl Host {
         }
         // 실행 표지를 확정한 뒤에는 계정별 running 검사로 이름 변경을 거부한다. 다른 계정 변경은 막지 않는다.
         drop(_account_read);
-        let result = crate::image_rpc::generate(&self, &job).await;
+        let result = match job.view.engine {
+            ImageEngine::Codex => crate::image_rpc::generate(&self, &job).await,
+            ImageEngine::Agy => crate::image_agy::generate(&self, &job).await,
+        };
         match result {
             Ok((outputs, tokens)) => {
                 job.view.state = ImageState::Succeeded;
                 job.view.outputs = outputs;
                 job.view.total_tokens = tokens;
-                job.view.reason = "이미지 생성 완료".into();
+                job.view.reason = match job.view.engine {
+                    ImageEngine::Codex => "이미지 생성 완료",
+                    ImageEngine::Agy => "Nano Banana 이미지 생성 완료",
+                }
+                .into();
             }
             Err(failure) => {
                 job.view.state = if failure.uncertain { ImageState::Unknown } else { ImageState::Failed };
@@ -545,10 +580,22 @@ impl Host {
         }
         self.check_profile_allowed(&job.project, &job.begin.profile)?;
         let profile = self.configured_thread_profile(Some(&job.project), &job.begin.profile)?;
-        if profile.harness != "codex" || profile.model != job.model || profile.effort != job.effort {
+        if image_engine(&profile).ok() != Some(job.view.engine)
+            || profile.model != job.model
+            || profile.effort != job.effort
+        {
             return Err(err(ErrorCode::Conflict, "이미지 profile이 바뀌었다. 새 작업 ID로 요청한다"));
         }
-        self.image_account_allowed(&job.project, job.begin.account.as_deref())?;
+        self.image_account_allowed(job.view.engine, job.begin.account.as_deref())?;
+        if job.view.engine == ImageEngine::Agy {
+            let local = crate::image_agy::registration(self)?;
+            if job.begin.account.as_ref().is_some_and(|name| name != &local.account.subscription) {
+                return Err(err(ErrorCode::Forbidden, "host에 등록한 Gemini 구독만 허용한다"));
+            }
+            local.check_login().await?;
+            job.view.account = Some(local.account.subscription);
+            return Ok(());
+        }
         let auto = self.pool_harness_enabled("codex")?;
         let selection = if auto {
             let profile = ResolvedProfile {

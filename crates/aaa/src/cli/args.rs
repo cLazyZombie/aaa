@@ -157,7 +157,7 @@ pub(super) enum Cmd {
         #[command(subcommand)]
         cmd: ArtifactCmd,
     },
-    /// 어느 harness든 host Codex 계정으로 이미지를 생성·편집한다.
+    /// 어느 harness든 host의 Codex 또는 Nano Banana로 이미지를 생성·편집한다.
     Image {
         #[command(subcommand)]
         cmd: crate::image::Cmd,
@@ -472,7 +472,7 @@ pub(super) enum Cmd {
     Hook {
         #[arg(long, value_parser = [
             "claude", "codex", "quota", "agy-status", "agy-session-start", "agy-pre-invocation",
-            "agy-post-tool-use", "agy-stop"
+            "agy-post-tool-use", "agy-stop", "agy-image"
         ])]
         agent: String,
         payload: Option<String>,

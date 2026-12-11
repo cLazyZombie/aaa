@@ -151,8 +151,8 @@ aaa post coordinator --notice --topic landing --title '착지 결과' --body-fil
   삭제가 필요하면 별도 단계에서 삭제할 경로와 범위를 확인한다. 각 단계에 기존 권한 판단과 일회 승인 기준을 적용한다.
 - 착지·야간 검증에 별도 checkout이 필요하면 `aaa artifact verify <커밋> -- <검증 명령>`을 쓴다.
   그 밖의 임시 출력은 작업 디스크의 `AAA_THREAD_TMP`에 쓴다.
-- 이미지 생성·편집은 `aaa image generate --profile <Codex profile> --prompt-file <파일> --output-dir <library 폴더>`로 한다
-  (참고 그림 `--image`, 끊기면 `aaa image status|fetch <ID>`). 인증·API key를 직접 읽거나 머신의 로컬 Codex로 우회하지 않는다.
+- 이미지 생성·편집은 `aaa image generate --profile <Codex 또는 agy profile> --prompt-file <파일> --output-dir <library 폴더>`로 한다
+  (agy는 host의 Nano Banana, 참고 그림 `--image`, 끊기면 `aaa image status|fetch <ID>`). 인증·API key를 직접 읽거나 요청 머신의 로컬 생성기로 우회하지 않는다.
 - 사용자가 다른 검수 profile을 명시했을 때 `aaa guide review`에 따라 커밋된 후보를 검수하고 결과를 확인한다.
 ";
 

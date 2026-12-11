@@ -64,6 +64,7 @@ mod harness;
 mod health;
 mod http;
 mod image;
+pub mod image_agy;
 mod image_rpc;
 mod inbox;
 mod input_log;
@@ -411,6 +412,8 @@ pub struct Host {
     /// 계정 기록(`account-meta:*`) 읽고-고쳐-쓰기를 하나씩(로그인 끝·갱신 결과·ticker 상태 pass가 겹친다)
     account_meta_gate: Mutex<()>,
     account_rename_gate: account_rename::Gate,
+    /// host의 공식 agy 로그인 교체와 이미지 송신을 서로 겹치지 않게 한다.
+    agy_image_login: Arc<tokio::sync::RwLock<()>>,
     account_rename_recovery: Mutex<()>,
     /// 웹 기기 폐기의 「마지막 조작 기기」 세기와 폐기를 묶는다
     device_gate: Mutex<()>,
@@ -728,6 +731,7 @@ impl Host {
             metrics_pending: Mutex::new(HashSet::new()),
             account_meta_gate: Mutex::new(()),
             account_rename_gate: Default::default(),
+            agy_image_login: Default::default(),
             account_rename_recovery: Mutex::new(()),
             device_gate: Mutex::new(()),
             publish_gate: tokio::sync::Mutex::new(()),

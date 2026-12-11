@@ -27,9 +27,17 @@ fn windows_command(exe: &Path, harness: &'static str) -> String {
     // 기본 code page와 native stdin 전달 차이를 피한다.
     // Codex 0.164는 선택한 turn shell로 hook을 실행한다. cmd를 명시해 PowerShell에서도 같은 guard를 쓴다.
     // 비-aaa 세션은 cmd에서 거른다. PowerShell 안의 guard만으로는 그 host의 기동 비용을 피하지 못한다.
+    let (cmd_guard, ps_guard) = if harness == "agy-image" {
+        ("if defined AAA_AGY_IMAGE_WORK", "-not $env:AAA_AGY_IMAGE_WORK")
+    } else {
+        (
+            "if defined AAA_SESSION_ID if defined AAA_HOOK_SOCK if defined AAA_HOOK_TOKEN",
+            "-not $env:AAA_SESSION_ID -or -not $env:AAA_HOOK_SOCK -or -not $env:AAA_HOOK_TOKEN",
+        )
+    };
     let script = format!(
         "$ProgressPreference = 'SilentlyContinue'; \
-         if (-not $env:AAA_SESSION_ID -or -not $env:AAA_HOOK_SOCK -or -not $env:AAA_HOOK_TOKEN) {{ exit 0 }}; \
+         if ({ps_guard}) {{ exit 0 }}; \
          [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false); \
          [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); \
          $OutputEncoding = [Console]::OutputEncoding; \
@@ -38,7 +46,7 @@ fn windows_command(exe: &Path, harness: &'static str) -> String {
     );
     let bytes: Vec<_> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     format!(
-        "cmd.exe /d /s /c \"if defined AAA_SESSION_ID if defined AAA_HOOK_SOCK if defined AAA_HOOK_TOKEN \
+        "cmd.exe /d /s /c \"{cmd_guard} \
          powershell -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand {}\"",
         base64::engine::general_purpose::STANDARD.encode(bytes)
     )

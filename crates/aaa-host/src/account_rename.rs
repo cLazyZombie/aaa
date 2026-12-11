@@ -276,7 +276,8 @@ impl Host {
         }
         for text in self.db.account_rename_images().map_err(internal)? {
             let image: serde_json::Value = serde_json::from_str(&text).map_err(internal)?;
-            if image["view"]["account"] == from
+            if image["view"]["engine"] != "agy"
+                && image["view"]["account"] == from
                 && matches!(image["view"]["state"].as_str(), Some("running" | "unknown"))
             {
                 return Err(conflict(&format!(

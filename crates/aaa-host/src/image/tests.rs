@@ -26,6 +26,7 @@ fn fixture(index: usize) -> Job {
         model: "model-a".into(),
         effort: "high".into(),
         view: ImageView {
+            engine: aaa_proto::ImageEngine::Codex,
             id,
             state: ImageState::Succeeded,
             account: Some("a".repeat(64)),
@@ -389,4 +390,24 @@ async fn account_image_recovery_keeps_unknown_until_human_confirmation_and_seria
     let after = h.image_load(&job.begin.id).unwrap();
     assert_eq!(after.view.state, ImageState::Forgotten);
     assert_eq!(serde_json::to_value(after.allocation).unwrap(), serde_json::to_value(job.allocation).unwrap());
+}
+
+#[tokio::test]
+async fn old_image_jobs_default_to_codex_and_agy_subscription_is_independent_of_account_rename() {
+    let (_lab, host) = account_lab();
+    let mut job = account_job(&host, 10, ImageState::Unknown);
+    let mut old = serde_json::to_value(&job).unwrap();
+    old["view"].as_object_mut().unwrap().remove("engine");
+    assert_eq!(serde_json::from_value::<Job>(old).unwrap().view.engine, ImageEngine::Codex);
+    job.view.engine = ImageEngine::Agy;
+    job.allocation = None;
+    host.image_save(&job).unwrap();
+    let FrontResponse::AccountImageJobs { jobs } = host.account_image_jobs("work").unwrap() else {
+        panic!("작업 목록")
+    };
+    assert!(jobs.is_empty());
+    host.account_rename("work", "renamed", "test").await.unwrap();
+    let retained = host.image_load(&job.begin.id).unwrap();
+    assert_eq!(retained.begin.account.as_deref(), Some("work"));
+    assert_eq!(retained.view.account.as_deref(), Some("work"));
 }

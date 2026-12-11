@@ -126,6 +126,7 @@ fn image_job(account: String, allocation: Allocation, id: &str) -> crate::image:
         model: "model-a".into(),
         effort: "high".into(),
         view: ImageView {
+            engine: aaa_proto::ImageEngine::Codex,
             id: id.into(),
             state: ImageState::Running,
             account: Some(account),
