@@ -8,7 +8,6 @@ use std::time::Duration;
 use aaa_common::child_process::TokioCommandExt as _;
 use aaa_proto::{AgyQuotaBucket, AgyQuotaSample, HarnessEvent};
 use anyhow::{Context, Result, ensure};
-use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -70,6 +69,7 @@ impl LoginObservation {
 #[cfg(target_os = "macos")]
 pub(crate) mod sandbox_progress {
     use super::*;
+    use serde::Deserialize;
     use std::fs::{self, DirBuilder, OpenOptions};
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
     use std::path::PathBuf;
