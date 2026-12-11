@@ -386,10 +386,20 @@ impl Host {
         if !restart_current() {
             return Err(before("대화 기준점을 확인하는 동안 입력이나 실행이 바뀌었다".into()));
         }
+        let interrupt = submission.interrupt;
+        let should_interrupt =
+            || interrupt && self.pane_agent(pane).is_some_and(|a| a.activity == AgentActivity::Working);
         let mut fresh_screen = if restart_input.is_some() && submission.card.is_none() {
-            let screen = self.screen(mid, pane).await.filter(|s| self.delivery_screen_ready(pane, s));
+            let screen = self.screen(mid, pane).await.filter(|s| {
+                if should_interrupt() {
+                    // 작업 중 입력창을 숨기는 경우에도 확인창이나 사용량 대기가 없으면 먼저 멈출 수 있다.
+                    !limit_wait_screen(&s.lines) && modal_of(&s.lines).is_none()
+                } else {
+                    self.delivery_screen_ready(pane, s)
+                }
+            });
             if !restart_current() || screen.is_none() {
-                return Err(before("대화 기준점을 확인한 뒤 빈 입력창을 찾지 못했다".into()));
+                return Err(before("대화 기준점을 확인한 뒤 입력할 수 있는 화면을 찾지 못했다".into()));
             }
             screen
         } else {
@@ -410,10 +420,7 @@ impl Host {
             }
             submission.resume_claimed = true;
         }
-        if fresh_screen.is_some()
-            && submission.interrupt
-            && self.pane_agent(pane).is_some_and(|a| a.activity == AgentActivity::Working)
-        {
+        if fresh_screen.is_some() && should_interrupt() {
             let stop_started = tokio::time::Instant::now();
             self.interrupt_for_message(&conn, pane, watch.as_ref()).await.map_err(|e| before(e.message))?;
             deadline += stop_started.elapsed();
@@ -499,6 +506,9 @@ impl Host {
             }
         };
         if windows_codex && text.is_some() {
+            if !restart_current() {
+                return Err(after("입력이나 실행이 바뀌어 붙여넣기를 확정하지 않았다".into()));
+            }
             // ConPTY의 실제 Codex는 긴 입력을 key burst로 읽는다. 비문자 키가 버퍼와
             // Enter 억제 상태를 확정한다. 새 입력 끝의 Right는 본문을 바꾸지 않으며 제출하지 않는다.
             let boundary = modes.key("right").unwrap();

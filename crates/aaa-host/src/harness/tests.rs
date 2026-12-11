@@ -732,12 +732,17 @@ async fn restarted_input_waits_for_its_transcript_and_is_written_once() {
         let fake = tokio::spawn(async move {
             let mut entered = false;
             let mut typed = false;
+            let mut hides_prompt = case == Case::Interrupt;
             while let Some((_, bytes)) = frames.recv().await {
                 let LinkMsg::Req { id, body, .. } = serde_json::from_slice(&bytes).unwrap() else { panic!("요청") };
                 let reply = match body {
                     AgentRequest::Screen { .. } => {
                         let prompt = if typed { answer } else { "" };
-                        let s = format!("────────────────\n❯ {prompt}\n────────────────\n  ? for shortcuts");
+                        let s = if hides_prompt {
+                            "✻ Working… (1s · esc to interrupt)".to_string()
+                        } else {
+                            format!("────────────────\n❯ {prompt}\n────────────────\n  ? for shortcuts")
+                        };
                         AgentResponse::Screen(aaa_proto::ScreenText {
                             session: "s".into(),
                             cols: 80,
@@ -787,7 +792,10 @@ async fn restarted_input_waits_for_its_transcript_and_is_written_once() {
                                 entered = true;
                                 "working"
                             }
-                            b"\x1b" => "idle",
+                            b"\x1b" => {
+                                hides_prompt = false;
+                                "idle"
+                            }
                             _ => {
                                 typed = true;
                                 "idle"
