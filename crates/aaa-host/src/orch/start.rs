@@ -564,7 +564,7 @@ impl Host {
             r.base = ready.base.clone();
             r.launch = Some(ready.launch.clone());
         })?;
-        self.launch_session(rec, &ready.launch.argv, actor).await
+        self.launch_session(rec, &ready.launch.argv, actor, false).await
     }
 
     /// thread 세션을 띄우고 보고 감시를 건다(시작·다시 시작 공통). 띄우면 열린 thread다(전의 시작 실패는 지운다,
@@ -574,6 +574,7 @@ impl Host {
         rec: &mut ThreadRec,
         argv: &[String],
         actor: &str,
+        profile_restart: bool,
     ) -> Result<(), ErrorBody> {
         self.automation_prepare(rec).await?;
         self.task_attach_transfer(rec).await?;
@@ -663,6 +664,8 @@ impl Host {
         }
         *rec = self.update_rec(&rec.project, &rec.id, |r| {
             r.pane = Some(pane.clone());
+            r.profile_restart_pane =
+                (profile_restart && matches!(launch.harness.as_str(), "claude" | "codex")).then(|| pane.clone());
             r.status = ThreadStatus::Open;
             r.error = None;
         })?;

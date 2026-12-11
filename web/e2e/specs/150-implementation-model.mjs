@@ -13,15 +13,24 @@ fs.writeFileSync(config, fs.readFileSync(config, "utf8")
   + ["a", "b"].map(model => `\n[profiles.decision-${model}]\nagent = "claude"\nmodel = "model-${model}"\ncommand = [${JSON.stringify(process.execPath)}, "${fixture}"]\n`).join(""));
 fs.writeFileSync(fixture, String.raw`
 const fs = require("node:fs");
+const { execFileSync } = require("node:child_process");
 const dir = __dirname + "/" + process.env.AAA_THREAD;
 const mode = dir + "/mode";
 const rule = "────────────────";
 const value = flag => process.argv[process.argv.indexOf(flag) + 1];
 const model = value("--model");
 const resume = process.argv.includes("--resume") ? value("--resume") : null;
+const session = resume ?? value("--session-id");
+const records = __dirname + "/claude/projects/implementation";
+const transcript = records + "/" + process.env.AAA_SESSION_ID + ".jsonl";
 fs.mkdirSync(dir, { recursive: true });
+fs.mkdirSync(records, { recursive: true });
+if (!resume) fs.writeFileSync(transcript, "");
+execFileSync(${JSON.stringify(AA)}, ["hook", "--agent", "claude", JSON.stringify({
+  hook_event_name: "SessionStart", source: resume ? "resume" : "startup", session_id: session, transcript_path: transcript,
+})], { stdio: "ignore" });
 fs.writeFileSync(mode, "prompt");
-fs.appendFileSync(dir + "/launches", JSON.stringify({ model, resume, session: resume ?? value("--session-id") }) + "\n");
+fs.appendFileSync(dir + "/launches", JSON.stringify({ model, resume, session, transcript }) + "\n");
 let draft = "";
 function draw(...lines) { process.stdout.write("\x1b[2J\x1b[H" + lines.join("\r\n") + "\r\n"); }
 function redraw() {
@@ -38,6 +47,7 @@ process.stdin.on("data", bytes => {
     if (!chunk) continue;
     if (chunk === "\r") {
       fs.appendFileSync(dir + "/inputs", JSON.stringify({ model, draft }) + "\n");
+      fs.appendFileSync(transcript, JSON.stringify({ type: "user", message: { role: "user", content: draft } }) + "\n");
       draft = "";
       fs.writeFileSync(mode, "working");
     } else {
@@ -89,6 +99,25 @@ async function rawAnswer(page, request) {
   }).then(response => response.json()), request);
 }
 
+async function releaseTranscript(page, thread, log, sent) {
+  assert.equal(sent.ok?.questions?.answer?.delivery, "waiting", JSON.stringify(sent));
+  await domIs(page, "대화 기록 준비 전 전달 대기", () =>
+    document.querySelector('[data-testid="ask-done-card"][data-delivery="waiting"]')?.textContent.includes("전달 대기"));
+  const notice = () => aaa("inbox", "list", "demo", "--all", "--peek").items
+    .find(i => i.subject === thread.id && ["question answer waiting", "question answered"].includes(i.event));
+  const waiting = notice();
+  assert.equal(waiting?.event, "question answer waiting");
+  aaa("ticker", "tick");
+  assert.equal(rows(`${log}/inputs`).some(r => r.model === "model-b"), false);
+  const record = rows(`${log}/launches`).find(r => r.model === "model-b").transcript;
+  fs.writeFileSync(record, "");
+  aaa("ticker", "tick");
+  await until("새 기록에 수락을 확인해 알림 갱신", () => {
+    const delivered = notice();
+    return delivered?.id === waiting.id && delivered.event === "question answered";
+  });
+}
+
 export default async function () {
   aaa("project", "create", "demo");
   await step("지금 구현 · 같은 대화 재개 뒤 선택한 모델에서 답을 한 번 받는다", async () => {
@@ -121,7 +150,7 @@ export default async function () {
       fs.writeFileSync(`${log}/mode`, "prompt");
       await until("다시 응답 대기", () => show(thread.id).agent?.activity === "idle");
       const sent = await send(page, card);
-      assert.equal(sent.ok?.kind, "thread", JSON.stringify(sent));
+      await releaseTranscript(page, thread, log, sent);
       await until("새 모델에 입력", () => rows(`${log}/inputs`).some(r => r.model === "model-b" && r.draft.includes(question)));
       const changed = show(thread.id);
       assert.notEqual(changed.pane, thread.pane);
@@ -161,7 +190,7 @@ export default async function () {
         await card.getByTestId("thread-ask-pick-1A").click();
         assert.equal(await picker.inputValue(), "decision-b");
         const sent = await send(page, card);
-        assert.equal(sent.ok?.kind, "thread", JSON.stringify(sent));
+        await releaseTranscript(page, thread, log, sent);
         await until("새 모델에 구현 답 전달", () => rows(`${log}/inputs`).some(r => r.model === "model-b" && r.draft.includes(question)));
         await domIs(page, "답 기록의 모델", () => document.querySelector('[data-testid="ask-done-model"]')?.textContent.includes("decision-b"));
         assert.deepEqual(errors, []);

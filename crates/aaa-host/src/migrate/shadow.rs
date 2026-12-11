@@ -166,6 +166,7 @@ pub fn aaa_group(f: &Facts, now_s: i64) -> ThreadGroup {
         cwd: None,
         work_dir: None,
         pane: None,
+        profile_restart_pane: None,
         status: ThreadStatus::parse(&f.status).unwrap_or(ThreadStatus::Open),
         // 0.2 prompt_pending = brief를 아직 못 넣음, brief_stuck = 넣었는지 모름(aaa는 다시 보내지 않는 unknown)
         brief: match (f.prompt_pending, f.brief_stuck) {

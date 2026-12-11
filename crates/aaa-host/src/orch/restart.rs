@@ -521,7 +521,7 @@ impl Host {
                 argv
             };
             self.db.audit(actor, "thread_restart", &format!("{project}/{id} resume={resume}{profile_note}"));
-            self.launch_session(&mut rec, &argv, actor).await?;
+            self.launch_session(&mut rec, &argv, actor, profile_change.is_some()).await?;
             let detail =
                 if resume { "resume".to_string() } else { format!("새 대화·brief 다시 씀{profile_note}") };
             self.flow(&rec, "thread_restarted", None, detail);
@@ -563,6 +563,11 @@ impl Host {
         };
         if !report_matches(&current) {
             return Err(err(ErrorCode::Conflict, "질문이나 세션이 바뀌었다. 카드를 다시 연다"));
+        }
+        if current.launch.as_ref().is_some_and(|l| matches!(l.harness.as_str(), "claude" | "codex"))
+            && !self.machine_feature(&current.machine_id, "chat_pages.v1")
+        {
+            return Err(err(ErrorCode::Unavailable, "그 머신 agent가 대화 기록을 제공하지 않는다. agent를 갱신한다"));
         }
         let empty = self
             .screen(&current.machine_id, pane)

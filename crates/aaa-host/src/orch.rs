@@ -143,6 +143,9 @@ pub(crate) struct ThreadRec {
     pub work_dir: Option<String>,
     #[serde(default)]
     pub pane: Option<String>,
+    /// 모델을 바꿔 다시 띄운 Claude·Codex pane에는 대화 기준점이 준비된 뒤 메시지를 보낸다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_restart_pane: Option<String>,
     pub status: ThreadStatus,
     pub brief: BriefState,
     /// brief 줄을 치거나 Enter를 보낸 수(herdr-projects `brief_attempts`). 0보다 크면 입력창에 줄이 남았을 수 있어
@@ -356,6 +359,7 @@ impl ThreadRec {
             cwd: None,
             work_dir: None,
             pane: None,
+            profile_restart_pane: None,
             launch_sent: false,
             launch_existing_slot: false,
             status: ThreadStatus::Starting,

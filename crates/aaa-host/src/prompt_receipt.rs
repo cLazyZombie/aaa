@@ -11,16 +11,43 @@ pub(crate) enum PreviousMessage {
     Unconfirmed,
 }
 
-pub(crate) struct ReceiptPage {
+#[derive(PartialEq, Eq)]
+struct ReceiptExecution {
+    machine: String,
     generation: u64,
+    boot_id: String,
+    harness: String,
     session: String,
+}
+
+impl ReceiptExecution {
+    fn current(pane: &crate::PaneRt) -> Option<Self> {
+        let agent = pane.agent.as_ref()?;
+        if !pane.info.state.is_running()
+            || pane.kill_sent
+            || agent.activity == aaa_proto::AgentActivity::Exited
+            || !matches!(agent.harness.as_str(), "claude" | "codex")
+        {
+            return None;
+        }
+        Some(Self {
+            machine: pane.machine_id.clone(),
+            generation: pane.info.started_at_ms,
+            boot_id: pane.info.boot_id.clone(),
+            harness: agent.harness.clone(),
+            session: agent.harness_session.clone()?,
+        })
+    }
+}
+
+pub(crate) struct ReceiptPage {
+    execution: ReceiptExecution,
     history: String,
     messages: Vec<ChatMessage>,
 }
 
 pub(crate) struct ReceiptProbe {
-    generation: u64,
-    session: String,
+    execution: ReceiptExecution,
     history: String,
     sha256: String,
     last_id: Option<String>,
@@ -32,8 +59,7 @@ impl ReceiptProbe {
         let sha256 = receipt_hash(text);
         let pending = page.messages.iter().filter(|m| m.pending && matches_hash(m, &sha256)).count();
         Self {
-            generation: page.generation,
-            session: page.session,
+            execution: page.execution,
             history: page.history,
             sha256,
             last_id: page.messages.iter().filter_map(|m| m.id.clone()).max(),
@@ -46,21 +72,15 @@ impl ReceiptProbe {
     }
 
     pub(crate) fn same_execution(&self, page: &ReceiptPage) -> bool {
-        self.generation == page.generation && self.session == page.session && self.history == page.history
+        self.execution == page.execution && self.history == page.history
     }
 
     pub(crate) fn still_running(&self, host: &Host, pane: &str) -> bool {
-        host.inner.lock().unwrap().panes.get(pane).is_some_and(|p| {
-            p.info.state.is_running()
-                && p.info.started_at_ms == self.generation
-                && p.agent.as_ref().is_some_and(|a| {
-                    a.activity != aaa_proto::AgentActivity::Exited
-                        && a.harness_session.as_deref() == Some(&self.session)
-                })
-        })
+        host.inner.lock().unwrap().panes.get(pane).and_then(ReceiptExecution::current).as_ref() == Some(&self.execution)
     }
 
-    pub(crate) fn observed_late(&self, page: &ReceiptPage) -> Option<&'static str> {
+    /// 대기열에서도 새 행의 식별자를 확인한다.
+    pub(crate) fn observed_identified(&self, page: &ReceiptPage) -> Option<&'static str> {
         self.observe(page, true)
     }
 
@@ -113,25 +133,23 @@ impl Host {
         pane: &str,
         deadline: tokio::time::Instant,
     ) -> Option<ReceiptPage> {
-        let (harness, transcript, session, generation) = {
+        let (execution, transcript, conn) = {
             let inner = self.inner.lock().unwrap();
-            let p = inner.panes.get(pane)?;
-            let a = p.agent.as_ref()?;
-            if !matches!(a.harness.as_str(), "claude" | "codex")
-                || !inner.machines.get(mid)?.features.iter().any(|f| f == "chat_pages.v1")
-            {
+            let pane = inner.panes.get(pane)?;
+            let execution = ReceiptExecution::current(pane)?;
+            let machine = inner.machines.get(mid)?;
+            if execution.machine != mid || !machine.features.iter().any(|f| f == "chat_pages.v1") {
                 return None;
             }
-            (a.harness.clone(), p.transcript.clone(), a.harness_session.clone()?, p.info.started_at_ms)
+            (execution, pane.transcript.clone(), machine.conn.clone()?)
         };
-        let conn = self.conn_of(mid)?;
         let response = tokio::time::timeout_at(
             deadline,
             conn.request(AgentRequest::Chat {
                 session: Some(pane.into()),
-                harness,
-                transcript,
-                harness_session: Some(session.clone()),
+                harness: execution.harness.clone(),
+                transcript: transcript.clone(),
+                harness_session: Some(execution.session.clone()),
                 thinking: false,
                 compact: false,
                 commands: false,
@@ -142,10 +160,14 @@ impl Host {
         match response {
             Ok(Ok(AgentResponse::Chat { messages, history: Some(history), .. })) => {
                 // 응답을 기다리는 동안 실행이 바뀌면 옛 본문이 새 보내기를 수락하지 못한다.
-                let same_generation =
-                    self.inner.lock().unwrap().panes.get(pane).is_some_and(|p| p.info.started_at_ms == generation);
-                (same_generation && self.pane_agent(pane)?.harness_session.as_ref() == Some(&session))
-                    .then_some(ReceiptPage { generation, session, history, messages })
+                let inner = self.inner.lock().unwrap();
+                let pane = inner.panes.get(pane)?;
+                let current = ReceiptExecution::current(pane);
+                let current_conn = inner.machines.get(mid)?.conn.as_ref()?;
+                (current.as_ref() == Some(&execution)
+                    && pane.transcript == transcript
+                    && current_conn.generation == conn.generation)
+                    .then_some(ReceiptPage { execution, history, messages })
             }
             Ok(Err(error)) => {
                 tracing::debug!(code = ?error.code, "입력 수락 대화 기록 조회 실패");
@@ -174,8 +196,13 @@ mod tests {
             }),
         };
         let page = |session: &str, history: &str, messages| ReceiptPage {
-            generation: 1,
-            session: session.into(),
+            execution: ReceiptExecution {
+                machine: "m".into(),
+                generation: 1,
+                boot_id: "boot".into(),
+                harness: "codex".into(),
+                session: session.into(),
+            },
             history: history.into(),
             messages,
         };
@@ -194,7 +221,7 @@ mod tests {
             Some("queued_receipt")
         );
         let mut next_generation = page("s1", "file", vec![message("file:0002", "같은 본문", false)]);
-        next_generation.generation = 2;
+        next_generation.execution.generation = 2;
         assert_eq!(probe.observed(&next_generation), None);
         let prior = message("file:0001:queue", "같은 본문", true);
         let identified_queue = ReceiptProbe::new(page("s1", "file", vec![prior.clone()]), "같은 본문");
