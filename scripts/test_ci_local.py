@@ -61,6 +61,10 @@ elif tool == "cargo":
             assert os.environ["AR_" + key].endswith("/zig-musl-ar")
             assert os.environ["CC_" + key].endswith("/zig-musl-cc")
             assert os.environ["CARGO_TARGET_" + key.upper() + "_LINKER"] == "rust-lld"
+        if os.environ.get("EXPECT_MUSL_NATIVE"):
+            key = target.replace("-", "_")
+            assert os.environ["CC_" + key] == "musl-gcc"
+            assert os.environ["CARGO_TARGET_" + key.upper() + "_LINKER"] == "musl-gcc"
         print(json.dumps(args))
         sys.exit(7 if os.environ.get("FAIL_STAGE") == target else 0)
     if stage == "clippy" and target_dir.parent == (root / "target/lint").resolve():
@@ -219,6 +223,17 @@ class CiLocal(unittest.TestCase):
         self.env.pop("AAA_E2E_SHARD", None)
         self.env.pop("AAA_E2E_RETRIES", None)
         self.env.pop("AAA_CI_WINDOWS_INSTALL_RECHECK", None)
+        # musl 도구가 설치되지 않은 머신에서도 같은 분기를 검사한다.
+        self.env["AAA_MUSL_SYSROOT"] = str(self.root / "sysroot")
+        self.env["AAA_ZIG"] = str(self.root / "tools/zig")
+        self.write_tool(self.root / "tools/zig")
+        for arch in ("x86_64", "aarch64"):
+            key = arch + "_unknown_linux_musl"
+            for name in ("AR_" + key, "CC_" + key, "CARGO_TARGET_" + key.upper() + "_LINKER"):
+                self.env.pop(name, None)
+            lib = self.root / f"sysroot/lib/rustlib/{arch}-unknown-linux-musl/lib"
+            lib.mkdir(parents=True)
+            (lib / "libstd-fixture.rlib").touch()
 
     def write_tool(self, path):
         path.write_text(f"#!{sys.executable}\n" + TOOL)
@@ -364,10 +379,6 @@ class CiLocal(unittest.TestCase):
 
     def test_musl_links_both_binaries_and_reports_a_single_arch_failure(self):
         self.fake_os("Darwin")
-        for arch in ("x86_64", "aarch64"):
-            key = arch + "_unknown_linux_musl"
-            for name in ("AR_" + key, "CC_" + key, "CARGO_TARGET_" + key.upper() + "_LINKER"):
-                self.env.pop(name, None)
         self.env["EXPECT_MUSL_CROSS"] = "1"
         self.env["FAIL_STAGE"] = "x86_64-unknown-linux-musl"
         result = self.run_ci("--only", "musl-x86_64,musl-aarch64")
@@ -378,6 +389,52 @@ class CiLocal(unittest.TestCase):
             args = json.loads((self.root / f"logs/musl-{arch}.log").read_text())
             self.assertEqual(args, ["build", "--profile", "verify", "--locked", "-p", "aaa", "--bin", "aaa",
                                     "--target", arch + "-unknown-linux-musl"])
+
+    def test_landing_skips_only_the_missing_musl_target(self):
+        self.fake_os("Darwin")
+        self.env.update(AAA_CI_LANDING_SPECS="23-case.mjs", EXPECT_SPEC="23-case.mjs")
+        (self.root / "sysroot/lib/rustlib/aarch64-unknown-linux-musl/lib/libstd-fixture.rlib").unlink()
+        result = self.run_ci()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        summary = (self.root / "logs/workspace-summary.tsv").read_text()
+        self.assertIn("musl-x86_64|ok|", summary)
+        self.assertIn("musl-aarch64|건너뜀: aarch64-unknown-linux-musl Rust 표준 라이브러리 없음", summary)
+        self.assertIn("일반 CI에서 링크 검사", result.stdout)
+        self.assertFalse((self.root / "logs/musl-aarch64.log").exists())
+        for stage in ("test", "e2e", "public", "lint"):
+            self.assertIn(f"{stage}|ok|", summary)
+
+    def test_native_musl_uses_installed_target_without_zig(self):
+        tools = self.root / "tools"
+        self.env.pop("AAA_MUSL_SYSROOT")
+        self.env["EXPECT_MUSL_NATIVE"] = "1"
+        (tools / "zig").unlink()
+        self.write_tool(tools / "musl-gcc")
+        for name, script in (
+            ("uname", 'case "$1" in -m) echo x86_64 ;; *) echo Linux ;; esac'),
+            ("rustc", 'echo "$FIXTURE_ROOT/sysroot/lib/rustlib/$2/lib"'),
+        ):
+            (tools / name).write_text(f"#!/bin/sh\n{script}\n")
+            (tools / name).chmod(0o755)
+        result = self.run_ci("--only", "musl-x86_64,musl-aarch64")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        summary = (self.root / "logs/workspace-summary.tsv").read_text()
+        self.assertIn("musl-x86_64|ok|", summary)
+        self.assertIn("musl-aarch64|건너뜀: aarch64-unknown-linux-musl 교차 컴파일용 Zig 없음", summary)
+
+    def test_local_missing_zig_skips_but_github_still_requires_the_link(self):
+        self.fake_os("Darwin")
+        (self.root / "tools/zig").unlink()
+        self.env["FAIL_STAGE"] = "x86_64-unknown-linux-musl"
+        local = self.run_ci("--only", "musl-x86_64,musl-aarch64")
+        self.assertEqual(local.returncode, 0, local.stdout)
+        for arch in ("x86_64", "aarch64"):
+            self.assertIn(f"musl-{arch}: 건너뜀({arch}-unknown-linux-musl 교차 컴파일용 Zig 없음", local.stdout)
+        (self.root / "sysroot/lib/rustlib/x86_64-unknown-linux-musl/lib/libstd-fixture.rlib").unlink()
+        self.env["GITHUB_ACTIONS"] = "true"
+        ci = self.run_ci("--only", "musl-x86_64")
+        self.assertEqual(ci.returncode, 1, ci.stdout)
+        self.assertIn("musl-x86_64|FAIL|", (self.root / "logs/workspace-summary.tsv").read_text())
 
     def test_python_failure_waits_for_rust_and_fails_the_stage(self):
         self.assert_python_and_rust("python")

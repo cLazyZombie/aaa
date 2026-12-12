@@ -23,7 +23,7 @@
 #   web-test   기본 전체 gate에서 web 뒤로 뗀 npm test(따로 고르지 않는다)
 #   fmt        cargo fmt --all --check
 #   build      독립 CLI·unit 사전 컴파일(Unix Rust CI는 --only build --verify-cli, Windows release cfg도 check)
-#   musl-x86_64·musl-aarch64  Linux 배포 대상별 독립 실행 파일 링크(verify, debug-assertions 끔)
+#   musl-x86_64·musl-aarch64  Linux 배포 대상별 CLI 링크. 로컬 도구가 없는 대상은 이유를 남기고 일반 CI에서 검사한다.
 #   clippy     cargo clippy --profile verify --workspace --all-targets --locked --keep-going -- -D warnings
 #   lint       macOS clippy·Linux·Windows strict cross를 함께 돈다. OS마다 target/lint/<OS>를 써서 build와
 #              서로의 Cargo 잠금을 기다리지 않는다. macOS만
@@ -169,13 +169,34 @@ step_build() {
   # 병합 뒤 재빌드 비용을 Cargo unit별로 남긴다. 캐시 판정과 실행 범위는 Cargo가 그대로 정한다.
   cargo test --profile verify --workspace --locked --no-fail-fast --no-run --timings
 }
+native_musl() {
+  [ "$OS" = linux ] && [ "$(uname -m)" = "$1" ] && command -v musl-gcc >/dev/null
+}
+
+# 로컬에 설치되지 않은 대상만 건너뛴다. 컴파일·링크 오류와 GitHub의 도구 누락은 실패로 남긴다.
+musl_skip_reason() {
+  local arch=$1 target="$1-unknown-linux-musl" libdir cc="CC_${1}_unknown_linux_musl" ar="AR_${1}_unknown_linux_musl"
+  [ "${GITHUB_ACTIONS:-}" != true ] || return 0
+  if [ -n "${AAA_MUSL_SYSROOT:-}" ]; then
+    libdir="$AAA_MUSL_SYSROOT/lib/rustlib/$target/lib"
+  else
+    libdir=$(rustc --target "$target" --print target-libdir) || return 0
+  fi
+  if ! compgen -G "$libdir/libstd-*.rlib" >/dev/null; then
+    echo "$target Rust 표준 라이브러리 없음. 일반 CI에서 링크 검사"
+  elif ! native_musl "$arch" && { [ -z "${!cc:-}" ] || [ -z "${!ar:-}" ]; } &&
+       ! command -v "${AAA_ZIG:-zig}" >/dev/null; then
+    echo "$target 교차 컴파일용 Zig 없음. 일반 CI에서 링크 검사"
+  fi
+}
+
 # release의 cfg와 musl 심벌을 실제 CLI에서 확인한다. 배포용 최적화·기호 생성은 release가 맡는다.
 step_musl() (
   local arch=$1 target="$1-unknown-linux-musl" cc="CC_${1}_unknown_linux_musl" linker
   local ar="AR_${1}_unknown_linux_musl"
   linker="CARGO_TARGET_$(echo "$arch" | tr '[:lower:]' '[:upper:]')_UNKNOWN_LINUX_MUSL_LINKER"
   export CARGO_PROFILE_VERIFY_DEBUG_ASSERTIONS=false
-  if [ "$OS" = linux ] && [ "$(uname -m)" = "$arch" ] && command -v musl-gcc >/dev/null; then
+  if native_musl "$arch"; then
     export "$cc=${!cc:-musl-gcc}" "$linker=${!linker:-musl-gcc}"
   else
     # C 의존성만 Zig로 교차 컴파일하고, Rust와 함께 배포되는 musl과 LLD로 링크한다.
@@ -337,6 +358,7 @@ skip_reason() {
     musl-*)
       if [ "$OS" = windows ]; then echo "Unix만(musl 링크)"
       elif broken build || broken web; then echo "앞 단계 실패(web·build)"
+      else musl_skip_reason "${1#musl-}"
       fi ;;
     clippy|test) broken build && echo "앞 단계 실패(build)" ;;
     web-test) broken web && echo "앞 단계 실패(web)" ;;

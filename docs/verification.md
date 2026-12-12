@@ -4,7 +4,8 @@
 개발 후보마다 전체 ci-local·양 OS cross·Windows production을 반복하지 않는다. 공통 backend·protocol·의존성 변경,
 충돌 해소로 영향이 넓어졌으면 관련 owner를 더 확인하고 그 이유를 기록한다. 이미 발생한 실패는 원인과 수리 증거를 남긴다.
 
-`scripts/ci-local.sh`의 인자 없는 실행은 web·fmt·build·test·e2e·public과 Unix의 Linux musl 두 대상 링크를 검사한다.
+`scripts/ci-local.sh`의 인자 없는 실행은 web·fmt·build·test·e2e·public을 검사한다.
+Unix에서는 [Linux musl 링크](#linux-musl-링크)도 도구가 준비된 대상마다 검사한다.
 네이티브 strict Clippy는 개발의 관련 Rust owner와 GitHub OS별 명시 단계에서 실행한다. 착지 full은 macOS와 양 OS strict cross를 gate 안에서 함께 본다.
 실행 자원과 시험 축소의 근거는 [t-1310 측정 기록](testing-ci-budget-t-1310.md)에 있다. 남긴 시험의 시한·단언은 유지한다.
 착지 목표는 같은 worktree에서 캐시를 데운 뒤 소스가 바뀌었을 때 병합부터 gate 끝까지 180초다(push·원격 확인 제외, [t-2449 측정](testing-warm-landing-t-2449.md)).
@@ -38,14 +39,18 @@ Rust 개발은 `--package`로 지정한 crate의 포맷을 먼저 확인한 다�
 
 일반 Linux 작업은 glibc를 사용한다. GitHub의 `musl-x86_64`와 `musl-aarch64` 작업은 각각 해당 CPU의
 Ubuntu에서 웹 자산을 빌드하고 musl-gcc로 CLI를 링크한 뒤 `--version`으로 기동을 확인한다.
-Unix의 기본 전체 검사와 full 착지도 두 대상의 링크를 수행한다. 웹·문서만 바뀐 착지는 생략한다.
+일반 GitHub CI에서는 두 작업이 모두 필수다. 도구가 없거나 링크에 실패하면 해당 작업이 실패한다.
+
+Unix 로컬 전체 검사와 full 착지는 x86_64와 arm64의 준비 상태를 따로 확인한다. 대상의 Rust 표준 라이브러리가
+없거나 교차 컴파일에 필요한 Zig가 없으면 그 링크만 건너뛴다. 터미널과 `workspace-summary.tsv`에
+대상과 빠진 도구, 일반 CI에서 링크를 검사한다는 안내를 남긴다. 자동 설치는 하지 않는다.
+시작한 빌드의 오류는 그대로 실패로 기록한다. 웹·문서만 바뀐 착지는 두 링크 모두 생략한다.
 
 ```sh
-rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 nice -n 15 bash scripts/ci-local.sh --only musl-x86_64,musl-aarch64
 ```
 
-현재 Linux CPU에 맞는 musl-gcc가 있으면 사용한다. 교차 컴파일에는 Zig(`PATH` 또는 `AAA_ZIG`)와
+현재 Linux CPU에 맞는 musl-gcc가 있으면 해당 대상은 Zig 없이 링크한다. 교차 컴파일에는 기본적으로 Zig(`PATH` 또는 `AAA_ZIG`)와
 Rust의 LLD를 쓴다. 같은 Rust 판의 대상 표준 라이브러리를 별도로 준비했다면
 `AAA_MUSL_SYSROOT`에 `lib/rustlib`을 담은 폴더를 지정할 수 있다.
 `verify` 프로필의 debug assertions를 끄고 `target/<대상>/verify/aaa`를 만든다.
@@ -75,7 +80,7 @@ nice -n 15 python3 scripts/verify.py landing --base <착지-시작-main-SHA>
 | --- | --- | --- |
 | `web/src/`, `web/public/`, `web/test/`, `web/e2e/specs/`와 Markdown 문서만 | `ci-local --only web,e2e,public` | 타입·번들·웹 유닛 전체, 현재 자산을 내장한 host·agent, 착지 Chromium·WebKit E2E |
 | `docs/`의 Markdown만 | `ci-local --only public` | 공개 저장소 검사 |
-| 그 밖, 혼합 변경, 변경 없음 | ci-local 전체와 lint | Rust workspace 사전 컴파일과 유닛·doctest, Linux musl 두 대상의 CLI 링크, Python 전체, 의존 경계·설치/SSH·백업·착지 E2E, macOS·Linux·Windows strict Clippy |
+| 그 밖, 혼합 변경, 변경 없음 | ci-local 전체와 lint | Rust workspace 사전 컴파일과 유닛·doctest, 준비된 Linux musl 대상의 CLI 링크, Python 전체, 의존 경계·설치/SSH·백업·착지 E2E, macOS·Linux·Windows strict Clippy |
 
 `verify.py landing`은 위 로컬 gate를 실행한다. full 범위의 gate는 `lint` 단계에서 macOS strict Clippy와 Linux/Windows
 strict cross를 build와 함께 실행한다. 따로 다시 돌리지 않는다. Windows 코드 변경은 실제 Windows owner를 확인한다.
