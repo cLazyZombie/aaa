@@ -24,6 +24,13 @@ function draftScenario(engine, width, label) {
   const trace = [], requests = [];
   const record = (kind, value) => trace.push({ at: Date.now(), kind, value });
   const card = () => page.getByTestId(`thread-ask-${t.id}`);
+  const pickB = async () => {
+    // 그림이 늦게 펼쳐지면 WebKit에서 누른 곳과 뗀 곳이 다른 선택지가 된다.
+    const image = card().getByAltText("시안");
+    await image.scrollIntoViewIfNeeded();
+    await image.evaluate(img => img.decode());
+    await card().getByTestId("thread-ask-pick-1B").click();
+  };
   const write = async (note, content = questions, stage = null) => {
     const count = [...content.matchAll(/^### /gm)].length;
     const title = stage === "landing" ? "[착지] 통합 검증 중" : `[결정 필요] 질문 ${count}개: 입력 보존`;
@@ -87,7 +94,7 @@ function draftScenario(engine, width, label) {
           }));
         },
       }));
-      await card().getByTestId("thread-ask-pick-1B").click();
+      await pickB();
       await card().getByTestId("thread-ask-text-2").fill("직접 쓴 답\n원래 색 유지");
       await check();
     },
@@ -115,7 +122,7 @@ function draftScenario(engine, width, label) {
       assert.equal(current.items[1].id, ids[1], "자료가 같은 다른 질문은 번호를 유지한다");
       assert.equal(await card().getByTestId("thread-ask-pick-1B").getAttribute("aria-checked"), "false");
       assert.equal(await card().getByTestId("thread-ask-text-2").inputValue(), "", "옛 자료의 브라우저 초안을 새 판단에 붙이지 않는다");
-      await card().getByTestId("thread-ask-pick-1B").click();
+      await pickB();
       await card().getByTestId("thread-ask-text-2").fill("직접 쓴 답\n원래 색 유지");
       await check();
     },
@@ -153,7 +160,7 @@ function draftScenario(engine, width, label) {
       assert.deepEqual(current.draft.picks, [0, null], "서버의 부분 선택도 새 보고에 이어진다");
       assert.equal(aaa("question", "list").questions.filter(q => ids.includes(q.id) && q.state === "open").length, 1, "미답 질문만 계속 열린다");
       await check("1A");
-      await card().getByTestId("thread-ask-pick-1B").click();
+      await pickB();
       await check("1B");
       await page.reload();
       await card().waitFor();
@@ -176,7 +183,7 @@ function draftScenario(engine, width, label) {
     send: async () => {
       const from = requests.length;
       const revision = current.report_hash;
-      await card().getByTestId("thread-ask-pick-1B").click();
+      await pickB();
       await card().getByTestId("thread-ask-text-2").fill("새 질문 답");
       const replied = page.waitForResponse(r => r.url().endsWith("/api/v1/call") && r.request().postDataJSON()?.op === "thread_answer");
       replied.catch(() => {}); // 누름 자체가 실패해도 진단·정리 전에 unhandled rejection을 내지 않는다.
@@ -200,7 +207,7 @@ function draftScenario(engine, width, label) {
       // 이미 답한 질문은 host가 제거한다. 다음 입력 시험은 별개의 실제 질문으로 연다.
       await write("질문 하나", single);
       assert.equal(await card().getByTestId("thread-ask-text").inputValue(), "");
-      await card().getByTestId("thread-ask-pick-1B").click();
+      await pickB();
       const input = card().getByTestId("thread-ask-text");
       const text = "한글 직접 답 끝  ";
       await input.fill(text);

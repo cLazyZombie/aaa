@@ -131,7 +131,7 @@ while IFS= read -r line; do
           printf '[검수 대기] 결과를 확인할 차례\\n\\n## Report\\n로그인 저장 방식을 정해야 한다.\\n\\n- 쿠키 세션: 서버 상태가 필요하다\\n- JWT: 폐기가 어렵다\\n\\n## Next\\n- 쿠키 세션으로 정하기(추천)\\n' > "$dir/report.md" ;;
         *)
           mkdir -p "$dir/library"
-          printf '<!doctype html><meta charset=utf-8><body style="font-family:sans-serif;padding:24px;background:#1f1d1a;color:#eee"><h1>성능 보고</h1><p>p95 지연(ms)</p><p>전 <span style="display:inline-block;width:70%%;height:14px;background:#d9775a"></span> 182</p><p>후 <span style="display:inline-block;width:25%%;height:14px;background:#7cb87a"></span> 64</p></body>' > "$dir/library/index.html"
+          printf '<!doctype html><meta charset=utf-8><body style="font-family:sans-serif;padding:24px;background:#22272e;color:#adbac7"><h1>성능 보고</h1><p>p95 지연(ms)</p><p>전 <span style="display:inline-block;width:70%%;height:14px;background:#f47067"></span> 182</p><p>후 <span style="display:inline-block;width:25%%;height:14px;background:#57ab5a"></span> 64</p></body>' > "$dir/library/index.html"
           printf '[검수 대기] 결과를 확인할 차례\\n\\n## Report\\n결제 API의 **p95 지연**을 182ms에서 64ms로 줄였다.\\n\\n- 원인: 주문마다 \\140SELECT\\140을 다시 했다\\n- 고침: 요청 안에서 한 번만 읽는다\\n- 확인: 부하 시험 3회\\n\\n## Next\\n- 결과를 확인하고 병합하기\\n- 캐시 만료 시간 정하기\\n' > "$dir/report.md" ;;
       esac
       ;;
@@ -216,7 +216,7 @@ fs.appendFileSync(`${root}/c/host.toml`, `\n[profiles.coordinator]\nagent = "cla
 const base = `http://127.0.0.1:${webPort}/`;
 const browser = await launchChromium(chromium);
 
-/** 새 화면. 테마는 설정이 정한다(기본 어두움, herdr-web-ui settings.ts): 밝음 견본은 설정 값을 넣고 연다. palette를 주면 그 팔레트(README는 GitHub Dark). line이면 입력줄(composer)을 쓴다 */
+/** 새 화면. 테마는 설정이 정한다(기본 어두움, herdr-web-ui settings.ts): 밝음 견본은 설정 값을 넣고 연다. palette를 주면 그 팔레트(README는 GitHub Dark Dimmed). line이면 입력줄(composer)을 쓴다 */
 async function openPage({ width, height, kind, scheme = "dark", palette, line = false }) {
   const touch = kind !== "desktop";
   const ctx = await browser.newContext({
@@ -245,6 +245,7 @@ async function pair(page) {
   await page.getByRole("button", { name: "이 기기 페어링" }).click();
   // 붙어서 목록을 받았다(좁은 창은 목록이 닫힌 drawer 안이라 보이지 않는다)
   await page.getByTestId("machine-mac-a").waitFor({ state: "attached" });
+  if (readme) await page.locator(`html[data-palette="${README_PALETTE}"][data-theme="dark"]`).waitFor();
 }
 
 /** 목록 drawer의 움직임이 끝났다. nextFrame이면 방금 누른 것이 시작한 움직임까지 본다(harness drawerSettled) */
@@ -286,6 +287,12 @@ async function openReport(page, id, text) {
   await Promise.race([page.getByTestId("report").waitFor(), report.waitFor()]);
   if (await report.isVisible()) await report.click();
   await until("보고", async () => (await page.getByTestId("report").innerText()).includes(text));
+  if (readme) {
+    // 공개 화면에는 실험실의 한시 공유 주소도 남기지 않는다.
+    const link = page.getByTestId("library-link");
+    await link.getByRole("button", { name: "링크 폐기" }).click();
+    await page.locator('[data-testid="library-link"][data-state="revoked"]').waitFor();
+  }
 }
 
 /** 디자인 검수용 견본: 데스크톱·패드·휴대폰 × 어두움·밝음 */
@@ -325,13 +332,14 @@ async function designShots(t1) {
   return shots;
 }
 
-/** README 그림의 앱 팔레트(docs/github-themes.md): GitHub 화면에 놓이는 그림이라 GitHub Dark로 찍는다 */
-const README_PALETTE = "github-dark";
+/** README 그림의 앱 팔레트(docs/github-themes.md): GitHub 화면에 놓이는 그림이라 GitHub Dark Dimmed로 찍는다 */
+const README_PALETTE = "github-dark-dimmed";
 
 /** README 그림(docs/media): 데스크톱 질문·보고, 휴대폰 목록, 흐름 영상 */
 async function readmeMedia(t1) {
   const files = [];
   const save = async (page, name, clip) => {
+    await page.locator(".droplet").waitFor({ state: "detached" });
     const f = path.join(out, name);
     await page.screenshot({ path: f, animations: "disabled", clip });
     files.push(f);
@@ -349,10 +357,11 @@ async function readmeMedia(t1) {
     await save(page, "question.png");
     await openReport(page, t1, "p95");
     await save(page, "report.png");
-    await inList(page, page.locator("#sidebar-column .pane-item.is-coordinator").first());
-    await page.getByTestId("chat-toggle").waitFor();
-    if (!(await page.getByTestId("chat").count())) await page.getByTestId("chat-toggle").click();
-    await page.getByText("세 작업으로 나눴습니다.", { exact: false }).waitFor();
+    await page.locator(".thread-view .term-head").getByTestId("open-terminal").click();
+    const head = page.locator(".term:not([hidden]) > .term-head");
+    await head.getByRole("switch", { name: "auto mode" }).click();
+    await until("작업별 auto mode", () => aaa("thread", "show", "shop", t1).auto_mode === true);
+    await head.locator('[role="switch"][aria-checked="true"]').waitFor();
     await save(page, "auto-mode.png");
     await page.getByTestId("activity-automations").click();
     await page.getByTestId("automation-shop-daily-review").click();
@@ -394,10 +403,11 @@ async function flowVideo() {
   const input = page.getByLabel("보낼 글");
   await input.waitFor();
   // 실제 상태가 확인된 네 화면을 정해진 길이로 보여 준다. 기다림은 DOM/보고 사건으로만 끝낸다.
-  const dir = `${root}/frames`;
+  const dir = path.resolve(process.env.AAA_ARTIFACT_RAW ?? root, "frames");
   fs.mkdirSync(dir, { recursive: true });
   const list = ["ffconcat version 1.0"];
   const frame = async (name, duration) => {
+    await page.locator(".droplet").waitFor({ state: "detached" });
     const file = `${dir}/${name}.png`;
     await page.screenshot({ path: file, animations: "disabled" });
     list.push(`file '${file}'`, `duration ${duration}`);
@@ -490,11 +500,15 @@ try {
     "--kind", "dir", "--task-file", task("t3.md", "결정이 필요한 일"));
   aaa("machine", "workspaces", "mac-a", "--allow", "작업 폴더");
   fs.mkdirSync(`${root}/projects/shop/automations`, { recursive: true });
-  fs.writeFileSync(`${root}/projects/shop/automations/daily-review.toml`, `title = "매일 작업 현황 정리"
+  fs.writeFileSync(`${root}/projects/shop/automations/daily-review.toml`, `schema = 2
+title = "매일 작업 현황 정리"
 enabled = false
-[on.schedule]
+[trigger]
+kind = "schedule"
 daily = "09:00"
-[do.inbox]
+catch_up = "once"
+[action]
+kind = "notice"
 text = "진행 중인 일과 막힌 일을 확인하고 다음 할 일을 정리한다."
 `);
   if (readme) aaa("project", "open", "shop", "--profile", "coordinator");

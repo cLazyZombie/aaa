@@ -165,6 +165,7 @@ process.stdin.on('data', bytes => {
           else await inList(page, `activity-${destination}`);
           await page.locator(`.term[data-pane="${fixture.coordinator}"][hidden]`).waitFor({ state: 'attached' });
           await frames(page);
+          const historyCount = await page.evaluate(id => window.returnHistoryRequests.filter(r => r.pane === id).length, fixture.coordinator);
           const connections = await page.evaluate(id => { window.returnFrames = []; window.watchReturns(id); return { connections: window.returnConnections[id], snapshots: window.returnSnapshots[id] }; }, fixture.coordinator);
           if (method === 'ctrl-tab') await page.keyboard.press('Control+Tab');
           else await inList(page, 'activity-coordinator');
@@ -181,6 +182,8 @@ process.stdin.on('data', bytes => {
             const hit = document.elementFromPoint((rect.left + Math.min(rect.right, area.right)) / 2, (rect.top + Math.min(rect.bottom, area.bottom)) / 2);
             return live.contains(hit);
           }), true, '복귀 중 실제 터미널이 휠 입력 대상이다');
+          assert.equal(await page.evaluate(id => window.returnHistoryRequests.filter(r => r.pane === id).length, fixture.coordinator),
+            historyCount, "맨 아래에 있던 터미널은 복귀만으로 앞 기록을 요청하지 않는다");
           const before = await page.evaluate(() => window.returnFrames.slice());
           const wheelFrom = await sentCount(page);
           const receivedBefore = receivedWheels();

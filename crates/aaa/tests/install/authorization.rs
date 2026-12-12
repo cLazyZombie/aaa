@@ -173,7 +173,10 @@ fn drive_terminal_on(
     {
         let mut command = command;
         probe.configure(&mut command);
-        drive_terminal_inner(pair, command, steps, observe, image, &probe)
+        // plain 입력에서 read 진입 표지를 기다리는 경우에만 직전 로그 I/O와 실제 읽기를 구별한다.
+        let event = (!steps.is_empty() && steps.iter().all(|(needle, _)| *needle == "[console-read-call]"))
+            .then(|| read_state_tests::CallEvent::configure(&mut command));
+        drive_terminal_inner(pair, command, steps, observe, image, &probe, event.as_ref())
     }
     #[cfg(not(windows))]
     drive_terminal_inner(pair, command, steps, observe, image)
@@ -186,6 +189,7 @@ fn drive_terminal_inner(
     mut observe: impl FnMut(&mut dyn portable_pty::Child, &str),
     _snapshot_image: &Path,
     #[cfg(windows)] probe: &read_state_probe::Probe,
+    #[cfg(windows)] event: Option<&read_state_tests::CallEvent>,
 ) -> (u32, String) {
     struct OwnedChild {
         child: Box<dyn portable_pty::Child + Send + Sync>,
@@ -279,6 +283,10 @@ fn drive_terminal_inner(
                     let text = String::from_utf8_lossy(&seen[cursor..]);
                     if let Some(at) = text.find(needle) {
                         cursor += at + needle.len();
+                        #[cfg(windows)]
+                        if let Some(event) = event {
+                            event.wait_pending(pid, &text);
+                        }
                         let sent_at = started.elapsed().as_micros();
                         let utc_us =
                             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros();
