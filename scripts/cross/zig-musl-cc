@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# cc-rs의 Rust triple을 Zig triple로 바꾼다. 호스트에서 실행할 build script에는 적용하지 않는다.
+set -eu
+case "$TARGET" in
+  x86_64-unknown-linux-musl|aarch64-unknown-linux-musl) arch=${TARGET%%-*} ;;
+  *) echo "지원하지 않는 musl 대상: $TARGET" >&2; exit 2 ;;
+esac
+args=()
+for arg in "$@"; do
+  case "$arg" in
+    --target="$TARGET") ;;
+    *) args+=("$arg") ;;
+  esac
+done
+# Rust의 musl에는 Zig UBSan 런타임이 없다. 검사 실패 시 외부 함수 호출 대신 trap으로 중단한다.
+exec "${AAA_ZIG:-zig}" cc -target "$arch-linux-musl" -fsanitize-trap=undefined "${args[@]}"

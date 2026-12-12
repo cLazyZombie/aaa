@@ -19,10 +19,13 @@ Linux·Windows 실행 파일은 해당 환경에서 빌드한다. 빌드 profile
 
 ## 검사
 
-CI와 같은 단계는 `scripts/ci-local.sh`에 있다.
+CI와 같은 단계는 `scripts/ci-local.sh`에 있다. Unix 전체 검사는 Linux musl 대상별로 Rust 표준 라이브러리와
+컴파일 도구를 확인한다. 없으면 자동 설치 없이 해당 링크만 건너뛰고 이유를 출력한다. 일반 GitHub CI는 두 대상 모두 검사한다.
+[Linux 링크 검사](docs/verification.md#linux-musl-링크)에 도구 선택과 산출물 경로가 있다.
 
 ```sh
-bash scripts/ci-local.sh                     # web fmt build test e2e public
+bash scripts/ci-local.sh                     # web fmt build, Unix에서는 두 musl 링크, test e2e public
+bash scripts/ci-local.sh --only musl-x86_64,musl-aarch64
 bash scripts/ci-local.sh --only clippy        # 네이티브 strict Clippy
 bash scripts/ci-local.sh --only web,e2e,public
 ```

@@ -75,6 +75,8 @@ aaa doctor
 
 [GitHub releases](https://github.com/cLazyZombie/aaa/releases/latest)에서 실행 파일과 같은 release의 `SHA256SUMS`를 받는다. 세 OS의 setup은 v0.1.6부터 있다.
 
+v0.1.11은 Linux 실행 파일 링크에 실패해 태그만 남았다. [v0.1.12 변경 사항](releases/v0.1.12.md)에 v0.1.10 이후의 변경을 정리했다.
+
 | OS·CPU | 실행 파일 |
 | --- | --- |
 | macOS Apple Silicon | `aaa-macos-aarch64` |

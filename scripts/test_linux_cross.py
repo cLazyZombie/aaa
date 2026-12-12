@@ -30,6 +30,20 @@ class LinuxCross(unittest.TestCase):
                              ["cc", "-target", "x86_64-linux-gnu",
                               "--target=x86_64-linux-gnu", "-c",
                               "source with spaces.c", "-DNAME=$literal"])
+            for arch in ("x86_64", "aarch64"):
+                target = f"{arch}-unknown-linux-musl"
+                for tool, args, expected in (
+                    ("cc", [f"--target={target}", "-c", "source file.c"],
+                     ["cc", "-target", f"{arch}-linux-musl", "-fsanitize-trap=undefined", "-c", "source file.c"]),
+                    ("ar", ["cq", "lib.a", "source file.o"], ["ar", "cq", "lib.a", "source file.o"]),
+                ):
+                    with self.subTest(target=target, tool=tool):
+                        result = subprocess.run(
+                            [bash_executable(), (ROOT / f"scripts/cross/zig-musl-{tool}").as_posix(), *args],
+                            env=dict(os.environ, TARGET=target, AAA_ZIG=zig.as_posix()), capture_output=True, text=True,
+                        )
+                        self.assertEqual(result.returncode, 23, result.stderr)
+                        self.assertEqual(result.stdout.splitlines(), expected)
 
     @unittest.skipUnless(os.name == "posix", "Unix PATH·컴파일러 경로와 shebang 도구를 검사한다")
     def test_existing_compiler_and_linker_are_preserved(self):

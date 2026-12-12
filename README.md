@@ -4,7 +4,7 @@
 
 Claude Code·Codex·Gemini(agy)가 각 머신에서 일하고, aaa는 그 터미널과 작업을 host 한 곳에 모읍니다. coordinator에게 목표를 말하면 thread가 머신마다 일을 나눠 하고, 사용자는 브라우저에서 진행을 보고 질문에 답하고 결과를 엽니다. host 한 대에 macOS·Linux·Windows 머신을 연결할 수 있습니다.
 
-[빠른 시작](#빠른-시작) · [문서](docs/README.md) · [사용법](docs/usage.md) · [개발](CONTRIBUTING.md)
+[빠른 시작](#빠른-시작) · [문서](docs/README.md) · [사용법](docs/usage.md) · [개발](CONTRIBUTING.md) · [v0.1.12 변경 사항](docs/releases/v0.1.12.md)
 
 ![coordinator에게 주문 내역 CSV 기능을 맡기고 thread의 진행과 보고를 확인하는 흐름](docs/media/flow.gif)
 
