@@ -23,6 +23,8 @@ pub(crate) struct DeliveryPane {
     pane_started_ms: u64,
     pane_boot_id: String,
     harness_session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) codex_resume_session: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) require_receipt: bool,
 }
@@ -33,6 +35,18 @@ impl DeliveryPane {
             && rec.brief == BriefState::Delivered
             && rec.machine_id == self.machine
             && rec.pane.as_deref() == Some(self.pane.as_str())
+    }
+
+    fn bind_codex_resume(&mut self, rec: &ThreadRec) {
+        if self.codex_resume_session.is_none()
+            && self.require_receipt
+            && rec.profile_restart_pane.as_deref() == Some(&self.pane)
+            && let Some(launch) = rec.launch.as_ref().filter(|l| l.harness == "codex")
+            && let Some(key) = launch.session_key.as_ref().filter(|key| aaa_common::util::harness_session_ok(key))
+            && self.harness_session.as_ref().is_none_or(|observed| observed == key)
+        {
+            self.codex_resume_session = Some(key.clone());
+        }
     }
 }
 
@@ -183,6 +197,7 @@ impl Host {
             pane_started_ms: record.info.started_at_ms,
             pane_boot_id: record.info.boot_id.clone(),
             harness_session: record.agent.as_ref().and_then(|agent| agent.harness_session.clone()),
+            codex_resume_session: None,
             require_receipt: false,
         })
     }
@@ -190,6 +205,7 @@ impl Host {
     pub(crate) fn thread_delivery_pane(&self, rec: &ThreadRec, pane: &str) -> Result<DeliveryPane, ErrorBody> {
         let mut target = self.delivery_pane(&rec.machine_id, pane)?;
         target.require_receipt = rec.profile_restart_pane.as_deref() == Some(pane);
+        target.bind_codex_resume(rec);
         Ok(target)
     }
 
@@ -250,8 +266,12 @@ impl Host {
         {
             return Some(false);
         }
+        let current = agent.and_then(|a| a.harness_session.as_deref());
+        if let Some(expected) = target.codex_resume_session.as_deref() {
+            return Some(current.is_none_or(|current| current == expected));
+        }
         match target.harness_session.as_deref() {
-            Some(expected) => agent?.harness_session.as_deref().map(|current| current == expected),
+            Some(expected) => current.map(|current| current == expected),
             None => Some(true),
         }
     }
@@ -363,7 +383,7 @@ impl Host {
                 }
             } else {
                 match serde_json::from_str(&row) {
-                    Ok(pending) => self.resume_pending_message(&pending).await,
+                    Ok(pending) => self.resume_pending_message(pending).await,
                     Err(e) => Err(internal(e)),
                 }
             };
@@ -504,7 +524,6 @@ impl Host {
                     "queued" => "전송 처리가 이미 시작됐다",
                     "accepted" => "이미 전달됐다",
                     "unknown" => "수락 여부를 확인하지 못했다",
-                    "message_held" => "전달이 이미 보류됐다",
                     "message_withdrawn" => "이미 철회됐다",
                     _ => "전달 대기 중인 지시가 아니다",
                 };
@@ -513,15 +532,20 @@ impl Host {
         }
     }
 
-    async fn resume_pending_message(self: &Arc<Self>, pending: &PendingMessage) -> Result<(), ErrorBody> {
+    async fn resume_pending_message(self: &Arc<Self>, mut pending: PendingMessage) -> Result<(), ErrorBody> {
         let m = &pending.message;
-        let target = &pending.target;
-        let same_pane = self.delivery_pane_matches(target);
         let same_thread = match self.load(&m.project, &m.thread) {
-            Ok(rec) => target.thread_matches(&rec),
+            Ok(rec) if pending.target.thread_matches(&rec) => {
+                // 이전 버전이 남긴 대기 행에도 같은 pane에 저장된 재개 ID를 적용한다.
+                pending.target.bind_codex_resume(&rec);
+                true
+            }
+            Ok(_) => false,
             Err(e) if e.code == ErrorCode::NotFound => false,
             Err(e) => return Err(e),
         };
+        let target = &pending.target;
+        let same_pane = self.delivery_pane_matches(target);
         let hold = if !same_thread || same_pane == Some(false) {
             Some("실행 중인 pane이 바뀌었다")
         } else if self.pending_input_changed(target, Some(&pending.input_stamp)) {
@@ -530,22 +554,30 @@ impl Host {
             None
         };
         if let Some(reason) = hold {
-            if self.db.advance_waiting_message(&m.id, "message_held").map_err(internal)? {
-                self.revise_waiting_input_notice(
+            let _projection = self.inbox_projection.lock().unwrap();
+            if let Some(item) = self
+                .db
+                .hold_waiting_message(
                     &m.project,
                     &m.thread,
                     &m.id,
-                    "message held",
                     &format!("{}: {} · 메시지 전달 보류 · {reason}", m.thread, m.id),
-                );
+                )
+                .map_err(internal)?
+            {
+                self.update_inbox_projection(&item);
             }
         } else if same_pane == Some(true)
-            && (target.require_receipt && m.mode == aaa_proto::MessageMode::Interrupt
-                || self.delivery_prompt_ready(&target.machine, &target.pane).await)
+            && let Some(screen) = self.screen(&target.machine, &target.pane).await
+            && (if target.require_receipt {
+                self.restart_screen_ready(target, &screen, m.mode == aaa_proto::MessageMode::Interrupt)
+            } else {
+                self.delivery_screen_ready(&target.pane, &screen)
+            })
             && let Ok(_guard) = self.deliver_lock.try_lock()
         {
             let mut message = m.clone();
-            self.deliver(&mut message, &target.machine, &target.pane, None, Some(pending), None).await?;
+            self.deliver(&mut message, &target.machine, &target.pane, None, Some(&pending), None).await?;
         }
         Ok(())
     }
@@ -553,6 +585,23 @@ impl Host {
     async fn delivery_prompt_ready(&self, machine: &str, pane: &str) -> bool {
         let Some(screen) = self.screen(machine, pane).await else { return false };
         self.delivery_screen_ready(pane, &screen)
+    }
+
+    pub(crate) fn restart_screen_ready(
+        &self,
+        target: &DeliveryPane,
+        screen: &aaa_proto::ScreenText,
+        interrupt: bool,
+    ) -> bool {
+        self.pane_agent(&target.pane).is_some_and(|agent| {
+            (matches!(agent.activity, AgentActivity::Idle | AgentActivity::Working)
+                || target.codex_resume_session.is_some() && agent.activity == AgentActivity::Started)
+                && crate::trust_screen::detect(&agent.harness, &screen.ansi).is_none()
+                && crate::harness::modal_of(&screen.lines).is_none()
+                && !crate::harness::limit_wait_screen(&screen.lines)
+                && (interrupt && agent.activity == AgentActivity::Working
+                    || crate::prompt_box::check(&agent.harness, &screen.ansi) == crate::prompt_box::Draft::Empty)
+        })
     }
 
     pub(crate) fn delivery_screen_ready(&self, pane: &str, screen: &aaa_proto::ScreenText) -> bool {

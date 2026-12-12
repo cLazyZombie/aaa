@@ -132,7 +132,7 @@ impl Host {
         let result = Box::pin(self.submit_steps(mid, pane, text, on_accept, submission)).await;
         match &result {
             Ok(false) => self.input_event(pane, trace, "unknown", "수락 증거 없음; 재전송하지 않음"),
-            Err(_) if submission.receipt_wait => {}
+            Err(_) if submission.restart_wait => {}
             Err(error) => self.input_event(pane, trace, "failed", &format!("typed={}", error.typed)),
             Ok(true) => {}
         }
@@ -270,23 +270,35 @@ impl Host {
             return Err(before("agy 붙여넣기 모드를 확인하지 못했다".into()));
         }
         let restart_input = submission.restart_input;
+        let resume_session = restart_input.and_then(|(target, _)| target.codex_resume_session.as_deref());
         let guard_input = submission.nudge || agy || restart_input.is_some();
         // 비동기 대기와 같은 시계다. 운영의 단조 시각은 그대로이며, 시험은
         // 실제 10초 받음 시한을 줄이지 않고 Tokio 시각으로 경계를 넘긴다.
         let mut deadline = tokio::time::Instant::now() + accept_wait;
-        let probe = if busy || message_thread.is_some() {
-            if let Some(text) = text {
-                self.prompt_receipt_page(mid, pane, deadline)
-                    .await
-                    .map(|page| crate::prompt_receipt::ReceiptProbe::new(page, text))
-            } else {
-                None
+        let probe = if (busy || message_thread.is_some())
+            && let Some(text) = text
+        {
+            match self.prompt_receipt_page(mid, pane, deadline, resume_session).await {
+                Ok(page) => Some(crate::prompt_receipt::ReceiptProbe::new(page, text)),
+                Err(reason) if restart_input.is_some() => {
+                    use crate::prompt_receipt::ReceiptUnavailable::RequestFailed;
+                    let detail = match reason {
+                        RequestFailed(code) => format!("reason=RequestFailed code={code:?}"),
+                        reason => format!("reason={reason:?}"),
+                    };
+                    self.input_event(pane, trace, "receipt_baseline_unavailable", &detail);
+                    None
+                }
+                Err(reason) => {
+                    tracing::debug!(?reason, "입력 수락 대화 기록 조회 실패");
+                    None
+                }
             }
         } else {
             None
         };
         if restart_input.is_some() && probe.is_none() {
-            submission.receipt_wait = true;
+            submission.restart_wait = true;
             return Err(before("재시작한 pane의 대화 기록을 기다린다".into()));
         }
         let restart_current = || {
@@ -310,12 +322,13 @@ impl Host {
             trace,
             "input_modes",
             &format!(
-                "bracketed_paste={} application_cursor={} modify_other_keys={} windows_codex={} receipt={}",
+                "bracketed_paste={} application_cursor={} modify_other_keys={} windows_codex={} receipt={} codex_resume={}",
                 modes.bracketed_paste,
                 modes.application_cursor,
                 modes.modify_other_keys,
                 windows_codex,
-                probe.is_some()
+                probe.is_some(),
+                resume_session.is_some(),
             ),
         );
         if agy && submission.card.is_none() {
@@ -390,16 +403,14 @@ impl Host {
         let interrupt = submission.interrupt;
         let should_interrupt =
             || interrupt && self.pane_agent(pane).is_some_and(|a| a.activity == AgentActivity::Working);
-        let mut fresh_screen = if restart_input.is_some() && submission.card.is_none() {
-            let screen = self.screen(mid, pane).await.filter(|s| {
-                if should_interrupt() {
-                    // 작업 중 입력창을 숨기는 경우에도 확인창이나 사용량 대기가 없으면 먼저 멈출 수 있다.
-                    !limit_wait_screen(&s.lines) && modal_of(&s.lines).is_none()
-                } else {
-                    self.delivery_screen_ready(pane, s)
-                }
-            });
-            if !restart_current() || screen.is_none() {
+        let mut fresh_screen = if let Some((target, _)) = restart_input.filter(|_| submission.card.is_none()) {
+            let screen = self.screen(mid, pane).await.filter(|s| self.restart_screen_ready(target, s, interrupt));
+            if !restart_current() {
+                return Err(before("입력창을 확인하는 동안 입력이나 실행이 바뀌었다".into()));
+            }
+            if screen.is_none() {
+                submission.restart_wait = true;
+                self.input_event(pane, trace, "restart_prompt_wait", "reason=PromptUnavailable");
                 return Err(before("대화 기준점을 확인한 뒤 입력할 수 있는 화면을 찾지 못했다".into()));
             }
             screen
@@ -421,11 +432,14 @@ impl Host {
             }
             submission.resume_claimed = true;
         }
-        if fresh_screen.is_some() && should_interrupt() {
+        if let Some((target, _)) = restart_input
+            && fresh_screen.is_some()
+            && should_interrupt()
+        {
             let stop_started = tokio::time::Instant::now();
             self.interrupt_for_message(&conn, pane, watch.as_ref()).await.map_err(|e| before(e.message))?;
             deadline += stop_started.elapsed();
-            fresh_screen = self.screen(mid, pane).await.filter(|s| self.delivery_screen_ready(pane, s));
+            fresh_screen = self.screen(mid, pane).await.filter(|s| self.restart_screen_ready(target, s, false));
             if !restart_current() || fresh_screen.is_none() {
                 return Err(before("작업을 중단한 뒤 빈 입력창을 찾지 못했다".into()));
             }
@@ -589,7 +603,7 @@ impl Host {
         }
         if let Some(probe) = probe.as_ref().filter(|_| uses_receipt) {
             while tokio::time::Instant::now() < deadline && valid() {
-                if let Some(page) = self.prompt_receipt_page(mid, pane, deadline).await
+                if let Ok(page) = self.prompt_receipt_page(mid, pane, deadline, resume_session).await
                     && let Some(method) =
                         if restart_input.is_some() { probe.observed_identified(&page) } else { probe.observed(&page) }
                     && valid()
@@ -886,6 +900,14 @@ impl Host {
             .as_ref()
             .filter(|target| target.require_receipt)
             .map(|target| {
+                if target.codex_resume_session.is_some()
+                    && !self.machine_feature(&mid, aaa_proto::CODEX_RESUME_RECEIPT_FEATURE)
+                {
+                    return Err(err(
+                        ErrorCode::Unavailable,
+                        "그 머신 agent가 Codex 재개 수락 확인을 지원하지 않는다. agent를 갱신한다",
+                    ));
+                }
                 if !self.machine_feature(&mid, "chat_pages.v1") {
                     return Err(err(
                         ErrorCode::Unavailable,
@@ -1054,14 +1076,14 @@ impl Host {
                 self.save_message(m);
                 return Err(err(ErrorCode::Conflict, "카드 답의 보고나 실행 중인 pane이 바뀌었다"));
             }
-            if submission.receipt_wait || submission.limit_wait || submission.agy_busy.is_some() {
+            if submission.restart_wait || submission.limit_wait || submission.agy_busy.is_some() {
                 let stamp =
                     restart_input.map(|(_, stamp)| stamp.to_owned()).or(submission.agy_busy.map(|(_, stamp)| stamp));
                 return self.defer_card_answer(m, target, inbox_body, stamp);
             }
         }
         if card.is_none() && pending_message.is_none() && submission.input == MessageInput::NotWritten {
-            if submission.receipt_wait
+            if submission.restart_wait
                 && let Some((target, stamp)) = restart_input
             {
                 return self.defer_message(m, target.clone(), stamp.to_owned());
@@ -1145,9 +1167,9 @@ impl Host {
             let page = tokio::select! {
                 biased;
                 _ = watch.wait_for(|valid| !*valid) => break,
-                page = self.prompt_receipt_page(mid, pane, deadline) => page,
+                page = self.prompt_receipt_page(mid, pane, deadline, late.probe.resume_session()) => page,
             };
-            if let Some(page) = page {
+            if let Ok(page) = page {
                 if !late.probe.same_execution(&page) {
                     break;
                 }

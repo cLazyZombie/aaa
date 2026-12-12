@@ -119,6 +119,26 @@ fn account_chat_rejects_ambiguous_foreign_nested_and_old_records() {
 }
 
 #[test]
+fn codex_resume_id_uses_only_its_own_record_before_the_hook() {
+    let mut f = Fixture::new();
+    f.spec.spec.argv = vec!["codex".into(), "--no-daemon".into(), "resume".into(), ID.into()];
+    f.save();
+    let strict_path = |hint: Option<&str>| f.agent.codex_resume_receipt_path("s", ID, hint);
+    let legacy = f.rollout(HOOK, &f.agent.state, serde_json::json!("cli"), "2026-10-21T00:00:00.000Z");
+    assert_eq!(f.path(ID).unwrap(), legacy.canonicalize().unwrap());
+    assert!(matches!(strict_path(None), Err(chat::Error::Missing)));
+    assert!(matches!(strict_path(legacy.to_str()), Err(chat::Error::Missing)));
+    assert!(f.agent.codex_resume_receipt_path("s", HOOK, legacy.to_str()).is_err());
+    let path = f.rollout(ID, &f.agent.state, serde_json::json!("cli"), "2026-10-21T00:00:00.000Z");
+    assert_eq!(strict_path(None).unwrap(), path.canonicalize().unwrap());
+
+    let alternate = path.with_file_name(format!("rollout-test-{ID}_{HOOK}.jsonl"));
+    std::fs::copy(&path, &alternate).unwrap();
+    assert!(strict_path(None).unwrap_err().to_string().contains("여러 개"));
+    assert_eq!(strict_path(alternate.to_str()).unwrap(), alternate.canonicalize().unwrap());
+}
+
+#[test]
 fn codex_chat_resolves_versioned_rollout_from_id_hint_and_account_metadata() {
     let f = Fixture::new();
     let old = f.rollout(ID, &f.agent.state, serde_json::json!("cli"), "2026-10-21T00:00:00.000Z");

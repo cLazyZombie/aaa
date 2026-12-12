@@ -27,11 +27,12 @@ impl Db {
     pub(crate) fn withdraw_waiting_message(&self, project: &str, id: &str) -> Result<MessageWithdrawal> {
         let mut c = self.conn.lock().unwrap();
         let tx = c.transaction()?;
-        // 전송 직전의 claim과 같은 대기 상태에서 출발한다. 먼저 바꾼 쪽만 성공한다.
+        // 대기 상태에서는 철회와 전송 직전 claim 중 먼저 바꾼 쪽만 성공한다.
         let thread: Option<String> = tx
             .query_row(
                 "UPDATE messages SET state='message_withdrawn'
-                 WHERE project=?1 AND id=?2 AND state='message_waiting' AND coordinator_instruction=1 RETURNING thread",
+                 WHERE project=?1 AND id=?2 AND state IN ('message_waiting','message_held')
+                   AND coordinator_instruction=1 RETURNING thread",
                 params![project, id],
                 |r| r.get(0),
             )
@@ -66,6 +67,23 @@ impl Db {
     pub(crate) fn advance_waiting_message(&self, id: &str, state: &str) -> Result<bool> {
         let c = self.conn.lock().unwrap();
         Ok(c.execute("UPDATE messages SET state=?2 WHERE id=?1 AND state='message_waiting'", params![id, state])? == 1)
+    }
+
+    pub(crate) fn hold_waiting_message(
+        &self,
+        project: &str,
+        thread: &str,
+        id: &str,
+        summary: &str,
+    ) -> Result<Option<aaa_proto::InboxItem>> {
+        let mut c = self.conn.lock().unwrap();
+        let tx = c.transaction()?;
+        if tx.execute("UPDATE messages SET state='message_held' WHERE id=?1 AND state='message_waiting'", [id])? != 1 {
+            return Ok(None);
+        }
+        let item = Self::update_waiting_input_notice(&tx, project, thread, id, "message held", summary)?;
+        tx.commit()?;
+        Ok(item)
     }
 
     pub(crate) fn pending_deliveries(&self, project: &str) -> Result<Vec<(String, String)>> {
@@ -110,7 +128,8 @@ impl Db {
         let data: Option<String> = conn
             .query_row(
                 "UPDATE inbox SET event=?5, data=json_set(data,'$.event',?5,'$.summary',?6)
-                 WHERE project=?1 AND subject=?2 AND kind='thread-state' AND event IN (?3,?7)
+                 WHERE project=?1 AND subject=?2 AND kind='thread-state'
+                   AND (event IN (?3,?7) OR (event='message held' AND ?5='message withdrawn'))
                    AND instr(json_extract(data,'$.summary'),?4)=1 RETURNING data",
                 params![
                     project,
