@@ -29,6 +29,18 @@ fn prompt_and_automation_share_canonical_plan() {
 }
 
 #[test]
+fn agent_disk_reserve_defaults_to_twenty_and_is_bound_to_approval() {
+    let (mut choices, ctx) = input();
+    choices.min_free_gb = None;
+    let normal = plan(choices.clone(), ctx.clone()).unwrap();
+    assert_eq!(normal.choices.min_free_gb, Some(20));
+    choices.min_free_gb = Some(0);
+    let lab = plan(choices, ctx).unwrap();
+    assert_eq!(lab.choices.min_free_gb, Some(0));
+    assert_ne!(plan_sha256(&normal), plan_sha256(&lab));
+}
+
+#[test]
 fn effective_choices_and_target_are_bound_to_plan_hash() {
     let (c, x) = input();
     let p = plan(c.clone(), x.clone()).unwrap();

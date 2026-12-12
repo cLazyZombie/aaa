@@ -215,6 +215,19 @@ fn binary_matches(path: &Path, platform: &InstallPlatform) -> bool {
     }
 }
 
+fn check_work_space(min_free_gb: Option<u32>, free: u64, resolved: &Path) -> Result<()> {
+    let required_gb = min_free_gb.unwrap_or(20);
+    let needed = u64::from(required_gb).saturating_mul(1024 * 1024 * 1024);
+    if free < needed {
+        return Err(Box::new(InstallResult::insufficient_work_space(InstallDiskSpace {
+            required_gb,
+            available_bytes: free,
+            path: path_text(resolved)?,
+        })));
+    }
+    Ok(())
+}
+
 /// 발급/실행기는 공개 결과의 hash를 역조립하지 않고 같은 현지 planner의 private 계획을 받는다.
 pub(super) fn inspect(i: &InstallInvocation) -> Result<(InstallResult, InstallPlan)> {
     let mut c = i.choices.clone();
@@ -366,15 +379,7 @@ pub(super) fn inspect(i: &InstallInvocation) -> Result<(InstallResult, InstallPl
         }
         let (identity, free, writable) =
             platform::storage(&resolved).ok_or_else(|| error("work_storage_unavailable", 2))?;
-        let required_gb = c.min_free_gb.unwrap_or(20);
-        let needed = u64::from(required_gb).saturating_mul(1024 * 1024 * 1024);
-        if free < needed {
-            return Err(Box::new(InstallResult::insufficient_work_space(InstallDiskSpace {
-                required_gb,
-                available_bytes: free,
-                path: path_text(&resolved)?,
-            })));
-        }
+        check_work_space(c.min_free_gb, free, &resolved)?;
         if writable == Some(false) {
             return Err(error("work_storage_not_writable", 2));
         }
@@ -640,6 +645,21 @@ fn serve_check(result: &mut InstallResult, c: &InstallChoices, observations: &mu
 mod digest_tests {
     use super::*;
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn work_space_check_preserves_the_install_default_and_an_explicit_reserve() {
+        let root = Path::new("work");
+        let limit = 20u64 << 30;
+        let err = check_work_space(None, limit - 1, root).unwrap_err().error.unwrap();
+        assert_eq!(err.code, "work_space_insufficient");
+        assert_eq!(
+            err.disk_space,
+            Some(InstallDiskSpace { required_gb: 20, available_bytes: limit - 1, path: "work".into() })
+        );
+        assert!(check_work_space(None, limit, root).is_ok());
+        assert!(check_work_space(Some(0), 0, root).is_ok());
+        assert!(check_work_space(Some(21), limit, root).is_err());
+    }
 
     #[test]
     fn file_and_memory_digests_match_independent_vectors_and_fresh_bytes() {

@@ -104,11 +104,12 @@ fn system_sshd_installs_a_current_user_scm_agent_and_registers_it() {
         let settings = MachineSetupSettings {
             name: "ci-pc".into(),
             host: host.agent_listen.lock().unwrap().clone().unwrap(),
-            work_root: format!("{}/aaa-work", detected.home.unwrap().replace('\\', "/")),
+            work_root: format!("{}/aaa-work", detected.home.as_ref().unwrap().replace('\\', "/")),
             work_mount: None,
             harness: vec![],
             login: aaa_proto::install::InstallLogin::Defer,
         };
+        assert_eq!(install::choices(&settings, &detected).unwrap().min_free_gb, Some(0));
         host.call(DeviceRole::Controller, "device:ci", FrontRequest::MachineSetupPlan { job: job.clone(), settings })
             .await
             .unwrap();

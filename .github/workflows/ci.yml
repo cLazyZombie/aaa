@@ -315,12 +315,13 @@ jobs:
           AAA_PUBLIC_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || (!github.event.created && github.event.before) || 'origin/main' }}
         run: bash scripts/ci-local.sh --only public --logs . --tee
       # annotation은 길이가 잘린다. 최초 owner 출력과 pipe 단계 기록은 원문 그대로 보존한다.
-      - name: macOS pipe owner 원문·trace
+      - name: macOS pipe owner 원문·trace와 SSH 사건 요약
         if: ${{ failure() && startsWith(matrix.os, 'macos-') }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: macos-pipe-owner-${{ github.run_attempt }}
           path: |
+            sshd-events.log
             rust/*-aaa_common.log
             target/pipe-window-*/*.trace
             target/pipe-window-*/*.stdout

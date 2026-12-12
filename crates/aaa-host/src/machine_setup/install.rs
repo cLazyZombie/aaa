@@ -107,6 +107,16 @@ pub(crate) fn check_settings(s: &MachineSetupSettings) -> Result<(), String> {
     Ok(())
 }
 
+// root sshd 시험의 일회성 HOME과 그 안의 작업 폴더가 둘 다 일치해야 한다.
+#[cfg(any(test, all(target_os = "macos", debug_assertions)))]
+pub(super) fn root_sshd_reserve(lab: Option<PathBuf>, home: &str, work_root: &str) -> Option<u32> {
+    let lab_home = lab?.join("h");
+    (lab_home.is_absolute()
+        && lab_home == std::path::Path::new(home)
+        && lab_home.join("aaa-work") == std::path::Path::new(work_root))
+    .then_some(0)
+}
+
 /// 웹 설정 + 감지 → install choices(role agent, 등록 grant). 원격 상태·실행 파일 자리는 감지한 HOME 아래 install 기본 자리다
 pub(crate) fn choices(s: &MachineSetupSettings, d: &MachineDetected) -> Result<InstallChoices, String> {
     if !TARGETS.contains(&(d.os.as_str(), d.arch.as_str())) {
@@ -157,6 +167,12 @@ pub(crate) fn choices(s: &MachineSetupSettings, d: &MachineDetected) -> Result<I
         expected_os: install_os(&d.os),
         expected_arch: install_arch(&d.arch),
         work_root: Some(s.work_root.clone()),
+        // 일회성 SSH 실험실에서만 설치 계획과 설치 뒤 agent에 같은 시험 설정을 준다.
+        // macOS는 별도 host 프로세스, Windows는 이 스레드에서 시험용 실행 파일을 주입한 host다.
+        #[cfg(all(target_os = "macos", debug_assertions))]
+        min_free_gb: root_sshd_reserve(std::env::var_os("AAA_ROOT_SSHD_LAB").map(PathBuf::from), home, &s.work_root),
+        #[cfg(all(windows, test))]
+        min_free_gb: (windows && tests_binary::get().is_some()).then_some(0),
         work_mount,
         work_storage,
         harness,

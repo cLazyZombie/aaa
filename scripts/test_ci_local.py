@@ -41,6 +41,13 @@ if tool == "python3":
         stage = "python"
         if os.environ.get("PYTHON_GROUPS"):
             stage = "python-runner" if "scripts.test_rust_tests" in args else "python-repo"
+    elif args[0] == "scripts/ci_resources.py":
+        # 병렬 시험은 두 작업이 서로의 신호를 기다린다. CPU 개수만 고정하고 예산 계산은 실제 코드를 쓴다.
+        import runpy
+        os.process_cpu_count = lambda: int(os.environ["FIXTURE_CPUS"])
+        sys.argv = args
+        runpy.run_path(args[0], run_name="__main__")
+        sys.exit(0)
     elif args[0] != "scripts/rust_tests.py":
         os.execv(sys.executable, [sys.executable, *args])
     else:
@@ -138,6 +145,54 @@ sys.exit(7 if os.environ.get("FAIL_STAGE") == stage else 0)
 '''
 
 
+@unittest.skipUnless(os.name == "posix", "macOS SSH 실험실의 셸 계약")
+class SshDiagnostics(unittest.TestCase):
+    def test_private_log_is_readable_and_failure_only_exports_known_events(self):
+        # PATH에 실제 sshd·sudo·cargo를 넣지 않는다. 실패 시에도 원래 시험의 종료 코드를 보존한다.
+        with tempfile.TemporaryDirectory(prefix="aaa-sshd-log-") as name:
+            root = Path(name)
+            tools = root / "tools"
+            tools.mkdir()
+            (root / "scripts").mkdir()
+            shutil.copyfile(ROOT / "scripts/ci-sshd-log.awk", root / "scripts/ci-sshd-log.awk")
+            for command in ("mkdir", "cp", "cat", "tail", "awk", "tee", "seq"):
+                (tools / command).symlink_to(shutil.which(command))
+            fake = {
+                "uname": "echo Darwin",
+                "mktemp": 'mkdir "$PWD/lab"; echo "$PWD/lab"',
+                "ssh-keygen": ': > lab/userkey.pub',
+                "python3": "echo 1234",
+                "id": "echo example",
+                "sudo": """
+case "$*" in
+  *" -E "*)
+    test -f lab/sshd.log || exit 90
+    echo 123 > lab/sshd.pid
+    printf 'Accepted publickey for %s\\nunknown %s\\nerror: %s\\n' "$PRIVATE" "$PRIVATE" "$PRIVATE" >> lab/sshd.log ;;
+esac""",
+                "nc": "exit 0",
+                "ssh": "exit 0",
+                "cargo": "exit 37",
+            }
+            for cmd, script in fake.items():
+                path = tools / cmd
+                path.write_text("#!/bin/sh\nset -eu\n" + script + "\n")
+                path.chmod(0o755)
+            secret = token("ssh-diagnostic")
+            result = subprocess.run(
+                [shutil.which("bash"), ROOT / "scripts/ci-root-sshd.sh"], cwd=root,
+                env={"PATH": str(tools), "GITHUB_ACTIONS": "true", "PRIVATE": secret},
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(result.returncode, 37, result.stderr)
+            self.assertEqual((root / "lab/sshd.log").stat().st_mode & 0o777, 0o600)
+            self.assertIn(secret, (root / "lab/sshd.log").read_text())
+            events = (root / "sshd-events.log").read_text()
+            self.assertEqual(events, "sshd[1] publickey-accepted\nsshd[2] other\nsshd[3] error\nsshd lines=3\n")
+            self.assertIn(events, result.stderr)
+            self.assertNotIn(secret, result.stderr + result.stdout)
+
+
 class CiFailureExcerpt(unittest.TestCase):
     def test_panic_message_stays_with_marker_across_long_backtrace_and_masks_auth(self):
         secret = token("ci-excerpt")
@@ -217,7 +272,8 @@ class CiLocal(unittest.TestCase):
         (self.root / "scripts/fixtures/secret-exceptions.json").write_text("[]")
         (self.root / "scripts/check-public.sh").write_text('exec "$FIXTURE_ROOT/tools/public"\n')
         # 실제 gate의 test 단계 안에서도 돈다: 그 gate가 쥔 머신 잠금을 기다리지 않게 실험실 잠금을 쓴다
-        self.env = dict(os.environ, FIXTURE_ROOT=str(self.root), AAA_CI_MACHINE_LOCK=str(self.root / "machine.lock"),
+        self.env = dict(os.environ, FIXTURE_ROOT=str(self.root), FIXTURE_CPUS="2",
+                        AAA_CI_MACHINE_LOCK=str(self.root / "machine.lock"),
                         PATH=str(self.root / "tools") + os.pathsep + os.environ["PATH"])
         self.env.pop("GITHUB_ACTIONS", None)
         self.env.pop("AAA_E2E_SHARD", None)
@@ -355,7 +411,6 @@ class CiLocal(unittest.TestCase):
         self.assert_python_and_rust()
 
     def test_web_and_fmt_overlap_and_keep_fmt_failure(self):
-        (self.root / "scripts/ci_resources.py").write_text('print("2|1|1")\n')
         self.env.update(PREP_GATE="1", FAIL_STAGE="fmt", EXPECT_STAGES="web fmt")
         result = self.run_ci("--tee", gate=True, stages=("web", "fmt"), live_output=False)
         self.assertEqual(result.returncode, 1, result.stdout)
@@ -509,7 +564,6 @@ class CiLocal(unittest.TestCase):
 
     def test_landing_lints_three_os_beside_build_and_tests_wait_for_both(self):
         self.fake_os("Darwin")
-        (self.root / "scripts/ci_resources.py").write_text('print("2|1|1")\n')
         self.env.update(AAA_CI_LANDING_SPECS="23-case.mjs", EXPECT_SPEC="23-case.mjs", EXPECT_RUST_LANDING="1",
                         BUILD_GATE="1", FAIL_STAGE="lint-linux")
         result = self.run_ci("--tee", gate=True, stages=("build", "lint-macos", "lint-linux", "lint-windows"),
@@ -620,9 +674,16 @@ class CiLocal(unittest.TestCase):
         self.assertNotIn("clippy|", summary, "기본 gate의 Clippy 중복은 owner/명시 CI에 맡긴다")
         self.assertIn("public|ok|", summary)
 
+    def test_one_cpu_runs_rust_then_browser_without_parallel_lock(self):
+        self.fake_os("Darwin")
+        self.env.update(FIXTURE_CPUS="1", EXPECT_SSH_BROWSER_LOCK="0", EXPECT_STAGES="test e2e")
+        result = self.run_ci("--only", "test,e2e,public", "--tee")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn("── 함께:", result.stdout)
+        self.assertLess(result.stdout.index("── test ok"), result.stdout.index("── e2e 시작"))
+
     def test_without_tee_keeps_logs_and_summary(self):
         self.env["EXPECT_STAGES"] = "test e2e clippy"
-        (self.root / "scripts/ci_resources.py").write_text('print("2|1|1")\n')
         self.env["EXPECT_SSH_BROWSER_LOCK"] = "1" if sys.platform == "darwin" else "0"
         result = self.run_ci("--only", "test,e2e,clippy,public")
         self.assertEqual(result.returncode, 0, result.stdout)

@@ -102,7 +102,7 @@ try:
     def arr(v):
         return '[' + ','.join((json.dumps(x, ensure_ascii=False) for x in v)) + ']'
     (root / 'config/host.toml').write_text('schema=1\n[host]\nagent_listen=""\n[web]\nlisten=""\n[local_agent]\nmode="none"\nname="mac-a"\n[projects]\nroot=' + json.dumps(str(root / 'projects')) + '\nallow_profiles=["fixture"]\n[safety.probe]\nyolo=true\ntrust_screens="coordinator"\n[profiles.fixture]\nharness="codex"\nmodel="gpt-5.4"\ncommand=' + arr([codex]) + '\nargs=' + arr(args) + '\n', encoding='utf8')
-    (root / 'config/agent.toml').write_text('schema=1\n[agent]\nname="mac-a"\nwork_root=' + json.dumps(str(root / 'work')) + '\n', encoding='utf8')
+    (root / 'config/agent.toml').write_text('schema=1\n[health]\nmin_free_gb=0\n[agent]\nname="mac-a"\nwork_root=' + json.dumps(str(root / 'work')) + '\n', encoding='utf8')
     start('host', 'host 시작')
     start('agent', 'host에 연결했다')
     run('project', 'create', 'probe', '--thread-profile', 'fixture', '--repo', str(repo) + '@mac-a')

@@ -95,6 +95,24 @@ async fn wait(
     }
 }
 
+// 실험실과 같은 볼륨의 진단값만 남긴다. 경로·사용자명은 출력하지 않고 합격 판정에도 쓰지 않는다.
+fn record_space(home: &Path, stage: &str) {
+    let available = Command::new("/bin/df")
+        .arg("-Pk")
+        .arg(home)
+        .env("LC_ALL", "C")
+        .capture_output()
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| {
+            String::from_utf8_lossy(&out.stdout).lines().nth(1)?.split_whitespace().nth(3)?.parse::<u64>().ok()
+        });
+    match available {
+        Some(kib) => eprintln!("SSH install stage={stage} available_kib={kib}"),
+        None => eprintln!("SSH install stage={stage} available_kib=unknown"),
+    }
+}
+
 /// 원격 install의 서비스 로그(실패 진단)
 fn service_logs(home: &Path) -> String {
     let jobs = home.join("Library/Application Support/aaa/install/jobs");
@@ -137,6 +155,7 @@ fn ssh_install_through_the_system_sshd_starts_a_launch_agent_that_connects_and_c
     let before = real_home_marks(&real);
 
     let mut lab = Lab::new();
+    record_space(&home, "factory");
     let exe = factory(&lab);
     let h = lab.node(
         "h",
@@ -146,7 +165,10 @@ fn ssh_install_through_the_system_sshd_starts_a_launch_agent_that_connects_and_c
             path_str(&ci.join("ssh_config"))
         )),
     );
-    lab.spawn_command("host", h.cmd_bin(&exe, &["host"]));
+    let work = home.join("aaa-work");
+    let mut host = h.cmd_bin(&exe, &["host"]);
+    host.env("AAA_ROOT_SSHD_LAB", ci.canonicalize().unwrap());
+    lab.spawn_command("host", host);
     let st = wait_for("host 준비", T, || h.json(&["status"]).ok());
     let addr = st["agent_listen"].as_str().unwrap().to_string();
 
@@ -175,7 +197,6 @@ fn ssh_install_through_the_system_sshd_starts_a_launch_agent_that_connects_and_c
         );
 
         // 계획: aaa·launcher 전송 → 원격 install 계획(검증 SSH 입구가 이 root sshd를 믿는다)
-        let work = home.join("aaa-work");
         let settings = MachineSetupSettings {
             name: "ci-mac".into(),
             host: addr.clone(),
@@ -184,6 +205,7 @@ fn ssh_install_through_the_system_sshd_starts_a_launch_agent_that_connects_and_c
             harness: vec![],
             login: InstallLogin::Defer,
         };
+        record_space(&home, "plan");
         call(&mut c, FrontRequest::MachineSetupPlan { job: job.clone(), settings }).await;
         let v = wait(&mut c, &job, "계획", Duration::from_secs(300), |v| v.phase != MachineSetupPhase::Planning).await;
         assert_eq!(v.phase, MachineSetupPhase::Review, "{:?} {:?}", v.error, v.review);
@@ -195,6 +217,7 @@ fn ssh_install_through_the_system_sshd_starts_a_launch_agent_that_connects_and_c
         let target = gui_target();
         let taken = Command::new("/bin/launchctl").args(["print", &target]).capture_output().unwrap().status.success();
         assert!(!taken, "{target}가 이미 있다: 이 계정에서 돌리지 않는다");
+        record_space(&home, "apply");
         let _booted = Booted(target);
         call(
             &mut c,
@@ -215,14 +238,18 @@ fn ssh_install_through_the_system_sshd_starts_a_launch_agent_that_connects_and_c
             service_logs(&home)
         );
         assert_eq!(v.install.as_ref().and_then(|i| i.machine.as_deref()), Some("ci-mac"));
+        let installed = aaa_config::load_agent(&home.join(".config/aaa")).unwrap();
+        assert_eq!(installed.config.health.min_free_gb, 0, "원격 설치가 실험실 디스크 설정을 보존해야 한다");
         wait_for("ci-mac 연결", T, || h.connected("ci-mac").then_some(()));
 
         // 끝 확인: 그 머신 작업 root의 shell pane이 고정 스크립트 줄을 낸다
+        record_space(&home, "check");
         call(&mut c, FrontRequest::MachineSetupCheck { job: job.clone() }).await;
         let v = wait(&mut c, &job, "끝 확인", Duration::from_secs(90), |v| {
             v.install.as_ref().is_some_and(|i| !i.checks.is_empty())
         })
         .await;
+        record_space(&home, "checked");
         let checks = v.install.unwrap().checks;
         assert!(checks.iter().any(|l| l.starts_with("작업 폴더 ") && l.ends_with("/aaa-work")), "{checks:?}");
         assert!(checks.iter().any(|l| l.starts_with("PATH ")), "{checks:?}");

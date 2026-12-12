@@ -318,7 +318,7 @@ mod tests {
         assert_eq!(accepted.revision, "rev");
         assert_eq!(accepted.source, "events");
         assert!(accepted.events.iter().any(|e| e.state == Status::Failed));
-        let later = aaa_proto::RoutineRun { at_ms: aaa_common::util::now_ms() + 1, ..failure };
+        let later = aaa_proto::RoutineRun { at_ms: accepted.updated_at_ms + 1, ..failure };
         db.automation_source_failure("demo", "watch", &later).unwrap();
         assert_eq!(db.automation_execution("demo", &run_id).unwrap().unwrap().state, Status::Queued);
         drop(db);
