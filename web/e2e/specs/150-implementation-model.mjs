@@ -1,4 +1,5 @@
 // 로그인한 웹 답에서만 받은 모델을 재개와 할 일 한 건에 적용한다.
+import { screenModule, setScreen } from "../lib/fixture-screen.cjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createHash } from "node:crypto";
@@ -15,7 +16,7 @@ fs.writeFileSync(fixture, String.raw`
 const fs = require("node:fs");
 const { execFileSync } = require("node:child_process");
 const dir = __dirname + "/" + process.env.AAA_THREAD;
-const mode = dir + "/mode";
+const { listen, draw } = require(${JSON.stringify(screenModule)});
 const rule = "────────────────";
 const value = flag => process.argv[process.argv.indexOf(flag) + 1];
 const model = value("--model");
@@ -29,18 +30,10 @@ if (!resume) fs.writeFileSync(transcript, "");
 execFileSync(${JSON.stringify(AA)}, ["hook", "--agent", "claude", JSON.stringify({
   hook_event_name: "SessionStart", source: resume ? "resume" : "startup", session_id: session, transcript_path: transcript,
 })], { stdio: "ignore" });
-fs.writeFileSync(mode, "prompt");
 fs.appendFileSync(dir + "/launches", JSON.stringify({ model, resume, session, transcript }) + "\n");
 let draft = "";
-function draw(...lines) { process.stdout.write("\x1b[2J\x1b[H" + lines.join("\r\n") + "\r\n"); }
-function redraw() {
-  if (fs.readFileSync(mode, "utf8") === "working") {
-    draw("✻ Working… (1s · esc to interrupt)");
-  } else {
-    draw(rule, "❯ ", rule, "? for shortcuts");
-  }
-}
-fs.watch(mode, redraw);
+const prompt = () => draw(rule, "❯ ", rule, "? for shortcuts");
+const working = () => draw("✻ Working… (1s · esc to interrupt)");
 process.stdin.setRawMode(true);
 process.stdin.on("data", bytes => {
   for (const chunk of bytes.toString("utf8").split(/(\r)/)) {
@@ -49,14 +42,15 @@ process.stdin.on("data", bytes => {
       fs.appendFileSync(dir + "/inputs", JSON.stringify({ model, draft }) + "\n");
       fs.appendFileSync(transcript, JSON.stringify({ type: "user", message: { role: "user", content: draft } }) + "\n");
       draft = "";
-      fs.writeFileSync(mode, "working");
+      process.stdout.write(working());
     } else {
       draft += chunk;
-      draw(rule, "❯ 입력 확인 중", rule, "? for shortcuts");
+      process.stdout.write(draw(rule, "❯ 입력 확인 중", rule, "? for shortcuts"));
     }
   }
 });
-redraw();
+if (resume) process.stdout.write(prompt());
+else listen(dir, { prompt, working });
 `);
 
 const show = (thread) => aaa("thread", "show", "demo", thread);
@@ -70,7 +64,9 @@ async function decisionCard(title, engine, width, {
     "--profile", "decision-a", "--kind", "dir", "--task-file", taskFile);
   const log = `${root}/${thread.id}`;
   await until("brief 전달", () => show(thread.id).brief === "delivered");
-  fs.writeFileSync(`${log}/mode`, "prompt");
+  // brief가 전달된 뒤 실제 PTY 자식이 Enter까지 처리해야 다음 화면을 덮어쓰지 않는다.
+  await waitOutput(thread.pane, "Working");
+  await setScreen(log, "prompt");
   const report = `[${status}] ${title}\n\n## Questions\n### 1. ${title}\n- A 지금 구현 (추천) — 시안을 적용한다\n- B ${secondChoice}\n- C 폐기\n`;
   const hash = createHash("sha256").update(report).digest("hex");
   fs.writeFileSync(`${thread.work_dir}/report.md`, report);
@@ -107,9 +103,10 @@ async function releaseTranscript(page, thread, log, sent) {
     .find(i => i.subject === thread.id && ["question answer waiting", "question answered"].includes(i.event));
   const waiting = notice();
   assert.equal(waiting?.event, "question answer waiting");
+  const record = await until("새 모델 실행 기록", () =>
+    rows(`${log}/launches`).find(r => r.model === "model-b")?.transcript);
   aaa("ticker", "tick");
   assert.equal(rows(`${log}/inputs`).some(r => r.model === "model-b"), false);
-  const record = rows(`${log}/launches`).find(r => r.model === "model-b").transcript;
   fs.writeFileSync(record, "");
   aaa("ticker", "tick");
   await until("새 기록에 수락을 확인해 알림 갱신", () => {
@@ -139,7 +136,7 @@ export default async function () {
         const denied = await rawAnswer(reader.page, request);
         assert.equal(denied.err?.code, "forbidden");
       } finally { await reader.page.context().close(); }
-      fs.writeFileSync(`${log}/mode`, "working");
+      await setScreen(log, "working");
       await waitOutput(thread.pane, "Working");
       await until("작업 중 상태", () => show(thread.id).agent?.activity === "working");
       const refused = await send(page, card);
@@ -147,7 +144,7 @@ export default async function () {
       assert.match(refused.err.message, /응답이 끝나고/);
       assert.equal(show(thread.id).pane, thread.pane);
       assert.equal(rows(`${log}/launches`).length, 1);
-      fs.writeFileSync(`${log}/mode`, "prompt");
+      await setScreen(log, "prompt");
       await until("다시 응답 대기", () => show(thread.id).agent?.activity === "idle");
       const sent = await send(page, card);
       await releaseTranscript(page, thread, log, sent);

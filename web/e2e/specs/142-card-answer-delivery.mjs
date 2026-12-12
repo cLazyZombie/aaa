@@ -1,4 +1,5 @@
 // 실제 host·agent·PTY에서 사용량 대기 중 쓴 바이트와 재개 후 제출을 함께 본다.
+import { screenModule, setScreen } from "../lib/fixture-screen.cjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createHash } from "node:crypto";
@@ -15,37 +16,39 @@ fs.writeFileSync(fixture, String.raw`
 const fs = require("node:fs");
 const dir = __dirname + "/" + process.env.AAA_THREAD;
 fs.mkdirSync(dir);
-const mode = dir + "/mode";
-fs.writeFileSync(mode, "prompt");
+const { listen, draw } = require(${JSON.stringify(screenModule)});
 const rule = "────────────────";
 let draft = "";
 let seen = false;
-function draw(...lines) { process.stdout.write("\x1b[2J\x1b[H" + lines.join("\r\n") + "\r\n"); }
-function showMode() {
-  if (fs.readFileSync(mode, "utf8") === "limit") {
-    draw("You've hit your limit · resets 12:30pm", "❯ Wait here, then continue automatically at 12:30pm",
+let limited = false;
+listen(dir, {
+  prompt() {
+    limited = false;
+    return draw(rule, "❯ ", rule, "? for shortcuts");
+  },
+  limit() {
+    limited = true;
+    return draw("You've hit your limit · resets 12:30pm", "❯ Wait here, then continue automatically at 12:30pm",
       "  Stop", "Enter to select · Esc to cancel");
-  } else draw(rule, "❯ ", rule, "? for shortcuts");
-}
-fs.watch(mode, showMode);
+  },
+});
 process.stdin.setRawMode(true);
 process.stdin.on("data", bytes => {
   const text = bytes.toString("utf8");
-  if (fs.readFileSync(mode, "utf8") === "limit") fs.appendFileSync(dir + "/blocked", bytes);
+  if (limited) fs.appendFileSync(dir + "/blocked", bytes);
   for (const chunk of text.split(/(\r)/)) {
     if (!chunk) continue;
     if (chunk === "\r") {
       if (seen) fs.appendFileSync(dir + "/answers", JSON.stringify(draft) + "\n");
       seen = true;
       draft = "";
-      draw("✻ Working… (1s · esc to interrupt)");
+      process.stdout.write(draw("✻ Working… (1s · esc to interrupt)"));
     } else {
       draft += chunk;
-      draw(rule, "❯ 입력 확인 중", rule, "? for shortcuts");
+      process.stdout.write(draw(rule, "❯ 입력 확인 중", rule, "? for shortcuts"));
     }
   }
 });
-showMode();
 `);
 
 async function answerInPane(engine, width, omitBeforeResume = false) {
@@ -55,7 +58,9 @@ async function answerInPane(engine, width, omitBeforeResume = false) {
   await until("brief 전달", () => aaa("thread", "show", t.id).brief === "delivered");
   const report = "[결정 필요] 진행\n\n## Questions\n### 1. 자리를 유지할까\n- A 유지\n- B 바꿈\n";
   fs.writeFileSync(`${t.work_dir}/report.md`, report);
-  fs.writeFileSync(`${dir}/mode`, "limit");
+  // brief가 전달된 뒤 실제 PTY 자식이 Enter까지 처리해야 다음 화면을 덮어쓰지 않는다.
+  await waitOutput(t.pane, "Working");
+  await setScreen(dir, "limit");
   await waitOutput(t.pane, "Wait here, then continue automatically");
   const saveReport = async (body) => {
     const hash = createHash("sha256").update(body).digest("hex");
@@ -127,7 +132,7 @@ async function answerInPane(engine, width, omitBeforeResume = false) {
       const latest = await saveReport("[진행 중] 질문을 뺀 채 재개 대기\n");
       assert.equal(latest.questions, undefined);
     }
-    fs.writeFileSync(`${dir}/mode`, "prompt");
+    await setScreen(dir, "prompt");
     await until("pane 재개 감지", () => aaa("thread", "show", t.id).agent?.activity === "idle"
       || notice()?.event === "question answered");
     if (notice()?.event === "question answer waiting") aaa("ticker", "tick");
