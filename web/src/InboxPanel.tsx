@@ -183,6 +183,11 @@ function InboxList({ canControl, onThread, onAnswers }: { canControl: boolean; o
   );
 }
 
+// 이전 시작 사건도 제목만 표시한다. 원본 사건은 그대로 둔다.
+function eventDetail(e: FlowEvent): string {
+  return e.kind === "thread_started" ? e.detail.split(" · 한도 초과로 시작 · 사용자 지시: ", 1)[0] : e.detail;
+}
+
 function EventList({ onThread }: { onThread?: (project: string, id: string) => void }) {
   const [events, setEvents] = useState<FlowEvent[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -233,7 +238,7 @@ function EventList({ onThread }: { onThread?: (project: string, id: string) => v
                 )}
                 <time className="inbox-time">{when(e.at_ms)}</time>
               </div>
-              {e.detail && <p className="inbox-summary">{e.detail}</p>}
+              {e.detail && <p className="inbox-summary">{eventDetail(e)}</p>}
             </li>
           ))}
         </ul>

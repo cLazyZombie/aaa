@@ -1,6 +1,5 @@
 import { logIgnoredFailure } from "./errorDiagnostic.ts";
 import { ResponsibilityBadge } from "./ResponsibilityBadge";
-import { ThreadLimitBadge } from "./ThreadLimitBadge";
 import { ThreadStageBadge } from "./ThreadStageBadge";
 import { ThreadAutoModeMark } from "./ThreadAutoMode";
 import { FastMark } from "./FastMark";
@@ -1049,17 +1048,17 @@ export function ThreadName({ id, title }: { id: string | undefined; title: strin
 }
 
 /**
- * thread 줄의 표지(느린 빌드·한도 초과·병합 대기/병합 중·자동 병합 아이콘). 첫 줄 「번호 · 제목」을 가리지 않게(t-1293 사용자 답) 두 줄
+ * thread 줄의 표지(느린 빌드·병합 대기/병합 중·자동 병합 아이콘). 첫 줄 「번호 · 제목」을 가리지 않게(t-1293 사용자 답) 두 줄
  * 모드는 둘째 줄 상태 말 앞에, 한 줄 모드는 이름 뒤에 둔다. 상태 말 칸(시험이 글을 읽는다)과는 따로 둔다.
  */
 function ThreadChips({ t, running }: { t: ThreadView; running: boolean }) {
   const slow = t.responsibility != null && t.responsibility.state !== "launcher";
   // fast mode는 지금 도는 agent의 것만: 끝난 실행의 마지막 관측은 카드 「최근 확인 모델」에만 남는다
   const speed = running ? t.speed : null;
-  if (!slow && !t.stage && !t.over_limit && !t.auto_mode && !speed) return null;
+  if (!slow && !t.stage && !t.auto_mode && !speed) return null;
   return (
     <span className="thread-chips">
-      <ResponsibilityBadge value={t.responsibility} /><ThreadLimitBadge start={t.over_limit} /><ThreadStageBadge stage={t.stage} /><ThreadAutoModeMark on={t.auto_mode} /><FastMark speed={speed} />
+      <ResponsibilityBadge value={t.responsibility} /><ThreadStageBadge stage={t.stage} /><ThreadAutoModeMark on={t.auto_mode} /><FastMark speed={speed} />
     </span>
   );
 }

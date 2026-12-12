@@ -3,8 +3,6 @@ import type { CSSProperties } from "react";
 import { ignoredFailure, logIgnoredFailure } from "./errorDiagnostic.ts";
 import { ListId } from "./ListId";
 import { taskTarget } from "./appIds";
-import { ThreadLimitBadge } from "./ThreadLimitBadge";
-import type { ThreadLimitOverride } from "./gen/proto";
 import { ThreadStageBadge } from "./ThreadStageBadge";
 import { ThreadAutoModeBadge } from "./ThreadAutoMode";
 // 본문(오른쪽) 할 일 화면(할 일 보기 T1 §8.306, 편집 T2 §8.311, 사용자 10-20 「하기로 했던 기능들을 다 볼수 있고 (왼쪽에 아이콘이
@@ -229,7 +227,6 @@ export function TasksView({
   threads,
   machines,
   stages,
-  overLimits,
   reader,
   addRequest,
   focusRequest,
@@ -252,7 +249,6 @@ export function TasksView({
   /** host 상태 사건의 머신 목록(통계·pane 변경은 owner 재조회를 일으키지 않는다) */
   machines: readonly MachineView[];
   stages: ReadonlyMap<string, ThreadStage | undefined>;
-  overLimits: ReadonlyMap<string, ThreadLimitOverride | undefined>;
   /** 보기 권한 기기: 편집 단추·끌기·「+」를 숨긴다 */
   reader: boolean;
   /** 바뀌면 새 task 폼(문서가 있으면 「할 일에 추가」 창)을 연다 */
@@ -712,7 +708,6 @@ export function TasksView({
       row: r,
       compact: compactRows,
       stage: t.thread ? stages.get(t.thread) : undefined,
-      overLimit: t.thread ? overLimits.get(t.thread) : undefined,
       depth: r.kind === "reserved" ? 0 : r.depth,
       state: taskState(t, groups),
       selected: !(reserved && r.missing) && current?.line === t.line,
@@ -909,7 +904,6 @@ export function TasksView({
             {board && apiAtLeast(frontApi, [1, 102]) && <AccountWaits project={project} canEdit={canEdit} />}
             {board && board.unlinked_threads.length > 0 && (
               <Unlinked
-                overLimits={overLimits}
                 threads={board.unlinked_threads}
                 canLink={linkApi}
                 onThread={onThread}
@@ -1132,7 +1126,6 @@ type RowProps = {
   t: TaskView;
   row: Exclude<TaskListRow, { kind: "gap" }>;
   stage?: ThreadStage;
-  overLimit?: ThreadLimitOverride;
   depth: number;
   state: TaskState;
   selected: boolean;
@@ -1158,7 +1151,7 @@ type RowProps = {
 };
 
 /** 한 목록의 행: 예약은 숫자·까닭 글 없이 보라 표지(확인 필요는 노랑)만, 하위만 예약했으면 상위 경로를 붙인다. 일반 행은 상태 아이콘 */
-function TaskRow({ t, row, compact, stage, overLimit, depth, state, selected, groups, canEdit, ordering, steps, onStep, draggable, dragging, drop, flash, menuOpen, onPick, onThread, onMenu, onDragStart, onDragEnd, onDragOver, onDrop }: RowProps) {
+function TaskRow({ t, row, compact, stage, depth, state, selected, groups, canEdit, ordering, steps, onStep, draggable, dragging, drop, flash, menuOpen, onPick, onThread, onMenu, onDragStart, onDragEnd, onDragOver, onDrop }: RowProps) {
   const attachments = attachmentsOf(t.notes.join("\n")).length;
   const reserved = row.kind === "reserved";
   const check = reserved && row.q.state === "check";
@@ -1201,7 +1194,7 @@ function TaskRow({ t, row, compact, stage, overLimit, depth, state, selected, gr
         {compact && withoutAttachments(t.notes.join("\n")) !== "" && <span className="task-notes-mobile" role="img" aria-label="메모 있음" title="메모 있음">≡</span>}
       </button>
       <div className="task-row-chips">
-        <span className="task-stage-chips"><ThreadStageBadge stage={stage} /><ThreadLimitBadge start={overLimit} /><ThreadAutoModeBadge on={t.auto_mode} /></span>
+        <span className="task-stage-chips"><ThreadStageBadge stage={stage} /><ThreadAutoModeBadge on={t.auto_mode} /></span>
         {reserved && row.missing && <span className="task-chip task-problem">연결된 할 일 없음</span>}
         {row.kind === "task" && row.reservedKids > 0 && <span className="task-chip task-kids-reserved">하위 {row.reservedKids} 예약됨</span>}
         {flash && <span className="task-flash-note" data-testid="task-flash">↩ 원래 자리로 돌아옴</span>}
@@ -1242,7 +1235,7 @@ function TaskRow({ t, row, compact, stage, overLimit, depth, state, selected, gr
   );
 }
 
-function Unlinked({ overLimits, threads, canLink, onThread, onLink, onMake }: { overLimits: ReadonlyMap<string, ThreadLimitOverride | undefined>; threads: TaskThread[]; canLink: boolean; onThread: (id: string) => void; onLink: (t: TaskThread) => void; onMake: (t: TaskThread) => void }) {
+function Unlinked({ threads, canLink, onThread, onLink, onMake }: { threads: TaskThread[]; canLink: boolean; onThread: (id: string) => void; onLink: (t: TaskThread) => void; onMake: (t: TaskThread) => void }) {
   return (
     <section className="task-list task-unlinked" aria-label="task 없는 열린 thread" data-testid="tasks-unlinked">
       <h3 className="task-list-head">
@@ -1254,7 +1247,7 @@ function Unlinked({ overLimits, threads, canLink, onThread, onLink, onMake }: { 
         {threads.map((t) => (
           <li key={t.id} className="task-row" data-testid={`task-unlinked-row-${t.id}`}>
             <button type="button" className="task-pick" data-testid={`tasks-unlinked-${t.id}`} onClick={() => onThread(t.id)}>
-              <ThreadStageBadge stage={t.stage} /><ThreadLimitBadge start={overLimits.get(t.id)} />
+              <ThreadStageBadge stage={t.stage} />
               <CircleDot className="task-state is-run" aria-hidden="true" />
               <span className="task-title">
                 {t.id} · {t.title}
