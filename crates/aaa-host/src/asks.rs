@@ -22,7 +22,7 @@ use crate::{Host, err, orch::ThreadRec};
 /// 답한 것을 남기는 기간(사용자 결정 10-21 2A)
 pub(crate) const ASK_KEEP_DAYS: u32 = 14;
 /// 답한 질문 하나가 사본으로 두는 파일 합계 상한
-const SNAPSHOT_MAX: u64 = 64 << 20;
+pub(crate) const SNAPSHOT_MAX: u64 = 64 << 20;
 
 fn internal(e: impl std::fmt::Display) -> ErrorBody {
     err(ErrorCode::Internal, e.to_string())
@@ -51,9 +51,12 @@ pub(crate) fn standalone_question_title(title: &str, id: &str) -> String {
         .join(" ")
 }
 
-/// 열린 질문 본문 그림의 주소 앞부분. 그 보고 hash일 때만 열린다
-pub(crate) fn question_files_base(project: &str, thread: &str, hash: &str) -> String {
-    format!("/api/v1/projects/{project}/questions/{thread}/{hash}/")
+/// 열린 질문의 파일 주소. 기본 검수는 첨부를 고른 불변 판까지 주소에 묶는다.
+pub(crate) fn question_files_base(project: &str, thread: &str, hash: &str, version: Option<&str>) -> String {
+    match version {
+        Some(version) => format!("/api/v1/projects/{project}/questions/{thread}/{hash}~{version}/"),
+        None => format!("/api/v1/projects/{project}/questions/{thread}/{hash}/"),
+    }
 }
 
 pub(crate) fn record_files_base(project: &str, id: &str) -> String {
@@ -156,7 +159,11 @@ impl Host {
         let Ok(dir) = self.project_dir(project) else { return Vec::new() };
         aaa_proto::library_paths(text)
             .into_iter()
-            .filter(|rel| !crate::library::safe_rel(rel) || crate::library::local_file(&dir, thread, rel).is_err())
+            .filter(|rel| {
+                !percent_encoding::percent_decode_str(rel).decode_utf8().is_ok_and(|path| {
+                    crate::library::safe_rel(&path) && crate::library::local_file(&dir, thread, &path).is_ok()
+                })
+            })
             .collect()
     }
 
@@ -718,8 +725,22 @@ impl Host {
         };
         let id = aaa_common::util::new_id();
         let root = dir.join("asks").join(&id);
-        let version = report_id.or_else(|| self.thread_report_id(project, &rec.id, rec.report_hash.as_deref()));
-        if let Err(e) = Self::snapshot_question_at(&dir, &rec.id, &rec.questions, &root, version.as_deref()) {
+        let version = if crate::report_mark::report_version_pending(rec) {
+            None
+        } else {
+            report_id.or_else(|| self.question_report_version(rec))
+        };
+        let mut items = self
+            .identify_questions(
+                project,
+                "thread",
+                &rec.id,
+                rec.report_hash.as_deref().unwrap_or_default(),
+                &rec.questions,
+            )
+            .unwrap_or_else(|_| rec.questions.clone());
+        self.review_card(rec, version.as_deref(), &mut items);
+        if let Err(e) = Self::snapshot_question_at(&dir, &rec.id, &items, &root, version.as_deref()) {
             tracing::warn!("답한 질문 사본을 다 두지 못했다({}/{}): {e:#}", project, rec.id);
         }
         if let Err(e) = snapshot_answer_images(&dir, &root, answer) {
@@ -738,15 +759,7 @@ impl Host {
                 done_ms: answer.at_ms,
                 by: answer.by.clone(),
                 summary: answer.summary.clone(),
-                items: self
-                    .identify_questions(
-                        &rec.project,
-                        "thread",
-                        &rec.id,
-                        rec.report_hash.as_deref().unwrap_or_default(),
-                        &rec.questions,
-                    )
-                    .unwrap_or_else(|_| rec.questions.clone()),
+                items,
                 answer: Some(answer.clone()),
                 body: None,
                 files_base: Some(record_files_base(project, &id)),
@@ -761,11 +774,6 @@ impl Host {
         {
             tracing::warn!("질문 초안을 정리하지 못했다: {e:#}");
         }
-    }
-
-    pub(crate) fn snapshot_question(&self, dir: &Path, rec: &ThreadRec, root: &Path) -> std::io::Result<()> {
-        let version = self.thread_report_id(&rec.project, &rec.id, rec.report_hash.as_deref());
-        Self::snapshot_question_at(dir, &rec.id, &rec.questions, root, version.as_deref())
     }
 
     pub(crate) fn snapshot_question_at(
@@ -785,8 +793,11 @@ impl Host {
         for q in questions {
             for text in q.body.iter().chain(q.choices.iter().filter_map(|c| c.body.as_ref())).chain(q.after.iter()) {
                 for r in library_refs(text) {
-                    if !refs.contains(&r) {
-                        refs.push(r);
+                    if let Ok(path) = percent_encoding::percent_decode_str(&r).decode_utf8()
+                        && crate::library::safe_rel(&path)
+                        && !refs.iter().any(|r| r == path.as_ref())
+                    {
+                        refs.push(path.into_owned());
                     }
                 }
             }
@@ -925,21 +936,35 @@ impl Host {
         );
     }
 
-    /// 열린 질문 본문의 파일(그 보고 hash일 때만): `report.md`는 보고 사본, `library/…`는 thread 결과물 host 사본
+    /// 열린 질문의 보고 hash와 판을 확인한 뒤 `report.md`·`library/…` 사본을 연다.
     pub(crate) fn question_file(
         &self,
         project: &str,
         thread: &str,
-        hash: &str,
+        revision: &str,
         path: &str,
     ) -> Result<PathBuf, ErrorBody> {
         let dir = self.project_dir(project)?;
         let rec = self.load(project, thread)?;
+        let (hash, version) = revision.split_once('~').map_or((revision, None), |(hash, id)| (hash, Some(id)));
         if rec.report_hash.as_deref() != Some(hash) || rec.questions.is_empty() {
             return Err(err(ErrorCode::NotFound, "질문이 바뀌었다(새 보고가 왔다)"));
         }
+        let source = if let Some(id) = version {
+            if crate::report_mark::report_version_pending(&rec) {
+                return Err(err(ErrorCode::NotFound, "질문의 보고 판을 보존하지 못했다"));
+            }
+            self.db
+                .report_target(project, id)
+                .map_err(internal)?
+                .filter(|version| version.source == thread && version.revision == hash)
+                .ok_or_else(|| err(ErrorCode::NotFound, "질문의 보고 판이 아니다"))?;
+            id
+        } else {
+            thread
+        };
         if path == "report.md" {
-            let p = dir.join("threads").join(format!("{thread}.md"));
+            let p = dir.join("threads").join(format!("{source}.md"));
             let m = std::fs::symlink_metadata(&p).map_err(|source_error| {
                 aaa_common::diagnostic::context(source_error, err(ErrorCode::NotFound, "보고 사본이 없다"))
             })?;
@@ -953,7 +978,7 @@ impl Host {
         if !crate::library::safe_rel(rel) {
             return Err(err(ErrorCode::BadRequest, "library 상대 경로가 아니다"));
         }
-        Ok(crate::library::local_file(&dir, thread, rel)?.0)
+        Ok(crate::library::local_file(&dir, source, rel)?.0)
     }
 
     /// 열린 coordinator 질문의 프로젝트 library 파일

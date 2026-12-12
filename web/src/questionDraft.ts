@@ -6,9 +6,9 @@ type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 type SavedDraft = { identity: string; revision: string; server: QuestionDraft; value: QuestionDraft };
 const PREFIX = "aaa:question-draft:";
 
-/** host가 유지한 q-ID와 질문·선택지·검수 규칙이 같을 때만 초안을 잇는다. 자료 교체는 새 q-ID로 구별한다. */
+/** 명시 질문은 q-ID와 내용을, 기본 검수는 자료를 읽은 보고 판까지 비교한다. */
 export function questionIdentity(q: ThreadQuestions): string {
-  return JSON.stringify([q.review ?? false, q.items.map((item, n) => [
+  return JSON.stringify([q.review ? [true, q.report_hash] : false, q.items.map((item, n) => [
     item.id ?? null, item.source_number ?? n + 1, item.text, item.body ?? "", item.after ?? "",
     item.choices.map((c, i) => [c.letter ?? String.fromCharCode(65 + i), c.label, c.description ?? "", c.recommended, c.body ?? ""]),
   ])]);

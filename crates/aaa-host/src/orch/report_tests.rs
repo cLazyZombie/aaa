@@ -935,6 +935,34 @@ async fn report_version_failure_keeps_the_new_body_stage_and_ack_until_history_r
 }
 
 #[tokio::test]
+async fn default_review_recovers_same_body_media_after_version_and_transfer_failures() {
+    let lab = Lab::with_report(0, b"old", "view.png", b"old", "[검수 대기] 시안\n\n![그림](library/view.png)\n");
+    lab.h.collect("p", "t-0001", false).await.unwrap();
+    let first = lab.h.thread_show("p", "t-0001").unwrap();
+    assert_eq!(first.report_id.as_deref(), Some("r-0001"));
+    let dir = lab.h.project_dir("p").unwrap();
+    let blocked = dir.join("library/r-0002");
+    std::fs::write(&blocked, b"blocked").unwrap();
+    *lab.file.lock().unwrap() = (b"new", b"new");
+    assert!(lab.h.collect("p", "t-0001", true).await.unwrap_err().message.starts_with("보고 판 보존 실패"));
+    *lab.report_error.lock().unwrap() = Some(internal("시험 전송 오류"));
+    assert_eq!(lab.h.collect("p", "t-0001", false).await.unwrap_err().message, "시험 전송 오류");
+    let during = lab.h.thread_show("p", "t-0001").unwrap();
+    assert!(during.report_id.is_none());
+    assert!(!during.questions.unwrap().items[0].body.as_deref().unwrap().contains("library/view.png"));
+    *lab.report_error.lock().unwrap() = None;
+    std::fs::remove_file(blocked).unwrap();
+    lab.h.collect("p", "t-0001", false).await.unwrap();
+    let recovered = lab.h.thread_show("p", "t-0001").unwrap();
+    assert_eq!(recovered.report_hash, first.report_hash);
+    let id = recovered.report_id.unwrap();
+    assert_eq!(id, "r-0003");
+    assert_eq!(std::fs::read(dir.join("library").join(id).join("view.png")).unwrap(), b"new");
+    assert!(recovered.questions.unwrap().items[0].body.as_deref().unwrap().contains("library/view.png"));
+    lab.close().await;
+}
+
+#[tokio::test]
 async fn report_version_recovery_notifies_history_without_repeating_sandbox_warnings() {
     let html = b"<script>fetch('/api/v1/me')</script>";
     let lab = Lab::with_file(0, html, "index.html", html);
@@ -1392,7 +1420,7 @@ async fn reports_without_unanswered_questions_keep_the_card_and_its_materials() 
         assert_eq!(h.collect("p", "t-0001", true).await.unwrap_err().code, ErrorCode::Conflict);
         let rec = h.load("p", "t-0001").unwrap();
         assert_eq!(rec.copy.as_deref(), Some("complete"));
-        assert_eq!(rec.question_revision().as_deref(), Some(previous.report_hash.as_str()));
+        assert_eq!(rec.question_revision(None).as_deref(), Some(previous.report_hash.as_str()));
         assert_eq!(h.question_catalog(false).unwrap()[0].id, "q-1000");
         assert_eq!(h.report_version_names("p", "t-0001"), versions);
         let dir = h.project_dir("p").unwrap();

@@ -177,7 +177,8 @@ impl Host {
             return Err(err(ErrorCode::BadRequest, format!("{id}에는 답할 질문이 없다")));
         }
         let asked = rec.clone();
-        if rec.question_revision().as_deref() != Some(report_hash) {
+        let asked_revision = report_hash;
+        if self.thread_question_revision(&rec).as_deref() != Some(asked_revision) {
             return Err(err(ErrorCode::BadRequest, "질문이 바뀌었다(새 보고가 왔다). 다시 읽고 답한다"));
         }
         let report_hash = rec.report_hash.as_deref().unwrap();
@@ -236,7 +237,7 @@ impl Host {
         let mut claimed = false;
         self.update_rec(project, id, |r| {
             if !target.same_report(r)
-                || r.question_revision() != asked.question_revision()
+                || self.thread_question_revision(r).as_deref() != Some(asked_revision)
                 || r.pane.as_deref() != Some(target.delivery_pane.pane.as_str())
                 || r.machine_id != target.delivery_pane.machine
             {

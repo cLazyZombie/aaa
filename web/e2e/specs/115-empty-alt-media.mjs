@@ -149,4 +149,49 @@ export default async function () {
   });
   finishFixtureFollowups(thread.id);
   aaa("thread", "resolve", thread.id);
+
+  await step("기본 검수 카드에서 그림을 확대하고 링크한 영상을 재생한다", async () => {
+    const task = `${root}/default-review-task.md`;
+    fs.writeFileSync(task, "기본 검수의 자료 확인\n");
+    const review = aaa("thread", "start", "demo", "--title", "기본 검수 자료", "--machine", "labA",
+      "--profile", "fake", "--kind", "dir", "--task-file", task);
+    await until("첫 보고와 brief 전달", () => {
+      const view = aaa("thread", "show", review.id);
+      return view.report_hash && view.brief === "delivered";
+    });
+    const library = `${review.work_dir}/library`;
+    const clip = new URL("../fixtures/report-video.mp4", import.meta.url);
+    fs.copyFileSync(clip, `${library}/clip.mp4`);
+    fs.copyFileSync(clip, `${library}/aaa-unrelated.mp4`);
+    const body = "[검수 대기] 시안 자료\n\n![시안](library/pic.png)\n\n[영상](library/clip.mp4)\n";
+    const hash = createHash("sha256").update(body).digest("hex");
+    fs.writeFileSync(`${review.work_dir}/report.md`, body);
+    await until("기본 검수 보고 회수", () => {
+      const view = aaa("thread", "show", review.id);
+      return view.report_hash === hash && view.questions?.review;
+    });
+    const { page, errors } = await pairPage(browser, aaa("web", "pair").code, { width: 1280, height: 900 }, { hash: `#question=${review.id}` });
+    try {
+      const card = page.getByTestId(`thread-ask-${review.id}`);
+      const image = card.getByRole("img", { name: "대표 그림" });
+      await image.scrollIntoViewIfNeeded();
+      await image.evaluate(i => i.decode());
+      await image.click();
+      await page.getByTestId("lightbox-img").evaluate(i => i.decode());
+      await page.getByTestId("lightbox-close").click();
+      assert.equal(await card.locator("img, video").count(), 2);
+      const video = card.locator('video[aria-label="대표 영상"]');
+      await card.getByRole("button", { name: "대표 영상 재생" }).click();
+      await page.waitForFunction(v => v.currentTime > 0 && v.readyState >= 2, await video.elementHandle());
+      assert.match(await video.getAttribute("src"), /^\/v\/[^/]+\/library\/clip\.mp4$/);
+      await card.getByTestId("thread-ask-pick-1A").click();
+      const answered = page.waitForResponse(r => r.url().endsWith("/api/v1/call") && r.request().postDataJSON()?.op === "thread_answer");
+      await card.getByTestId("thread-ask-send").click();
+      assert.equal((await (await answered).json()).ok?.questions?.answer?.summary, "1A");
+      await waitOutput(review.pane, "보고의 질문에 대한 사용자 답(1A)");
+      assert.deepEqual(errors, []);
+    } finally { await page.context().close(); }
+    finishFixtureFollowups(review.id);
+    aaa("thread", "resolve", review.id);
+  });
 }

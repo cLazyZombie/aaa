@@ -1,7 +1,10 @@
 //! 보고 첫 줄의 알림 의도·작업 단계. thread 묶음과 진행률은 기존 규칙으로 셈한다.
 use crate::{Host, orch::ThreadRec};
-use aaa_proto::ReportAttention;
+use aaa_proto::{ReportAttention, ThreadQuestion};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+use pulldown_cmark::{Event, Parser, Tag};
 use sha2::{Digest, Sha256};
+use std::path::Path;
 use std::sync::Arc;
 
 pub(crate) fn marker(report: &str) -> Option<&'static str> {
@@ -109,6 +112,52 @@ pub(crate) fn questions(report: &str) -> Vec<aaa_proto::ThreadQuestion> {
     aaa_proto::report_questions(
         "## Questions\n### 1. 검수\n보고서 열기에서 결과를 확인하고 답한다. 고칠 점이 있으면 아래에 글로 적는다.\n\n- A 좋음, 진행\n- B 고칠 점 있음(글로)\n",
     )
+}
+
+/// 본문 순서로 처음 만나는 그림과 영상 한 편씩을 불변 판의 manifest에서 고른다.
+fn append_review_media(host: &Host, dir: &Path, version: &str, report: &str, item: &mut ThreadQuestion) {
+    const PATH_ENCODING: &AsciiSet = &NON_ALPHANUMERIC.remove(b'/').remove(b'.').remove(b'-').remove(b'_');
+    let files = host.manifest(dir, version);
+    // 답한 카드에도 아래 자료를 같은 바이트로 보존할 수 있어야 한다.
+    let mut remaining = crate::asks::SNAPSHOT_MAX;
+    let mut image = false;
+    let mut video = false;
+    for event in Parser::new(report) {
+        let Event::Start(Tag::Image { dest_url, .. } | Tag::Link { dest_url, .. }) = event else { continue };
+        let path = dest_url.trim_start_matches("./").split(['?', '#']).next().unwrap_or_default();
+        let Some(path) = path.strip_prefix("library/") else { continue };
+        let Ok(path) = percent_decode_str(path).decode_utf8() else { continue };
+        let (seen, label) = match crate::library::content_type(&path) {
+            mime if mime.starts_with("image/") => (&mut image, "대표 그림"),
+            mime if mime.starts_with("video/") => (&mut video, "대표 영상"),
+            _ => continue,
+        };
+        if *seen || !crate::library::safe_rel(&path) {
+            continue;
+        }
+        let Some(file) = files.iter().find(|file| {
+            !file.on_agent
+                && file.path == path
+                && file.size <= remaining
+                && crate::library::local_file(dir, version, &path).is_ok_and(|(_, size)| size == file.size)
+        }) else {
+            continue;
+        };
+        let target = utf8_percent_encode(&path, PATH_ENCODING);
+        item.body.get_or_insert_with(String::new).push_str(&format!("\n\n![{label}](library/{target})"));
+        *seen = true;
+        remaining -= file.size;
+        if image && video {
+            break;
+        }
+    }
+}
+
+// 회수 중 같은 본문의 새 사본을 보존하지 못했으면 해당 본문의 앞 판은 대표 근거로 쓰지 않는다.
+pub(crate) const VERSION_COPY_FAILED: &str = "보고 판 보존 실패";
+
+pub(crate) fn report_version_pending(rec: &ThreadRec) -> bool {
+    rec.copy_notes.iter().any(|note| note.starts_with(VERSION_COPY_FAILED))
 }
 
 pub(crate) fn question_warning(report: &str) -> Option<String> {
@@ -370,20 +419,36 @@ impl Host {
     }
 
     pub(crate) fn default_review_for(&self, r: &ThreadRec) -> bool {
-        let frozen = self.thread_report_id(&r.project, &r.id, r.report_hash.as_deref()).and_then(|id| {
-            let dir = self
-                .project_dir(&r.project)
-                .inspect_err(|error| {
-                    aaa_common::diagnostic::observe(error, "선택 자료를 읽지 못해 기존 fallback을 쓴다")
-                })
-                .ok()?;
-            std::fs::read_to_string(dir.join("threads").join(format!("{id}.md")))
-                .inspect_err(|error| {
-                    aaa_common::diagnostic::observe(error, "선택 자료를 읽지 못해 기존 fallback을 쓴다")
-                })
-                .ok()
-        });
-        frozen.or_else(|| self.verified_report(r)).as_deref().is_some_and(default_review)
+        let version = self.question_report_version(r);
+        self.review_card(r, version.as_deref(), &mut [])
+    }
+
+    pub(crate) fn question_report_version(&self, r: &ThreadRec) -> Option<String> {
+        if report_version_pending(r) {
+            return None;
+        }
+        self.thread_report_id(&r.project, &r.id, r.report_hash.as_deref())
+    }
+
+    pub(crate) fn thread_question_revision(&self, r: &ThreadRec) -> Option<String> {
+        let version = self.question_report_version(r);
+        let review_version = version.as_deref().filter(|id| self.review_card(r, Some(id), &mut []));
+        r.question_revision(review_version)
+    }
+
+    /// 파일 근거는 표시할 카드에만 붙인다. 질문 ID·답·미답 질문 대조는 고정 질문으로 유지한다.
+    pub(crate) fn review_card(&self, r: &ThreadRec, version: Option<&str>, items: &mut [ThreadQuestion]) -> bool {
+        if let Some(version) = version
+            && let Ok(dir) = self.project_dir(&r.project)
+            && let Ok(report) = std::fs::read_to_string(dir.join("threads").join(format!("{version}.md")))
+        {
+            let review = default_review(&report);
+            if review && let [item] = items {
+                append_review_media(self, &dir, version, &report, item);
+            }
+            return review;
+        }
+        self.verified_report(r).as_deref().is_some_and(default_review)
     }
 
     /// 이전 host가 회수한 명시 표지도 배포 직후 같은 한도로 센다. 사본이 없거나 hash가 다르면 제외하지 않는다.

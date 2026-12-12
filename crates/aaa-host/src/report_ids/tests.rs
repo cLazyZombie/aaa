@@ -359,6 +359,122 @@ async fn existing_review_gets_one_question_and_feedback_without_text_is_rejected
 }
 
 #[tokio::test]
+async fn default_review_uses_referenced_media_from_the_card_version() {
+    use sha2::{Digest, Sha256};
+    let lab = Lab::new();
+    let h = &lab.h;
+    let dir = h.project_dir("demo").unwrap();
+    let mut rec = crate::orch::ThreadRec::starting("demo", "시안", "mac-a", "fake", Role::Worker, ThreadKind::Dir, 1);
+    rec.id = "t-0001".into();
+    rec.status = aaa_proto::ThreadStatus::Open;
+    let root = dir.join("library").join(&rec.id);
+    std::fs::create_dir(&root).unwrap();
+    let meta = LibraryReportRow {
+        project: "demo".into(),
+        name: rec.id.clone(),
+        from_thread: Some(rec.id.clone()),
+        ..Default::default()
+    };
+    let file = |path: &str, on_agent| LibraryFile {
+        path: path.into(),
+        size: 3,
+        on_agent,
+        mime: String::new(),
+        kind: Default::default(),
+    };
+    std::fs::write(root.join("old.png"), b"old").unwrap();
+    let old = h
+        .snapshot_report_version(
+            "demo",
+            &rec.id,
+            "old",
+            &root,
+            &[file("old.png", false)],
+            Some("[진행 중] 앞 판".as_bytes()),
+            &meta,
+        )
+        .unwrap();
+    let body = "[검수 대기] 시안\n\n`![예시](library/extra.png)`\n\n![앞 판](library/old.png)\n\n\
+                ![지도](library/map%20view.png?test=1)\n\n![둘째 그림](library/extra.png)\n\n\
+                [영상][clip]\n\n[clip]: ./library/clip.mp4#preview\n";
+    let hash = hex::encode(Sha256::digest(body));
+    rec.report_hash = Some(hash.clone());
+    rec.questions = crate::report_mark::questions(body);
+    h.db.thread_import("demo", &rec.id, "open", &serde_json::to_string(&rec).unwrap()).unwrap();
+    std::fs::write(dir.join("threads/t-0001.md"), body).unwrap();
+    for path in ["aaa-unrelated.png", "map view.png", "extra.png", "clip.mp4"] {
+        std::fs::write(root.join(path), b"one").unwrap();
+    }
+    let files = [
+        file("aaa-unrelated.png", false),
+        file("old.png", true),
+        file("map view.png", false),
+        file("extra.png", false),
+        file("clip.mp4", false),
+    ];
+    let first = h.snapshot_report_version("demo", &rec.id, &hash, &root, &files, Some(body.as_bytes()), &meta).unwrap();
+    let q = h.thread_show("demo", &rec.id).unwrap().questions.unwrap();
+    let media = q.items[0].body.as_deref().unwrap();
+    assert!(media.ends_with("![대표 그림](library/map%20view.png)\n\n![대표 영상](library/clip.mp4)"));
+    assert!(!media.contains("old.png") && !media.contains("extra.png") && !media.contains("aaa-unrelated.png"));
+    assert!(q.files_base.as_deref().unwrap().ends_with(&format!("/{hash}~{first}/")));
+    assert!(h.question_file("demo", &rec.id, &format!("{hash}~{old}"), "report.md").is_err());
+
+    // 마지막 회수에서 같은 글의 자료가 바뀌어도 이미 받은 카드 주소는 당시 바이트를 연다.
+    std::fs::write(root.join("map view.png"), b"two").unwrap();
+    let second =
+        h.snapshot_report_version("demo", &rec.id, &hash, &root, &files, Some(body.as_bytes()), &meta).unwrap();
+    let read = |version| {
+        let path = h.question_file("demo", &rec.id, &format!("{hash}~{version}"), "library/map view.png").unwrap();
+        std::fs::read(path).unwrap()
+    };
+    assert_eq!(read(&first), b"one");
+    assert_eq!(read(&second), b"two");
+    let now = h.thread_show("demo", &rec.id).unwrap().questions.unwrap();
+    assert_eq!(now.items[0].id, q.items[0].id);
+    assert!(now.files_base.as_deref().unwrap().ends_with(&format!("/{hash}~{second}/")));
+    assert_ne!(q.report_hash, now.report_hash);
+    let error =
+        h.thread_answer("demo", &rec.id, &q.report_hash, vec![Some(0)], None, Vec::new(), "test").await.unwrap_err();
+    assert_eq!(error.message, "질문이 바뀌었다(새 보고가 왔다). 다시 읽고 답한다");
+    let id = q.items[0].id.as_deref().unwrap();
+    let error = h.reply_by_id_inner("demo", id, Some("A"), None, "test", Some(&q.report_hash)).await.unwrap_err();
+    assert_eq!(error.message, "자동 결정 뒤 질문의 보고 판이 바뀌었다");
+    assert!(h.question_draft("demo", &q.items).is_none());
+
+    let answer = aaa_proto::QuestionAnswerView {
+        delivery: None,
+        implementation_model: None,
+        comments: Vec::new(),
+        picks: vec![Some(0)],
+        text: None,
+        summary: "1A".into(),
+        by: "test".into(),
+        at_ms: 1,
+    };
+    h.record_answer_at(&rec, &answer, Some(first.clone()));
+    let record = h.db.ask_list("demo").unwrap().remove(0);
+    assert_eq!(record.items, q.items);
+    assert_eq!(record.report_id.as_deref(), Some(first.as_str()));
+    let image = h.ask_file("demo", &record.id, "library/map view.png").unwrap();
+    assert_eq!(std::fs::read(image).unwrap(), b"one");
+    assert!(h.ask_file("demo", &record.id, "library/extra.png").is_err());
+
+    h.update_rec("demo", &rec.id, |current| {
+        current.copy = Some("failed".into());
+        current.copy_notes = vec!["보고 판 보존 실패: fixture".into()];
+    })
+    .unwrap();
+    let view = h.thread_show("demo", &rec.id).unwrap();
+    assert!(view.report_id.is_none());
+    assert!(h.question_file("demo", &rec.id, &format!("{hash}~{second}"), "library/map view.png").is_err());
+    let failed = view.questions.unwrap();
+    assert!(failed.review);
+    assert_eq!(failed.items[0].body, rec.questions[0].body);
+    assert_ne!(failed.report_hash, now.report_hash);
+}
+
+#[tokio::test]
 async fn archived_r_attachment_protects_exact_version_and_latest_but_prunes_unreferenced_history() {
     let lab = Lab::new();
     let first = lab.publish("week", "first", false);

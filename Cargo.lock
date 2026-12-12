@@ -146,6 +146,7 @@ dependencies = [
  "hex",
  "httpdate",
  "libc",
+ "percent-encoding",
  "portable-pty",
  "pulldown-cmark",
  "rand 0.9.5",

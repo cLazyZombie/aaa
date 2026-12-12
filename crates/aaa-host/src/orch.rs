@@ -295,10 +295,13 @@ impl ThreadRec {
     }
 
     /// 착지 본문이 같아도 앞 판에서 이어 온 카드 묶음은 달라질 수 있다.
-    pub(crate) fn question_revision(&self) -> Option<String> {
+    pub(crate) fn question_revision(&self, review_version: Option<&str>) -> Option<String> {
         let hash = self.report_hash.as_ref()?;
         if self.report_stage != Some(aaa_proto::ThreadStage::Landing) && self.withdrawn_questions.is_empty() {
-            return Some(hash.clone());
+            return Some(match review_version {
+                Some(version) => format!("{hash}~{version}"),
+                None => hash.clone(),
+            });
         }
         let mut digest = sha2::Sha256::new();
         digest.update(hash);
@@ -782,6 +785,7 @@ impl Host {
                 self.inner.lock().unwrap().panes.get(id).map(|p| (p.info.responsibility.clone(), p.thread_speed()))
             })
             .unwrap_or_default();
+        let report_id = self.question_report_version(r);
         ThreadView {
             responsibility,
             speed,
@@ -817,7 +821,7 @@ impl Host {
             work_dir: r.work_dir.clone(),
             branch: r.branch.clone(),
             report_hash: r.report_hash.clone(),
-            report_id: self.thread_report_id(&r.project, &r.id, r.report_hash.as_deref()),
+            report_id: report_id.clone(),
             report_attention: crate::report_mark::pending_attention(r, self.report_attention(r)),
             stage: r.execution_stage(),
             acked_hash: r.acked_hash.clone(),
@@ -842,19 +846,22 @@ impl Host {
                         || (r.report_stage != Some(aaa_proto::ThreadStage::Landing) && r.question_warning.is_some())
                 })
                 .map(|report_hash| {
-                    let items = self
+                    let mut items = self
                         .identify_questions(&r.project, "thread", &r.id, &report_hash, &r.questions)
                         .unwrap_or_else(|e| {
                             tracing::error!("질문 ID 발급 실패: {}", e.message);
                             r.questions.clone()
                         });
+                    let review = self.review_card(r, report_id.as_deref(), &mut items);
+                    let version = report_id.as_deref().filter(|_| review);
+                    let files_base = crate::asks::question_files_base(&r.project, &r.id, &report_hash, version);
                     Box::new(aaa_proto::ThreadQuestions {
                         implementation: crate::implementation_answer::question(r, &items),
                         format_warning: crate::report_mark::card_warning(r),
-                        review: self.default_review_for(r),
+                        review,
                         draft: self.question_draft(&r.project, &items),
-                        files_base: Some(crate::asks::question_files_base(&r.project, &r.id, &report_hash)),
-                        report_hash: r.question_revision().unwrap_or(report_hash),
+                        files_base: Some(files_base),
+                        report_hash: r.question_revision(version).unwrap_or(report_hash),
                         items,
                         answer: r.question_answer.clone(),
                     })
