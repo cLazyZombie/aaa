@@ -7,11 +7,12 @@
 #   bash scripts/ci-local.sh --skip e2e            빼고 전부
 #   bash scripts/ci-local.sh --logs DIR            로그 폴더(기본 target/ci-local/<시각>)
 #   bash scripts/ci-local.sh --tee                 단계 출력을 로그와 함께 화면에도 낸다(CI가 쓴다)
+#   bash scripts/ci-local.sh --only musl-x86_64,musl-aarch64   두 Linux 배포 대상에 CLI 링크
 #   bash scripts/ci-local.sh --only linux-clippy   Zig로 Linux strict cross 검사(선택 단계)
 #   bash scripts/ci-local.sh --only lint           착지와 같은 세 OS strict Clippy(macOS, target/lint 캐시)
 #   bash scripts/ci-local.sh --only web,e2e --spec 23,109   개발 중 관련 E2E만
 #
-# 기본: web fmt build test e2e public. test·e2e가 CPU 예산을 나눠 함께 돈다.
+# 기본: web fmt build, Unix의 두 musl 링크, test e2e public. test·e2e가 CPU 예산을 나눠 함께 돈다.
 # clippy는 개발 owner·CI가 명시해서 실행한다. 함께 고르면 준비 뒤 먼저 끝내 Cargo 잠금을 나눈다.
 # 착지 전체 gate(AAA_CI_LANDING_SPECS가 있고 --only·--skip 없음)는 lint를 더해 build와 함께 돌고 둘 다 끝난 뒤 시험한다.
 # 기본 전체 gate(2 CPU 이상)는 web이 웹 자산까지만 만들고 웹 유닛 시험(web-test)을 build와 함께 돈다.
@@ -22,6 +23,7 @@
 #   web-test   기본 전체 gate에서 web 뒤로 뗀 npm test(따로 고르지 않는다)
 #   fmt        cargo fmt --all --check
 #   build      독립 CLI·unit 사전 컴파일(Unix Rust CI는 --only build --verify-cli, Windows release cfg도 check)
+#   musl-x86_64·musl-aarch64  Linux 배포 대상별 독립 실행 파일 링크(verify, debug-assertions 끔)
 #   clippy     cargo clippy --profile verify --workspace --all-targets --locked --keep-going -- -D warnings
 #   lint       macOS clippy·Linux·Windows strict cross를 함께 돈다. OS마다 target/lint/<OS>를 써서 build와
 #              서로의 Cargo 잠금을 기다리지 않는다. macOS만
@@ -40,7 +42,7 @@
 # 이 스크립트는 자식 프로세스에 신호를 보내지 않는다(각 명령이 끝나기를 기다린다. 함께 띄운 단계는 모두 끝날 때까지 wait).
 set -uo pipefail
 
-ALL="web fmt build test e2e public"
+ALL="web fmt build musl-x86_64 musl-aarch64 test e2e public"
 KNOWN="$ALL clippy linux-clippy lint"
 cd "$(dirname "$0")/.." || exit 2
 ROOT=$(pwd)
@@ -167,6 +169,32 @@ step_build() {
   # 병합 뒤 재빌드 비용을 Cargo unit별로 남긴다. 캐시 판정과 실행 범위는 Cargo가 그대로 정한다.
   cargo test --profile verify --workspace --locked --no-fail-fast --no-run --timings
 }
+# release의 cfg와 musl 심벌을 실제 CLI에서 확인한다. 배포용 최적화·기호 생성은 release가 맡는다.
+step_musl() (
+  local arch=$1 target="$1-unknown-linux-musl" cc="CC_${1}_unknown_linux_musl" linker
+  local ar="AR_${1}_unknown_linux_musl"
+  linker="CARGO_TARGET_$(echo "$arch" | tr '[:lower:]' '[:upper:]')_UNKNOWN_LINUX_MUSL_LINKER"
+  export CARGO_PROFILE_VERIFY_DEBUG_ASSERTIONS=false
+  if [ "$OS" = linux ] && [ "$(uname -m)" = "$arch" ] && command -v musl-gcc >/dev/null; then
+    export "$cc=${!cc:-musl-gcc}" "$linker=${!linker:-musl-gcc}"
+  else
+    # C 의존성만 Zig로 교차 컴파일하고, Rust와 함께 배포되는 musl과 LLD로 링크한다.
+    # macOS 기본 ar는 Linux ELF 멤버를 버리고 빈 아카이브를 만들 수 있다.
+    export "$cc=${!cc:-$ROOT/scripts/cross/zig-musl-cc}" "$ar=${!ar:-$ROOT/scripts/cross/zig-musl-ar}"
+    if [ -z "${!linker:-}" ]; then
+      export "$linker=rust-lld"
+      # cc 드라이버를 거치지 않으므로 .cargo/config.toml의 -Wl, 접두사를 뺀다.
+      export RUSTFLAGS="${RUSTFLAGS:-} -C linker-flavor=ld.lld -C link-arg=--compress-debug-sections=zlib"
+    fi
+  fi
+  # 전역 toolchain을 바꾸지 않고 같은 Rust의 대상 표준 라이브러리를 따로 둔 경우.
+  if [ -n "${AAA_MUSL_SYSROOT:-}" ]; then
+    export RUSTFLAGS="${RUSTFLAGS:-} --sysroot=$AAA_MUSL_SYSROOT"
+  fi
+  cargo build --profile verify --locked -p aaa --bin aaa --target "$target"
+)
+step_musl_x86_64() { step_musl x86_64; }
+step_musl_aarch64() { step_musl aarch64; }
 # 한 crate가 실패해도 나머지를 모두 본다: 아니면 cargo가 새 unit을 띄우지 않아 뒤 crate의 오류가 로그에 없다(10-18 windows: process.rs
 # unused import가 9eeced3 뒤 main CI에서 clip.rs dead code를 가렸다)
 step_clippy() { cargo clippy --profile verify --workspace --all-targets --locked --keep-going -- -D warnings; }
@@ -306,6 +334,10 @@ skip_reason() {
       if [ -z "$ONLY$SKIP" ] && broken fmt; then echo "앞 단계 실패(fmt)"
       elif broken web; then echo "앞 단계 실패(web)"
       fi ;;
+    musl-*)
+      if [ "$OS" = windows ]; then echo "Unix만(musl 링크)"
+      elif broken build || broken web; then echo "앞 단계 실패(web·build)"
+      fi ;;
     clippy|test) broken build && echo "앞 단계 실패(build)" ;;
     web-test) broken web && echo "앞 단계 실패(web)" ;;
     lint)
@@ -435,7 +467,9 @@ if [ "$CI_CPUS" -gt 1 ] && [ "$(echo $prep | wc -w)" -ge 2 ]; then
 else
   for s in $prep; do run_step "$s"; collect "$s"; done
 fi
-skipped clippy || { run_step clippy; collect clippy; }
+for s in musl-x86_64 musl-aarch64 clippy; do
+  skipped "$s" || { run_step "$s"; collect "$s"; }
+done
 go=""
 for s in $TOGETHER; do skipped "$s" || go="$go $s"; done
 unset AAA_RUST_TEST_RELEASE_FILE AAA_CI_SSH_BROWSER_LOCK

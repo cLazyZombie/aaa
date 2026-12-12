@@ -154,6 +154,43 @@ jobs:
           done
           true
 
+  # 일반 Linux job의 glibc 링크만으로는 musl에서 빠진 심벌을 잡지 못한다.
+  musl:
+    if: ${{ !inputs.windows_native_diagnostic && !inputs.macos_arm_diagnostic && !inputs.e2e_route_diagnostic }}
+    name: musl-${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            os: ubuntu-24.04
+          - arch: aarch64
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - name: Rust와 musl 도구 설치
+        run: |
+          rustup toolchain install stable --profile minimal --target "${{ matrix.arch }}-unknown-linux-musl" --no-self-update
+          rustup default stable
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: 릴리스와 같은 웹 자산 빌드
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          test -s dist/index.html
+      - name: Linux 실행 파일 링크와 기동
+        run: |
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          bash scripts/ci-local.sh --only "musl-${{ matrix.arch }}" --logs . --tee
+          "target/${{ matrix.arch }}-unknown-linux-musl/verify/aaa" --version
+
   rust:
     if: ${{ inputs.windows_native_diagnostic || inputs.macos_arm_diagnostic || !inputs.e2e_route_diagnostic }}
     name: ${{ matrix.os }}

@@ -160,9 +160,19 @@ fn publish(from: &Path, to: &Path) -> io::Result<()> {
     // SAFETY: 두 경로는 이 호출 동안 살아 있는 NUL 종료 문자열이다.
     #[cfg(target_os = "macos")]
     let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+    // musl에 renameat2 래퍼가 없어도 같은 커널 연산을 쓴다. 미지원이면 오류를 돌려준다.
+    // SAFETY: 두 경로는 호출 중 유효한 NUL 종료 문자열이고 인자 순서는 Linux renameat2와 같다.
     #[cfg(target_os = "linux")]
-    let result =
-        unsafe { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::RENAME_NOREPLACE) };
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
     if result == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
@@ -213,7 +223,10 @@ mod tests {
         std::fs::create_dir(&prepared).unwrap();
         std::fs::write(prepared.join("content"), b"checkout").unwrap();
         std::fs::create_dir(&destination).unwrap();
-        assert!(publish(&prepared, &destination).is_err());
+        let error = publish(&prepared, &destination).unwrap_err();
+        if cfg!(target_os = "linux") {
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        }
         assert_eq!(std::fs::read_dir(&destination).unwrap().count(), 0);
         assert_eq!(std::fs::read(prepared.join("content")).unwrap(), b"checkout");
         std::fs::remove_dir(&destination).unwrap();
