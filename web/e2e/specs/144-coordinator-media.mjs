@@ -26,7 +26,7 @@ async function startRemote() {
   const address = aaa("status").agent_listen;
   const remote = { AAA_CONFIG_DIR: `${root}/remote/c`, AAA_STATE_DIR: `${root}/remote/s` };
   fs.mkdirSync(remote.AAA_CONFIG_DIR, { recursive: true });
-  fs.writeFileSync(`${remote.AAA_CONFIG_DIR}/agent.toml`, `schema = 1\n[agent]\nwork_root = "${root}/remote/work"\n`);
+  fs.writeFileSync(`${remote.AAA_CONFIG_DIR}/agent.toml`, `schema = 1\n[health]\nmin_free_gb = 0\n[agent]\nwork_root = "${root}/remote/work"\n`);
   aaa("machine", "enroll", "--open", "5m");
   const enrolled = once(start("media-enroll", remote, "agent", "enroll", address, "--name", "labB"), "exit");
   const code = await until("원격 agent 승인 코드", () => /--code\s+(\S+)/.exec(fs.readFileSync(`${root}/media-enroll.log`, "utf8"))?.[1]);

@@ -254,6 +254,8 @@ schema = 1
 [agent]
 name = "mac-a"
 work_root = '$work'
+[health]
+min_free_gb = 0
 "@)
     $hostProcess=Start-ProcessOwned $Aaa @('host');Wait-Ready $hostProcess 'host 시작' 'host'
     $agentProcess=Start-ProcessOwned $Aaa @('agent','--host','local','--dev-mode');Wait-Ready $agentProcess 'host에 연결했다' 'agent'

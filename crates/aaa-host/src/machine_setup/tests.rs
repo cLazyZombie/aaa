@@ -551,6 +551,18 @@ fn remote_setup_dirs(file: &Path) -> Vec<PathBuf> {
 // ───────────── SSH 설치·등록(M3) ─────────────
 
 #[test]
+fn disk_reserve_override_is_local_to_the_root_sshd_lab() {
+    let lab = std::env::temp_dir().join("aaa-sshd");
+    let home = lab.join("h");
+    let work = home.join("aaa-work");
+    let (home, work) = (home.to_str().unwrap(), work.to_str().unwrap());
+    assert_eq!(install::root_sshd_reserve(None, home, work), None);
+    assert_eq!(install::root_sshd_reserve(Some(lab.clone()), home, "elsewhere"), None);
+    assert_eq!(install::root_sshd_reserve(Some(lab.clone()), "elsewhere", work), None);
+    assert_eq!(install::root_sshd_reserve(Some(lab), home, work), Some(0));
+}
+
+#[test]
 fn settings_become_agent_choices_under_the_detected_home() {
     use aaa_proto::install::*;
     let settings = MachineSetupSettings {
@@ -571,6 +583,7 @@ fn settings_become_agent_choices_under_the_detected_home() {
         aaa: None,
     };
     let c = install::choices(&settings, &mac).unwrap();
+    assert_eq!(c.min_free_gb, None, "일반 설치의 디스크 기준은 설치기가 정한다");
     assert_eq!(c.role, Some(InstallRole::Agent));
     assert_eq!(c.state_dir.as_deref(), Some("/Users/<me>/Library/Application Support/aaa"));
     assert_eq!(c.bin_path.as_deref(), Some("/Users/<me>/.local/bin/aaa"));
@@ -1752,6 +1765,7 @@ fn windows_choices_use_scm_and_remote_defaults_with_a_console_fallback() {
     };
     install::check_settings(&settings).unwrap();
     let choices = install::choices(&settings, &detected).unwrap();
+    assert_eq!(choices.min_free_gb, None);
     assert_eq!(choices.service, Some(InstallService::WindowsScm));
     assert_eq!(choices.service_account, Some(InstallAccount::CurrentUser));
     assert_eq!(choices.service_password_source, Some(InstallPasswordSource::Prompt));

@@ -551,7 +551,10 @@ fn world_files(
     .unwrap();
     std::fs::write(
         h.cfg.join("agent.toml"),
-        format!("schema = 1\n[agent]\nwork_root = {:?}\n[reconnect]\nmax_backoff_s = 1\n", lab.root.join("workA")),
+        format!(
+            "schema = 1\n[health]\nmin_free_gb = 0\n[agent]\nwork_root = {:?}\n[reconnect]\nmax_backoff_s = 1\n",
+            lab.root.join("workA")
+        ),
     )
     .unwrap();
     // agent 환경(PATH·인증 등)은 host에 섞지 않는다. host에 줄 것은 owner가 `host_env`에 더한다.
@@ -740,7 +743,7 @@ impl World {
         let b = self.lab.node("b", None);
         std::fs::write(
             b.cfg.join("agent.toml"),
-            format!("schema = 1\n[agent]\nwork_root = {:?}\n", self.lab.root.join("workB")),
+            format!("schema = 1\n[health]\nmin_free_gb = 0\n[agent]\nwork_root = {:?}\n", self.lab.root.join("workB")),
         )
         .unwrap();
         self.h.ok(&["machine", "enroll", "--open", "5m"]);

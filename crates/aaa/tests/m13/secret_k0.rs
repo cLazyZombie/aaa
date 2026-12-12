@@ -194,7 +194,10 @@ fn env_values_stay_out_of_audit_db_logs_and_export() {
     let h = lab.node("h", Some(&host_toml));
     std::fs::write(
         h.cfg.join("agent.toml"),
-        format!("schema = 1\n[agent]\nwork_root = {}\n", q(path_str(&lab.root.join("workA")))),
+        format!(
+            "schema = 1\n[health]\nmin_free_gb = 0\n[agent]\nwork_root = {}\n",
+            q(path_str(&lab.root.join("workA")))
+        ),
     )
     .unwrap();
     let trace = [("AAA_LOG", "trace"), ("RUST_LOG", "trace"), ("AAA_TEST_BRIEF_SETTLE_MS", BRIEF_SETTLE_MS)];

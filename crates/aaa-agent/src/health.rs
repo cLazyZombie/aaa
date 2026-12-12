@@ -230,8 +230,11 @@ impl Stats {
 
     /// 보고에 CPU %·메모리·부하와 잰 때를 채운다
     fn fill(&mut self, h: &mut MachineHealth) {
-        let mem = memory();
-        h.at_ms = aaa_common::util::now_ms();
+        self.fill_at(h, aaa_common::util::now_ms(), memory());
+    }
+
+    fn fill_at(&mut self, h: &mut MachineHealth, at_ms: u64, mem: Option<(u64, u64)>) {
+        h.at_ms = at_ms;
         h.cpu_pct = self.cpu_at(Instant::now(), cpu_ticks);
         h.mem_used_bytes = mem.map(|m| m.0);
         h.mem_total_bytes = mem.map(|m| m.1);
@@ -297,6 +300,15 @@ fn first_line(s: &str) -> String {
 }
 
 pub async fn collect(cfg: &HealthSection, work_root: &Path, work_mount: Option<&Path>) -> MachineHealth {
+    collect_with_disk(cfg, work_root, work_mount, disk).await
+}
+
+async fn collect_with_disk(
+    cfg: &HealthSection,
+    work_root: &Path,
+    work_mount: Option<&Path>,
+    read_disk: impl FnOnce(&Path) -> Option<(u64, u64)>,
+) -> MachineHealth {
     let mut problems = Vec::new();
     let real = match crate::work_root::check(work_root, work_mount) {
         Ok(real) => Some(real),
@@ -307,7 +319,7 @@ pub async fn collect(cfg: &HealthSection, work_root: &Path, work_mount: Option<&
     };
     // mount 검사가 통과한 디스크만 잰다. 없는 외장의 내장 상위 폴더를 대신 재지 않는다.
     let probe = real.as_deref().and_then(|r| r.ancestors().find(|p| p.exists()));
-    let d = probe.and_then(disk);
+    let d = probe.and_then(read_disk);
     let mut warnings = Vec::new();
     if let Some((free, _)) = d
         && cfg.min_free_gb > 0
@@ -434,12 +446,16 @@ impl Agent {
                 tokio::time::sleep(every).await;
             }
         });
-        let _ = self.spawn_stats(stats, every);
+        let _ = self.spawn_stats(every, move |h| stats.lock().unwrap().fill(h));
     }
 
     /// 점검 사이의 가벼운 표본 task. 기본 15초와 Delay 정책을 실제 전송 경로에서
     /// 가상 시계로 검사할 수 있게 정기 점검의 명령 실행과 수명을 나눈다.
-    fn spawn_stats(self: &Arc<Self>, stats: Arc<Mutex<Stats>>, every: Duration) -> Option<tokio::task::JoinHandle<()>> {
+    fn spawn_stats(
+        self: &Arc<Self>,
+        every: Duration,
+        mut sample: impl FnMut(&mut MachineHealth) + Send + 'static,
+    ) -> Option<tokio::task::JoinHandle<()>> {
         if every <= STATS_EVERY {
             return None;
         }
@@ -451,7 +467,7 @@ impl Agent {
             loop {
                 tick.tick().await;
                 let h = me.health.lock().unwrap().as_mut().map(|h| {
-                    stats.lock().unwrap().fill(h);
+                    sample(h);
                     h.clone()
                 });
                 if let Some(h) = h {
@@ -513,10 +529,15 @@ mod tests {
             warnings: vec!["앞 점검 주의".into()],
         };
         *agent.health.lock().unwrap() = Some(original.clone());
-        assert!(agent.spawn_stats(Arc::new(Mutex::new(Stats::default())), Duration::from_secs(1)).is_none());
-        assert!(agent.spawn_stats(Arc::new(Mutex::new(Stats::default())), period).is_none());
+        assert!(agent.spawn_stats(Duration::from_secs(1), |_| unreachable!()).is_none());
+        assert!(agent.spawn_stats(period, |_| unreachable!()).is_none());
         let started = tokio::time::Instant::now();
-        let task = agent.spawn_stats(Arc::new(Mutex::new(Stats::default())), Duration::from_secs(60)).unwrap();
+        let mut stats = Stats::default();
+        let task = agent
+            .spawn_stats(Duration::from_secs(60), move |h| {
+                stats.fill_at(h, 1 + started.elapsed().as_millis() as u64, Some((3, 8)));
+            })
+            .unwrap();
         tokio::task::yield_now().await;
         tokio::time::advance(period - Duration::from_nanos(1)).await;
         tokio::task::yield_now().await;
@@ -527,9 +548,8 @@ mod tests {
         let LinkMsg::Event(AgentEvent::Health(sample)) = serde_json::from_slice(&bytes).unwrap() else {
             panic!("실제 Health frame이 아니다")
         };
-        assert!(sample.at_ms > original.at_ms);
-        assert!(sample.mem_used_bytes.is_some_and(|used| used > 0 && Some(used) <= sample.mem_total_bytes));
-        assert!(sample.mem_total_bytes.is_some_and(|total| total > 0));
+        assert_eq!(sample.at_ms, original.at_ms + 15_000);
+        assert_eq!((sample.mem_used_bytes, sample.mem_total_bytes), (Some(3), Some(8)));
         assert_eq!(sample.cpu_pct, None, "첫 CPU 표본은 아직 구간이 없다");
         assert_eq!(
             (
@@ -644,6 +664,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn installed_agent_checks_the_exact_free_space_boundary() {
+        let gib = 1u64 << 30;
+        for (min_free_gb, free, blocked) in [
+            (20, 199 * gib / 10, true),
+            (20, 20 * gib - 1, true),
+            (20, 20 * gib, false),
+            (20, 21 * gib, false),
+            (0, 0, false),
+        ] {
+            let cfg = HealthSection { min_free_gb, ..Default::default() };
+            let h = collect_with_disk(&cfg, Path::new("/"), None, |_| Some((free, 40 * gib))).await;
+            assert_eq!(h.disk_free_bytes, Some(free));
+            assert_eq!(h.problems.len(), usize::from(blocked), "{min_free_gb} {free}");
+            if blocked {
+                assert_eq!(h.problems[0].code, "disk");
+                assert!(h.problems[0].text.contains("< 20GB"));
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn problems_from_disk_and_toolchain() {
         let mut cfg = HealthSection { every_s: 60, min_free_gb: 0, toolchain: Default::default() };
         cfg.toolchain.insert("ok".into(), vec!["/bin/sh".into(), "-c".into(), "echo 'tool 1.2'".into()]);
@@ -653,7 +694,7 @@ mod tests {
         assert!(h.disk_free_bytes.is_some() && h.load_x100.is_some());
         cfg.min_free_gb = 1 << 30; // 1EB
         cfg.toolchain.insert("bad".into(), vec!["/bin/sh".into(), "-c".into(), "echo nope >&2; exit 3".into()]);
-        let h = collect(&cfg, Path::new("/"), None).await;
+        let h = collect_with_disk(&cfg, Path::new("/"), None, |_| Some((1 << 30, 2 << 30))).await;
         let all = h.problems.iter().map(|p| format!("{}={}", p.code, p.text)).collect::<Vec<_>>().join(" | ");
         assert!(all.contains("toolchain:bad=toolchain bad 실패") && all.contains("nope"), "{all}");
         assert!(all.contains("disk=디스크 여유"), "{all}");

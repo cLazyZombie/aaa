@@ -80,6 +80,8 @@ schema = 1
 [agent]
 name = "mac-a"
 work_root = '$work'
+[health]
+min_free_gb = 0
 "@,[Text.UTF8Encoding]::new($false))
         function Remember-Process($Process) {
             $line=$Process.Id.ToString()+"`t"+$Process.StartTime.ToUniversalTime().Ticks.ToString()+"`t"+$Process.Path+"`n"

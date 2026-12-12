@@ -1,3 +1,4 @@
+- t-2845 [SSH 설치와 CI 러너의 자원 의존성](testing-runner-resources-t-2845.md)
 - t-2845 [Linux 저장소 복제와 배포판 링크 검증](testing-musl-link-t-2845.md)
 - t-2845 [Windows 자동 답과 CI 간헐 실패 수리](testing-ci-stability-t-2845.md)
 - t-2833 [모델 변경 뒤 답과 메시지의 수락 검증](testing-restarted-message-t-2833.md)

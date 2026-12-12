@@ -837,7 +837,6 @@ async fn question_guard_warns_once_for_both_coordinators_without_changing_turn_o
 async fn question_guard_matches_the_turn_and_checks_existing_card_links() {
     use futures_util::FutureExt;
     let (h, _lab) = coordinator_host();
-    let now = util::now_ms();
     let mut card = input(991);
     card.to = "user".into();
     card.topic = "user-action".into();
@@ -845,7 +844,9 @@ async fn question_guard_matches_the_turn_and_checks_existing_card_links() {
     assert!(matches!(h.front_post("demo", card, "local:cli@coord").unwrap(), PostResult::Accepted { .. }));
     let request = h.user_requests("demo").unwrap().remove(0);
     let qid = request.question_id.unwrap();
-    let end = util::now_ms() + 100;
+    // 실제 접수 시각을 기준으로 턴을 구성한다. 실행 중 시스템 시계가 바뀌어도 순서는 같다.
+    let now = request.created_ms - 1;
+    let end = request.created_ms + 2;
     let count = || {
         h.db.inbox_list(Some("demo"), true).unwrap().iter().filter(|i| i.event == crate::question_guard::EVENT).count()
     };
