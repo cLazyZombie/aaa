@@ -128,7 +128,8 @@ impl Host {
             "preparing",
             &text.map(|t| crate::input_log::submit_meta(t, false)).unwrap_or_else(|| "enter_only=true".into()),
         );
-        let result = self.submit_steps(mid, pane, text, on_accept, submission).await;
+        // 화면·입력·대화 기록을 함께 기다리는 상태가 모든 상위 전달 future에 포함되지 않게 한다.
+        let result = Box::pin(self.submit_steps(mid, pane, text, on_accept, submission)).await;
         match &result {
             Ok(false) => self.input_event(pane, trace, "unknown", "수락 증거 없음; 재전송하지 않음"),
             Err(_) if submission.receipt_wait => {}

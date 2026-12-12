@@ -109,7 +109,6 @@ impl Host {
             account_rename::recover(&self.db, &self.state)
                 .map_err(|e| err(ErrorCode::Internal, format!("계정 이름 이전 복구: {e:#}")))?;
         }
-        let shows_email = account_meta::shows_email(role, actor);
         // 서비스 암호는 웹 조작 기기의 전용 입력만 받는다. Local CLI·coordinator/thread·worker는 만들 수도 읽을 수도 없다.
         // 일반 JSON 가림은 암호 자체를 바꾸거나 복제하므로 이 요청은 고정 job/hash 검사 뒤 직접 소비한다.
         if matches!(&req, FrontRequest::MachineSetupApply { service_password: Some(_), .. })
@@ -250,7 +249,97 @@ impl Host {
         if role != DeviceRole::Local {
             automation::check_web_mutation(self, &req)?;
         }
+        // 입력은 전달·수락 확인 중에 다시 thread를 읽는다. 관련 없는 요청 전체의 poll 프레임을
+        // 그동안 스택에 두지 않는다. 두 경로 모두 위 권한·가림·정규화와 읽기 잠금을 거친다.
         match req {
+            FrontRequest::QuestionAutoAnswer { project, id, choice, text, reason } => {
+                self.auto_answer(&project, &id, choice, text, reason, actor).await
+            }
+            FrontRequest::QuestionReply { project, id, choice, text } => {
+                self.reply_by_id(&project, &id, choice.as_deref(), text, actor).await
+            }
+            FrontRequest::AskCorrect { project, id, base_at_ms, picks, text, comments } => {
+                self.ask_correct(&project, &id, base_at_ms, picks, text, comments, actor).await
+            }
+            FrontRequest::QuestionAnswer { id, choice, menu, pick } => {
+                if let Some(t) = self.db.question_target(None, &id).map_err(orch::internal)? {
+                    if t.kind != "harness" || menu.is_none() {
+                        return self.reply_by_id(&t.project, &id, Some(&choice), None, actor).await;
+                    }
+                    return self
+                        .answer_menu(
+                            &t.subject,
+                            &menu.unwrap(),
+                            pick.ok_or_else(|| err(ErrorCode::BadRequest, "선택이 없다"))?,
+                            actor,
+                        )
+                        .await
+                        .map(FrontResponse::Question);
+                }
+                match (menu, pick) {
+                    (Some(menu), Some(pick)) => self.answer_menu(&id, &menu, pick, actor).await,
+                    _ => self.answer(&id, &choice, actor).await,
+                }
+                .map(FrontResponse::Question)
+            }
+            FrontRequest::ThreadMessage { project, thread, text, mode } => {
+                use crate::answer_delivery::MessageOrigin;
+                let origin = if self.coordinator_project_of_actor(actor).as_deref() == Some(&project) {
+                    MessageOrigin::Coordinator
+                } else {
+                    MessageOrigin::Ordinary
+                };
+                self.thread_message_inner(&project, &thread, text, mode, actor, origin)
+                    .await
+                    .map(FrontResponse::Message)
+            }
+            FrontRequest::ThreadMessageWithdraw { project, message } => {
+                self.withdraw_thread_message(&project, &message, actor)?;
+                Ok(FrontResponse::Done)
+            }
+            FrontRequest::ThreadAnswer {
+                project,
+                thread,
+                report_hash,
+                picks,
+                text,
+                comments,
+                implementation_model,
+            } => Box::pin(self.thread_answer_with_model(
+                &project,
+                &thread,
+                &report_hash,
+                picks,
+                text,
+                comments,
+                actor,
+                implementation_model,
+            ))
+            .await
+            .map(Box::new)
+            .map(FrontResponse::Thread),
+            other => Box::pin(self.dispatch_other(role, actor, front, other, selected_account, pool_request)).await,
+        }
+    }
+
+    async fn dispatch_other(
+        self: &Arc<Self>,
+        role: DeviceRole,
+        actor: &str,
+        front: Option<&FrontRef>,
+        req: FrontRequest,
+        selected_account: Option<String>,
+        pool_request: Option<account_pool::PoolRequest>,
+    ) -> Result<FrontResponse, ErrorBody> {
+        let shows_email = account_meta::shows_email(role, actor);
+        match req {
+            FrontRequest::QuestionAutoAnswer { .. }
+            | FrontRequest::QuestionReply { .. }
+            | FrontRequest::AskCorrect { .. }
+            | FrontRequest::QuestionAnswer { .. }
+            | FrontRequest::ThreadMessage { .. }
+            | FrontRequest::ThreadMessageWithdraw { .. }
+            | FrontRequest::ThreadAnswer { .. } => unreachable!("dispatch에서 처리한 답·메시지"),
             FrontRequest::AgyLogin { .. } => Err(err(ErrorCode::Forbidden, "agy 로그인은 전용 연결에서 한다")),
             FrontRequest::InstallApprove { request } => self.install_approve(role, actor, *request),
             FrontRequest::InstallPublish { installation_id } => {
@@ -373,9 +462,6 @@ impl Host {
             FrontRequest::AutoModeGet { .. } | FrontRequest::AutoModeSet { .. } => {
                 Err(err(ErrorCode::BadRequest, "프로젝트 auto mode는 없어졌다. 할 일·thread별 auto mode를 쓴다"))
             }
-            FrontRequest::QuestionAutoAnswer { project, id, choice, text, reason } => {
-                self.auto_answer(&project, &id, choice, text, reason, actor).await
-            }
             FrontRequest::AutoDecisionReview { project, id, answer } => {
                 self.auto_decision_review(&project, &id, answer, actor)
             }
@@ -391,16 +477,10 @@ impl Host {
                 Box::pin(self.withdraw_question(&project, &id, &reason, actor)).await?;
                 Ok(FrontResponse::Done)
             }
-            FrontRequest::QuestionReply { project, id, choice, text } => {
-                self.reply_by_id(&project, &id, choice.as_deref(), text, actor).await
-            }
             FrontRequest::AskAnswer { project, item, body_hash, picks, text, comments } => {
                 self.ask_answer(&project, &item, &body_hash, picks, text, comments, actor)
             }
             FrontRequest::AskForget { project, ids, all } => self.ask_forget(&project, &ids, all, actor),
-            FrontRequest::AskCorrect { project, id, base_at_ms, picks, text, comments } => {
-                self.ask_correct(&project, &id, base_at_ms, picks, text, comments, actor).await
-            }
             FrontRequest::Status => Ok(FrontResponse::Status(HostStatus {
                 host_id: self.host_id.clone(),
                 software: util::software(),
@@ -829,63 +909,6 @@ impl Host {
                 self.thread_keys(&project, &thread, &keys, text, actor).await
             }
             FrontRequest::Questions { all } => Ok(FrontResponse::Questions { questions: self.question_catalog(all)? }),
-            FrontRequest::QuestionAnswer { id, choice, menu, pick } => {
-                if let Some(t) = self.db.question_target(None, &id).map_err(orch::internal)? {
-                    if t.kind != "harness" || menu.is_none() {
-                        return self.reply_by_id(&t.project, &id, Some(&choice), None, actor).await;
-                    }
-                    return self
-                        .answer_menu(
-                            &t.subject,
-                            &menu.unwrap(),
-                            pick.ok_or_else(|| err(ErrorCode::BadRequest, "선택이 없다"))?,
-                            actor,
-                        )
-                        .await
-                        .map(FrontResponse::Question);
-                }
-                match (menu, pick) {
-                    (Some(menu), Some(pick)) => self.answer_menu(&id, &menu, pick, actor).await,
-                    _ => self.answer(&id, &choice, actor).await,
-                }
-                .map(FrontResponse::Question)
-            }
-            FrontRequest::ThreadMessage { project, thread, text, mode } => {
-                use crate::answer_delivery::MessageOrigin;
-                let origin = if self.coordinator_project_of_actor(actor).as_deref() == Some(&project) {
-                    MessageOrigin::Coordinator
-                } else {
-                    MessageOrigin::Ordinary
-                };
-                self.thread_message_inner(&project, &thread, text, mode, actor, origin)
-                    .await
-                    .map(FrontResponse::Message)
-            }
-            FrontRequest::ThreadMessageWithdraw { project, message } => {
-                self.withdraw_thread_message(&project, &message, actor)?;
-                Ok(FrontResponse::Done)
-            }
-            FrontRequest::ThreadAnswer {
-                project,
-                thread,
-                report_hash,
-                picks,
-                text,
-                comments,
-                implementation_model,
-            } => Box::pin(self.thread_answer_with_model(
-                &project,
-                &thread,
-                &report_hash,
-                picks,
-                text,
-                comments,
-                actor,
-                implementation_model,
-            ))
-            .await
-            .map(Box::new)
-            .map(FrontResponse::Thread),
             FrontRequest::TaskAddFromAnswer { project, question, task } => {
                 Box::pin(self.task_add_from_answer(&project, &question, *task, actor)).await
             }

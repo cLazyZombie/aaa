@@ -524,7 +524,16 @@ export function TermView({
   const presentRef = useRef(true);
   useLayoutEffect(() => {
     presentRef.current = active;
-    if (!active) {
+    if (active) {
+      // 숨긴 동안 DOM의 scrollTop만 0으로 돌아갈 수 있다. 복귀 직후 지연된 scroll 사건을
+      // xterm이 맨 위로 굴린 입력으로 읽기 전에, 끝을 보던 버퍼와 화면을 맞춘다.
+      const term = termRef.current;
+      const buf = term?.buffer.active;
+      if (buf?.type === "normal" && buf.baseY > 0 && buf.viewportY === buf.baseY) {
+        const viewport = term?.element?.querySelector<HTMLElement>(".xterm-viewport");
+        if (viewport && viewport.scrollTop === 0) viewport.scrollTop = viewport.scrollHeight;
+      }
+    } else {
       finishHiddenHistoryRef.current();
       // 숨긴 연결은 출력만 받는다. send()는 비활성 송신을 막으므로 release만 직접 보낸다.
       const ws = wsRef.current;

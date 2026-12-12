@@ -17,7 +17,7 @@ fn run(
     let probe = Probe::new();
     probe.configure(&mut command);
     let pair = native_pty_system().openpty(PtySize { rows: 36, cols: 120, pixel_width: 0, pixel_height: 0 }).unwrap();
-    drive_terminal_inner(pair, command, steps, |child, text| observe(child, text, &probe), image, &probe)
+    drive_terminal_inner(pair, command, steps, |child, text| observe(child, text, &probe), image, &probe, None)
 }
 fn take(probe: &Probe, pid: u32, phase: Phase, wait: u32, pending: bool) -> String {
     let reply = probe
@@ -34,7 +34,7 @@ fn take(probe: &Probe, pid: u32, phase: Phase, wait: u32, pending: bool) -> Stri
     encoded
 }
 
-struct CallEvent {
+pub(super) struct CallEvent {
     name: String,
     handle: OwnedHandle,
 }
@@ -47,6 +47,41 @@ impl CallEvent {
         let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
         assert_ne!(unsafe { GetLastError() }, ERROR_ALREADY_EXISTS);
         Self { name, handle }
+    }
+    pub(super) fn configure(command: &mut CommandBuilder) -> Self {
+        let event = Self::new();
+        command.env("AAA_TEST_INSTALL_READ_CALL_EVENT", &event.name);
+        event
+    }
+    pub(super) fn wait_pending(&self, pid: u32, text: &str) -> u32 {
+        let tid: u32 = text
+            .rsplit("install_console_read_call thread_id=")
+            .next()
+            .unwrap()
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect::<String>()
+            .parse()
+            .unwrap();
+        let thread = unsafe { OpenThread(THREAD_QUERY_INFORMATION, 0, tid) };
+        assert!(!thread.is_null());
+        let thread = unsafe { OwnedHandle::from_raw_handle(thread) };
+        assert_eq!(unsafe { GetProcessIdOfThread(thread.as_raw_handle()) }, pid);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        // thread의 pending에는 로그 출력도 포함된다. 그 출력이 끝난 뒤의 pending만 read로 판정한다.
+        self.wait(deadline);
+        loop {
+            let mut pending = 0;
+            assert_ne!(unsafe { GetThreadIOPendingFlag(thread.as_raw_handle(), &mut pending) }, 0);
+            if pending != 0 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "소유 CLI read의 I/O pending 사건 상한");
+            unsafe { SwitchToThread() };
+        }
+        // 다음 물음은 새 신호를 받아야 한다. 지금 읽기에 답을 쓰기 전에 초기화한다.
+        assert_ne!(unsafe { ResetEvent(self.handle.as_raw_handle()) }, 0);
+        tid
     }
     fn wait(&self, deadline: Instant) {
         assert_eq!(
@@ -77,39 +112,14 @@ fn original_stdin_probe_observes_the_owned_cli_read_and_preserves_real_approval(
     }
     command.env("AAA_LOG", "aaa::install::prompt=debug");
     command.env("AAA_TEST_INSTALL_CONSOLE_TRACE", "1");
-    let call_event = CallEvent::new();
-    command.env("AAA_TEST_INSTALL_READ_CALL_EVENT", &call_event.name);
+    let call_event = CallEvent::configure(&mut command);
     command.args(&args);
     let mut captured = false;
     let (code, text) = run(command, &[("[console-read-call]", "yes\r")], Path::new(BIN), |child, text, probe| {
         if captured || !text.contains("[console-read-call]") {
             return;
         }
-        let tid: u32 = text
-            .rsplit("install_console_read_call thread_id=")
-            .next()
-            .unwrap()
-            .chars()
-            .take_while(char::is_ascii_digit)
-            .collect::<String>()
-            .parse()
-            .unwrap();
-        let thread = unsafe { OpenThread(THREAD_QUERY_INFORMATION, 0, tid) };
-        assert!(!thread.is_null());
-        let thread = unsafe { OwnedHandle::from_raw_handle(thread) };
-        assert_eq!(unsafe { GetProcessIdOfThread(thread.as_raw_handle()) }, child.process_id().unwrap());
-        let deadline = Instant::now() + Duration::from_secs(5);
-        // thread의 pending에는 로그 출력도 포함된다. 그 출력이 끝난 뒤의 pending만 read로 판정한다.
-        call_event.wait(deadline);
-        loop {
-            let mut pending = 0;
-            assert_ne!(unsafe { GetThreadIOPendingFlag(thread.as_raw_handle(), &mut pending) }, 0);
-            if pending != 0 {
-                break;
-            }
-            assert!(Instant::now() < deadline, "소유 CLI read의 I/O pending 사건 상한");
-            unsafe { SwitchToThread() };
-        }
+        let tid = call_event.wait_pending(child.process_id().unwrap(), text);
         let encoded = take(probe, child.process_id().unwrap(), Phase::Call, WAIT_TIMEOUT, true);
         let value: Value = serde_json::from_str(&encoded).unwrap();
         assert_eq!(value["outcome"]["sample"]["read_id"], 1);

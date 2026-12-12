@@ -121,13 +121,16 @@ fn approved_worker_outlives_its_cli_and_records_the_same_id_after_private_displa
             host
         });
         let address = host.agent_listen.lock().unwrap().clone().unwrap();
-        let mut args = lab.args_asking_free_space();
+        // 설치 선택의 왕복은 wizard 시험이 맡는다. 이 시험은 같은 선택을 명시하고 실제 승인과 부모 종료를 본다.
+        let mut args = lab.args();
         args.retain(|a| a != "--dry-run");
         for (key, value) in [("--host", address.as_str()), ("--enroll", "wait")] {
             let at = args.iter().position(|a| a == key).unwrap();
             args[at + 1] = value.into();
         }
-        args.extend(["--prompt".into(), "plain".into()]);
+        args.extend(
+            ["--prompt", "plain", "--mode", "fresh", "--login", "require", "--path", "preserve"].map(String::from),
+        );
         #[cfg(target_os = "macos")]
         if super::authorization::macos_snapshot::enabled() {
             args.extend([
@@ -135,21 +138,17 @@ fn approved_worker_outlives_its_cli_and_records_the_same_id_after_private_displa
                 lab.0.join("worker-lifetime-events.ndjson").to_string_lossy().into_owned(),
             ]);
         }
-        let steps = [
-            ("설치 방식", "fresh\r"),
-            ("남겨 둘 여유 GB", "0\r"),
-            ("harness 로그인 검사", "require\r"),
-            ("사용자 PATH", "preserve\r"),
-            ("검토 후 승인", "review\r"),
-            ("정확히 yes", "yes\r"),
-        ];
+        #[cfg(windows)]
+        let steps = [("[console-read-call]", "review\r"), ("[console-read-call]", "yes\r")];
+        #[cfg(not(windows))]
+        let steps = [("검토 후 승인", "review\r"), ("정확히 yes", "yes\r")];
         let mut assigned = false;
         let mut ended = false;
         let mut record_path = None;
         #[cfg(windows)]
         let mut job = None;
         let (code, text) = terminal_controlled(&lab, &args, &steps, false, |child, text| {
-            if !assigned && text.contains("설치 방식") {
+            if !assigned && text.contains("검토 후 승인") {
                 #[cfg(windows)]
                 {
                     job = Some(os::Job::contain(child, allowed));

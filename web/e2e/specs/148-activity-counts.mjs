@@ -53,19 +53,25 @@ async function counts(page, work, machines) {
 }
 
 async function scenario(engine, width, theme) {
-  let socket;
-  let useFixture = false;
   const { page, errors } = await pairPage(engine, aaa("web", "pair").code, { width, height: 844 }, {
     serviceWorkers: "block",
-    init: () => localStorage.setItem("aaa:appearance", JSON.stringify({ theme: "system", palette: "amber" })),
     colorScheme: theme,
-    wsRoute: ["**/api/v1/events", route => {
-      socket = route;
-      // 실제 연결에서 머신 상태만 이 단계의 입력으로 바꾼다. 그 밖의 사건과 클라이언트 전송은 그대로 흐른다.
-      route.connectToServer().onMessage(raw => {
-        if (!useFixture || JSON.parse(raw).ev !== "state") route.send(raw);
-      });
-    }],
+    init: () => {
+      localStorage.setItem("aaa:appearance", JSON.stringify({ theme: "system", palette: "amber" }));
+      // 실제 연결에서만 사건을 넣는다. 연결 교체 중 닫힌 Playwright 중계 소켓에 보내지 않는다.
+      window.WebSocket = class extends window.WebSocket {
+        constructor(...args) {
+          super(...args);
+          if (!String(args[0]).endsWith("/api/v1/events")) return;
+          this.addEventListener("open", () => { window.activityEvents = this; });
+          this.addEventListener("message", event => {
+            if (window.activityFixture && event.isTrusted && JSON.parse(event.data).ev === "state") {
+              event.stopImmediatePropagation();
+            }
+          });
+        }
+      };
+    },
   });
   try {
     await domIs(page, "thread 목록과 테마 준비", theme => document.documentElement.dataset.theme === theme
@@ -75,39 +81,38 @@ async function scenario(engine, width, theme) {
       await drawerSettled(page, true);
     }
 
-    useFixture = true;
-    const send = event => socket.send(JSON.stringify(event));
-    const setMachines = (n, disconnected = 101) => send({ ev: "state", panes: [], machines: [
+    await page.waitForFunction(() => window.activityEvents?.readyState === WebSocket.OPEN);
+    const send = (...events) => page.evaluate(events => {
+      const socket = window.activityEvents;
+      if (socket.readyState !== WebSocket.OPEN) throw new Error("활동 막대 사건 연결이 닫혔다");
+      window.activityFixture = true;
+      for (const event of events) socket.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(event) }));
+    }, events);
+    const state = (n, disconnected = 101) => ({ ev: "state", panes: [], machines: [
       ...Array.from({ length: n }, (_, index) => machine(index + 1)),
       machine(disconnected, "disconnected"),
       machine(102, "connected", [{ code: "disk", text: "디스크 공간 부족" }]),
     ] });
+    const working = (first, last) => Array.from({ length: last - first + 1 }, (_, i) => thread(first + i, "working"));
 
-    send(thread(101, "working", "coordinator"));
-    send(thread(102, "waiting_on_you"));
-    send(thread(103, "ready_for_review"));
-    setMachines(0);
+    await send(thread(101, "working", "coordinator"), thread(102, "waiting_on_you"), thread(103, "ready_for_review"), state(0));
     await counts(page, 0, 0);
 
-    setMachines(7);
-    send(thread(1, "working"));
+    await send(state(7), thread(1, "working"));
     await counts(page, 1, 7);
 
-    for (let n = 2; n <= 24; n++) send(thread(n, "working"));
-    setMachines(24);
+    await send(...working(2, 24), state(24));
     await counts(page, 24, 24);
     await page.getByTestId("activity-machines").click();
     assert.equal(await page.getByTestId("activity-machines").getAttribute("aria-selected"), "true");
     await counts(page, 24, 24);
     await shot(page, `148-activity-${engine.browserType().name()}-${width}-${theme}`);
 
-    setMachines(100);
-    for (let n = 25; n <= 100; n++) send(thread(n, "working"));
+    await send(state(100), ...working(25, 100));
     await counts(page, 100, 100);
 
     // 이미 센 thread가 쉬고 머신이 끊기면 각각 하나씩 줄어든다.
-    setMachines(99, 100);
-    send(thread(1, "idle"));
+    await send(state(99, 100), thread(1, "idle"));
     await counts(page, 99, 99);
     assert.deepEqual(errors, []);
   } finally {

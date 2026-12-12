@@ -8,7 +8,7 @@ host는 웹과 프로젝트 상태를 맡는 Mac 한 대다. 다른 머신의 ag
 
 - Apple Silicon Mac에서 GUI로 로그인한 사용자 계정. 서비스는 그 사용자의 LaunchAgent로 돈다.
 - [Tailscale](https://tailscale.com) 로그인. 다른 머신의 연결과 휴대폰의 웹 접속이 tailnet으로 들어온다.
-- 쓸 agent CLI(Claude Code·Codex)의 설치와 로그인.
+- 쓸 agent CLI(Claude Code·Codex·Gemini)의 설치와 로그인. [Nano Banana](images.md#nano-banana-생성편집)를 쓰려면 host에서도 [Gemini(agy)](usage.md#gemini-worker)에 로그인한다.
 - launcher를 빌드할 Xcode Command Line Tools(`cc`)와 이 저장소의 clone.
 
 ## 1. 실행 파일

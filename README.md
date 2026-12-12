@@ -2,7 +2,7 @@
 
 **Any Agent, Anywhere. 여러 머신의 코딩 agent에게 일을 맡기고, 웹과 휴대폰에서 이어 갑니다.**
 
-Claude Code·Codex가 각 머신에서 일하고, aaa는 그 터미널과 작업을 host 한 곳에 모읍니다. coordinator에게 목표를 말하면 thread가 머신마다 일을 나눠 하고, 사용자는 브라우저에서 진행을 보고 질문에 답하고 결과를 엽니다. host 한 대에 macOS·Linux·Windows 머신을 연결할 수 있습니다.
+Claude Code·Codex·Gemini(agy)가 각 머신에서 일하고, aaa는 그 터미널과 작업을 host 한 곳에 모읍니다. coordinator에게 목표를 말하면 thread가 머신마다 일을 나눠 하고, 사용자는 브라우저에서 진행을 보고 질문에 답하고 결과를 엽니다. host 한 대에 macOS·Linux·Windows 머신을 연결할 수 있습니다.
 
 [빠른 시작](#빠른-시작) · [문서](docs/README.md) · [사용법](docs/usage.md) · [개발](CONTRIBUTING.md)
 
@@ -12,10 +12,12 @@ Claude Code·Codex가 각 머신에서 일하고, aaa는 그 터미널과 작업
 
 - **한 목록, 웹 터미널.** 머신마다 열린 agent·셸과 작업 상태를 한 목록에서 보고, 같은 터미널에 바로 입력합니다.
 - **coordinator와 thread.** coordinator가 일을 나눠 thread에 맡기고, thread는 자기 worktree·branch 또는 작업 폴더에서 일한 뒤 보고합니다.
-- **질문 카드.** agent 확인창과 작업 중 결정할 일을 카드로 모아 답합니다.
+- **질문 카드.** 작업 중 결정할 일을 모아 답합니다. 구현을 맡길 때 [모델을 고르고](docs/questions.md#구현-결정에서-모델-고르기), 모델 전환 뒤 답을 받았는지도 확인합니다.
 - **보고서와 결과물.** 진행·완료 보고와 그림·영상·웹 결과물을 읽고, 지난 보고를 검색합니다.
 - **할 일과 기획.** 할 일 목록에서 thread를 시작하고, 기획 문서는 일반 작업 branch에서 다듬고 웹에서 수정본을 검토합니다.
-- **auto mode와 자동화.** coordinator가 일반 질문을 판단하게 하거나, 일정·작업 사건을 조건으로 일을 시작합니다.
+- **작업별 auto mode.** 할 일이나 thread에서 켜면 일반 결정과 병합을 맡깁니다. 사람의 승인이 필요한 질문은 카드로 받습니다.
+- **자동화.** 일정이나 CI·Git 사건에 맞춰 작업을 시작하고 실행 기록을 확인합니다.
+- **이미지 생성·편집.** [Codex 또는 Nano Banana](docs/images.md)로 그림을 만들어 작업 보고에 첨부합니다.
 - **휴대폰.** 같은 작업과 터미널을 홈 화면 앱으로 쓰고 알림을 받습니다.
 
 ![데스크톱에서 여러 머신의 작업과 웹 터미널을 함께 보는 화면](docs/media/desktop.png)
@@ -26,13 +28,13 @@ Claude Code·Codex가 각 머신에서 일하고, aaa는 그 터미널과 작업
 
 | auto mode 켜고 끄기 | 자동화 조건과 실행 기록 |
 | --- | --- |
-| ![coordinator 대화의 auto mode와 켜짐 표시](docs/media/auto-mode.png) | ![매일 작업 현황을 정리하는 자동화의 설정](docs/media/automation.png) |
+| ![thread 터미널 상단에서 켠 auto mode](docs/media/auto-mode.png) | ![매일 작업 현황을 정리하는 자동화의 설정](docs/media/automation.png) |
 
 | 머신별 자동 배정 | 휴대폰의 작업 목록 |
 | --- | --- |
 | ![머신 정보에서 workspace 자동 배정을 고른다](docs/media/workspaces.png) | <img src="docs/media/phone.png" width="260" alt="휴대폰에서 열린 작업 목록"> |
 
-화면은 가짜 머신 `mac-a`·`mac-b`와 견본 프로젝트를 띄운 실험실에서 GitHub Dark 테마로 찍었습니다. 실제 계정·운영 화면은 담지 않습니다.
+화면은 가짜 머신 `mac-a`·`mac-b`와 견본 프로젝트를 띄운 실험실에서 [GitHub Dark Dimmed](docs/github-themes.md) 테마로 찍었습니다. 실제 계정·운영 화면은 담지 않습니다.
 
 ## 빠른 시작
 
@@ -74,7 +76,7 @@ aaa project create shop --repo ~/work/shop
 aaa coordinator open
 ```
 
-웹에서 coordinator에게 할 일을 말합니다. thread의 진행은 목록에서, 결정은 **답할 것**에서, 결과는 보고에서 봅니다. auto mode와 자동화는 [사용법](docs/usage.md)과 [자동화](docs/automations.md)에 있습니다.
+웹에서 coordinator에게 할 일을 말합니다. thread의 진행은 목록에서, 결정은 **답할 것**에서, 결과는 보고에서 봅니다. 작업마다 [auto mode](docs/usage.md#thread-auto-mode)를 선택할 수 있습니다. 기본값은 꺼짐입니다.
 
 ## 문서
 
@@ -82,7 +84,9 @@ aaa coordinator open
 | --- | --- |
 | [사용법](docs/usage.md) | 웹 화면·단축키·자주 쓰는 CLI |
 | [host 설치](docs/host-setup.md) · [머신 설치](docs/install.md) | 설치·갱신·제거 |
-| [자동화](docs/automations.md) | 일정·사건 조건과 실행 기록 |
+| [질문 카드](docs/questions.md) · [독립 검수](docs/review.md) | 모델 선택·답 정정·검수 결과 |
+| [자동화](docs/automation-v2.md) | 일정·사건 조건과 실행 기록 |
+| [이미지](docs/images.md) | Codex·Nano Banana로 생성·편집 |
 | [보고서 운영](docs/library.md) | 결과물·보관·공유 링크 |
 | [머신별 workspace](docs/workspace-access.md) | 머신마다 자동 배정할 저장소 |
 

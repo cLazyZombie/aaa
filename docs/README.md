@@ -7,13 +7,14 @@ aaa 문서를 쓰는 사람에 따라 세 묶음으로 나눈다. 처음이면 [
 | 문서 | 내용 |
 | --- | --- |
 | [사용법](usage.md) | 웹 화면·단축키·자주 쓰는 CLI |
-| [자동화](automations.md) | 일정·사건 조건, 승인, 실행 기록 |
+| [질문 카드](questions.md) · [검수](review.md) | 모델 선택, 답 정정과 철회, 작업별 auto mode |
+| [자동화](automation-v2.md) · [이전 규칙](automations.md) | 일정·사건 조건, 승인, 실행 기록 |
 | [보고서 운영](library.md) | 결과물·보관·공유 링크·웹 보고서 sandbox |
 | [머신별 workspace](workspace-access.md) | 머신마다 자동 배정할 저장소·작업 폴더 |
 | [머신 배정](machine-assignment.md) | 독점 예약·비중 |
 | [짧은 번호](short-ids.md) · [할 일 ID](task-ids.md) | `t-0001`·`d-0001` 같은 번호 |
 | [작업별 계정 인증](accounts.md) | host에서 로그인한 계정을 작업에 배정 |
-| [이미지 생성·편집](images.md) | host 계정으로 그림 만들기 |
+| [이미지 생성·편집](images.md) | Codex·Nano Banana로 그림 만들기 |
 | [GitHub 테마](github-themes.md) · [추가 앱 테마](theme-catalog.md) · [터미널 색 테마](terminal-themes.md) | 화면 색 |
 
 ## 설치·운영

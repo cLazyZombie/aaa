@@ -35,7 +35,7 @@ bash scripts/ci-local.sh --only web,e2e,public
 
 ## README 그림
 
-README 그림은 가짜 머신과 견본 프로젝트를 띄운 실험실을 GitHub Dark 테마로 찍는다. 앞의 웹·Rust 빌드와 ffmpeg가 먼저 필요하다.
+README 그림은 가짜 머신과 견본 프로젝트를 띄운 실험실을 GitHub Dark Dimmed 테마로 찍는다. 앞의 웹·Rust 빌드와 ffmpeg가 먼저 필요하다.
 
 ```sh
 cargo build --locked --profile e2e -p aaa --bin aaa
