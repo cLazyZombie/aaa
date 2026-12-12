@@ -7,6 +7,7 @@ use super::*;
 pub const THREAD_TEMP_FEATURE: &str = "thread_temp.v1";
 pub const ARTIFACT_FEATURE: &str = "thread_artifacts.v1";
 pub const DEPLOY_ARTIFACT_FEATURE: &str = "deploy_artifacts.v1";
+pub const CODEX_RESUME_RECEIPT_FEATURE: &str = "codex_resume_receipt.v1";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeployArtifactPins {
@@ -370,6 +371,12 @@ pub enum AgentRequest {
         /// 이전 응답의 before. 생략하면 최신 쪽, 옛 상대는 무시한다.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<String>,
+    },
+    /// codex_resume_receipt.v1: 재개 지시의 기준점과 수락을 같은 기록에서 확인한다.
+    CodexResumeReceipt {
+        session: String,
+        harness_session: String,
+        transcript: Option<String>,
     },
     /// 옛 host 호환: agent.toml에 정의된 profile 목록
     Profiles,

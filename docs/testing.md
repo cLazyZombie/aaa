@@ -1,6 +1,7 @@
 - t-2845 [SSH 설치와 CI 러너의 자원 의존성](testing-runner-resources-t-2845.md)
 - t-2845 [Linux 저장소 복제와 배포판 링크 검증](testing-musl-link-t-2845.md)
 - t-2845 [Windows 자동 답과 CI 간헐 실패 수리](testing-ci-stability-t-2845.md)
+- t-2879 [Codex 대화 재개 뒤 지시 전달과 철회 검증](testing-codex-resume-delivery-t-2879.md)
 - t-2833 [모델 변경 뒤 답과 메시지의 수락 검증](testing-restarted-message-t-2833.md)
 - t-2774 [미답 보고 질문 철회 검증](testing-question-withdraw-t-2774.md)
 - t-2786 [agy 작업 패널과 웹 카드 거절 검증](testing-card-answer-badrequest-t-2786.md)

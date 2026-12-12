@@ -16,6 +16,7 @@ use serde_json::Value;
 
 #[path = "chat_pages.rs"]
 mod pages;
+pub(crate) use pages::Page;
 
 const MAX_CHARS: usize = 4000;
 const CHUNK: u64 = 1 << 20;
@@ -133,10 +134,20 @@ pub(crate) fn codex_hint(root: &Path, id: &str, transcript: &str) -> Option<Path
 
 /// 경로를 모르는 hook·옛 세션은 ID로 찾는다. 셸에서 확인한 정확한 경로가 있으면 `codex_hint`를 먼저 쓴다.
 pub(crate) fn codex_file(root: &Path, id: &str) -> Result<PathBuf, Error> {
+    find_codex_file(root, id, false)
+}
+
+/// 실행 인자의 재개 ID로 기준점을 잡을 때 여러 버전 중 하나를 추측하지 않는다.
+pub(crate) fn codex_resume_file(root: &Path, id: &str) -> Result<PathBuf, Error> {
+    find_codex_file(root, id, true)
+}
+
+fn find_codex_file(root: &Path, id: &str, unique: bool) -> Result<PathBuf, Error> {
     if !aaa_common::util::harness_session_ok(id) {
         return Err("Codex thread-id 형식이 아니다".into());
     }
     let mut dirs = vec![(root.to_path_buf(), 0)];
+    let mut found = None;
     while let Some((dir, depth)) = dirs.pop() {
         let rd = match std::fs::read_dir(&dir) {
             Ok(rd) => rd,
@@ -149,11 +160,17 @@ pub(crate) fn codex_file(root: &Path, id: &str) -> Result<PathBuf, Error> {
             if ft.is_dir() && depth < 3 {
                 dirs.push((e.path(), depth + 1));
             } else if ft.is_file() && codex_record_name(&e.path(), id) {
-                return inside(root, &e.path());
+                let path = inside(root, &e.path())?;
+                if !unique {
+                    return Ok(path);
+                }
+                if found.replace(path).is_some() {
+                    return Err("Codex 재개 ID와 일치하는 기록 파일이 여러 개다".into());
+                }
             }
         }
     }
-    Err(Error::Missing)
+    found.ok_or(Error::Missing)
 }
 
 /// 계정 실행의 전용 홈에서만 ID가 다른 SessionStart를 보완한다. 공유 홈에서는 추측하지 않는다.
@@ -669,7 +686,7 @@ pub(crate) fn read_path(
     compact: bool,
     commands: bool,
     before: Option<&str>,
-) -> Result<pages::Page, Error> {
+) -> Result<Page, Error> {
     let failed = |e| Error::io(e, "기록을 읽지 못했다");
     let mut page = pages::read(&path, before, |v| line(harness, v, thinking, compact, commands))?;
     if harness == "claude" && before.is_none() {

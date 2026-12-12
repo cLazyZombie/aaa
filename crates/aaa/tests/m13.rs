@@ -16,6 +16,8 @@ mod auto_mode;
 mod automation_completion;
 #[path = "m13/automation_start.rs"]
 mod automation_start;
+#[path = "m13/codex_resume_delivery.rs"]
+mod codex_resume_delivery;
 #[path = "m13/deployment_trace.rs"]
 mod deployment_trace;
 #[path = "m13/design_branch.rs"]

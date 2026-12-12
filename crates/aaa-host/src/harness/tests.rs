@@ -674,7 +674,6 @@ async fn card_answers_wait_for_the_same_report_and_pane_and_start_input_once() {
     }
 }
 
-/// 실제 ConPTY 재현의 버퍼 경계와 Enter 한 번, 경계 중 뜬 승인 창을 지킨다.
 #[tokio::test(start_paused = true)]
 async fn restarted_input_waits_for_its_transcript_and_is_written_once() {
     use aaa_proto::{
@@ -690,19 +689,41 @@ async fn restarted_input_waits_for_its_transcript_and_is_written_once() {
         Message,
         Interrupt,
         ManualInput,
+        CodexResume,
+        CodexInterrupt,
+        CodexManualInput,
+        CodexChangedSession,
         ChangedReport,
         Replaced,
     }
 
-    for case in [Case::Card, Case::Message, Case::Interrupt, Case::ManualInput, Case::ChangedReport, Case::Replaced] {
-        let card = !matches!(case, Case::Message | Case::Interrupt);
+    const SESSION: &str = "11111111-2222-4333-8444-555555555555";
+    for case in [
+        Case::Card,
+        Case::Message,
+        Case::Interrupt,
+        Case::ManualInput,
+        Case::ChangedReport,
+        Case::Replaced,
+        Case::CodexResume,
+        Case::CodexInterrupt,
+        Case::CodexManualInput,
+        Case::CodexChangedSession,
+    ] {
+        let codex = matches!(
+            case,
+            Case::CodexResume | Case::CodexInterrupt | Case::CodexManualInput | Case::CodexChangedSession
+        );
+        let harness = if codex { "codex" } else { "claude" };
+        let card = !codex && !matches!(case, Case::Message | Case::Interrupt);
+        let interrupt = matches!(case, Case::Interrupt | Case::CodexInterrupt);
         let (h, _lab) = host_with_pane();
         h.project_create("demo", Default::default(), "test").unwrap();
         let mut rec = ThreadRec::starting(
             "demo",
             "기록 지연",
             "m",
-            "claude",
+            harness,
             aaa_proto::Role::Worker,
             aaa_proto::ThreadKind::Dir,
             1,
@@ -710,17 +731,33 @@ async fn restarted_input_waits_for_its_transcript_and_is_written_once() {
         rec.id = "t-0001".into();
         rec.pane = Some("s".into());
         rec.profile_restart_pane = rec.pane.clone();
+        if codex {
+            rec.launch = Some(aaa_proto::Launch {
+                profile: "model-b".into(),
+                harness: "codex".into(),
+                argv: vec!["codex".into()],
+                env: vec![],
+                resume_argv: vec!["codex".into(), "resume".into(), "{session}".into()],
+                session_key: Some(SESSION.into()),
+            });
+        }
         rec.work_dir = Some("fixture".into());
         rec.brief = BriefState::Delivered;
         rec.status = ThreadStatus::Open;
         rec.report_hash = Some("report-a".into());
         rec.questions = aaa_proto::report_questions("## Questions\n### 1. 구현\n- A 지금 구현\n- B 폐기\n");
         h.db.thread_import("demo", &rec.id, "open", &serde_json::to_string(&rec).unwrap()).unwrap();
-        h.on_harness("m", HarnessEvent { harness: "claude".into(), ..codex_event("idle", 1) });
+        let event = move |kind: &str, at| HarnessEvent { harness: harness.into(), ..codex_event(kind, at) };
+        h.on_harness("m", event(if codex { "session_start" } else { "idle" }, 1));
 
         let (outgoing, mut frames) = aaa_common::conn::frame_channel();
         let conn = crate::AgentConn::new(outgoing, 1);
-        submission_machine(&h, conn.clone(), "macos", vec!["chat_pages.v1".into(), "report_hash.v1".into()]);
+        submission_machine(
+            &h,
+            conn.clone(),
+            "macos",
+            vec!["chat_pages.v1".into(), "report_hash.v1".into(), aaa_proto::CODEX_RESUME_RECEIPT_FEATURE.into()],
+        );
         let ready = Arc::new(AtomicBool::new(false));
         let verification_reads = Arc::new(AtomicUsize::new(0));
         let (writes, mut written) = tokio::sync::mpsc::unbounded_channel();
@@ -732,7 +769,7 @@ async fn restarted_input_waits_for_its_transcript_and_is_written_once() {
         let fake = tokio::spawn(async move {
             let mut entered = false;
             let mut typed = false;
-            let mut hides_prompt = case == Case::Interrupt;
+            let mut hides_prompt = interrupt;
             while let Some((_, bytes)) = frames.recv().await {
                 let LinkMsg::Req { id, body, .. } = serde_json::from_slice(&bytes).unwrap() else { panic!("요청") };
                 let reply = match body {
@@ -740,6 +777,12 @@ async fn restarted_input_waits_for_its_transcript_and_is_written_once() {
                         let prompt = if typed { answer } else { "" };
                         let s = if hides_prompt {
                             "✻ Working… (1s · esc to interrupt)".to_string()
+                        } else if codex {
+                            if typed {
+                                format!("› {prompt}")
+                            } else {
+                                "› \x1b[2mAsk Codex to do anything\x1b[0m".into()
+                            }
                         } else {
                             format!("────────────────\n❯ {prompt}\n────────────────\n  ? for shortcuts")
                         };
@@ -753,8 +796,20 @@ async fn restarted_input_waits_for_its_transcript_and_is_written_once() {
                             ansi: s,
                         })
                     }
-                    AgentRequest::Chat { harness_session, .. } => {
-                        assert_eq!(harness_session.as_deref(), Some("11111111-2222-4333-8444-555555555555"));
+                    request @ (AgentRequest::Chat { .. } | AgentRequest::CodexResumeReceipt { .. }) => {
+                        let harness_session = match request {
+                            AgentRequest::Chat { harness_session, .. } => {
+                                assert!(!codex);
+                                harness_session
+                            }
+                            AgentRequest::CodexResumeReceipt { session, harness_session, .. } => {
+                                assert!(codex);
+                                assert_eq!(session, "s");
+                                Some(harness_session)
+                            }
+                            _ => unreachable!(),
+                        };
+                        assert_eq!(harness_session.as_deref(), Some(SESSION));
                         let receipt = |id: &str| ChatMessage {
                             id: Some(id.into()),
                             role: ChatRole::User,
@@ -777,6 +832,13 @@ async fn restarted_input_waits_for_its_transcript_and_is_written_once() {
                                         history = Some("previous".into());
                                         messages.push(receipt("file:0002"));
                                     }
+                                    1 if codex => fake_host.on_harness(
+                                        "m",
+                                        HarnessEvent {
+                                            harness_session: Some(SESSION.into()),
+                                            ..event("session_start", 5)
+                                        },
+                                    ),
                                     1 => {}
                                     _ => messages.push(receipt("file:0002")),
                                 }
@@ -801,8 +863,7 @@ async fn restarted_input_waits_for_its_transcript_and_is_written_once() {
                                 "idle"
                             }
                         };
-                        fake_host
-                            .on_harness("m", HarnessEvent { harness: "claude".into(), ..codex_event(activity, 4) });
+                        fake_host.on_harness("m", event(activity, 4));
                         writes.send(data.0).unwrap();
                         AgentResponse::Done
                     }
@@ -848,10 +909,10 @@ async fn restarted_input_waits_for_its_transcript_and_is_written_once() {
             );
             message
         } else {
-            if case == Case::Interrupt {
-                h.on_harness("m", HarnessEvent { harness: "claude".into(), ..codex_event("working", 2) });
+            if interrupt {
+                h.on_harness("m", event("working", 2));
             }
-            let mode = if case == Case::Interrupt { MessageMode::Interrupt } else { MessageMode::Queue };
+            let mode = if interrupt { MessageMode::Interrupt } else { MessageMode::Queue };
             h.thread_message("demo", &rec.id, answer.into(), mode, "device:fixture").await.unwrap()
         };
         let message_row = || {
@@ -864,19 +925,41 @@ async fn restarted_input_waits_for_its_transcript_and_is_written_once() {
         assert_eq!(message.state, DeliveryState::Queued);
         assert_eq!(message.input, Some(MessageInput::NotWritten));
         assert!(written.try_recv().is_err());
-        let mut session_start = codex_event("session_start", 3);
-        session_start.harness = "claude".into();
-        session_start.harness_session = Some("11111111-2222-4333-8444-555555555555".into());
-        h.on_harness("m", session_start);
+        if codex {
+            let events = h.db.input_events(Some("s"), None, 0).unwrap();
+            assert!(
+                events.iter().any(|e| e.id == message.id
+                    && e.event == "receipt_baseline_unavailable"
+                    && e.detail == "reason=HistoryMissing"),
+                "저장한 재개 ID로 이미 기록 조회를 시도해야 한다"
+            );
+            if case == Case::CodexResume {
+                let data = h.db.pending_deliveries("demo").unwrap().pop().unwrap().1;
+                let mut row: serde_json::Value = serde_json::from_str(&data).unwrap();
+                row["target"].as_object_mut().unwrap().remove("codex_resume_session").unwrap();
+                h.db.rec_put("messages", &message.id, "message_waiting", &row.to_string(), ("demo", &rec.id)).unwrap();
+            }
+        } else {
+            h.on_harness("m", HarnessEvent { harness_session: Some(SESSION.into()), ..event("session_start", 3) });
+        }
         h.pending_delivery_pass("demo").await;
         assert_eq!(h.db.pending_deliveries("demo").unwrap().len(), 1);
         assert!(written.try_recv().is_err());
 
         match case {
-            Case::ManualInput => {
-                conn.request(AgentRequest::Input { session: "s".into(), data: B64(b"manual".to_vec()) }).await.unwrap();
-                assert_eq!(written.try_recv().unwrap(), b"manual");
+            Case::ManualInput | Case::CodexManualInput => {
+                for bytes in [answer.as_bytes(), b"\r"] {
+                    conn.request(AgentRequest::Input { session: "s".into(), data: B64(bytes.to_vec()) }).await.unwrap();
+                    assert_eq!(written.try_recv().unwrap(), bytes);
+                }
             }
+            Case::CodexChangedSession => h.on_harness(
+                "m",
+                HarnessEvent {
+                    harness_session: Some("22222222-2222-4333-8444-555555555555".into()),
+                    ..event("session_start", 3)
+                },
+            ),
             Case::ChangedReport => {
                 h.update_rec("demo", &rec.id, |r| {
                     r.question_answer = None;
@@ -892,12 +975,16 @@ async fn restarted_input_waits_for_its_transcript_and_is_written_once() {
         h.pending_delivery_pass("demo").await;
         assert!(h.db.pending_deliveries("demo").unwrap().is_empty());
         match case {
-            Case::ManualInput | Case::ChangedReport | Case::Replaced => {
+            Case::ManualInput
+            | Case::ChangedReport
+            | Case::Replaced
+            | Case::CodexManualInput
+            | Case::CodexChangedSession => {
                 assert_eq!(message_row().input, Some(MessageInput::NotWritten));
-                assert_eq!(notice("question answer held").unwrap().id, waiting.id);
+                assert_eq!(notice(if card { "question answer held" } else { "message held" }).unwrap().id, waiting.id);
             }
-            Case::Card | Case::Message | Case::Interrupt => {
-                if case == Case::Interrupt {
+            Case::Card | Case::Message | Case::Interrupt | Case::CodexResume | Case::CodexInterrupt => {
+                if interrupt {
                     assert_eq!(written.try_recv().unwrap(), b"\x1b");
                 }
                 assert_eq!(written.try_recv().unwrap(), answer.as_bytes());

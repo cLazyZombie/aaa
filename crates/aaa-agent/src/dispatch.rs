@@ -326,23 +326,16 @@ impl Agent {
             } => {
                 let path =
                     self.chat_path(session.as_deref(), &harness, transcript.as_deref(), harness_session.as_deref());
-                tokio::task::spawn_blocking(move || {
-                    chat::read_path(&harness, path?, thinking, compact, commands, before.as_deref())
+                chat_page(move || chat::read_path(&harness, path?, thinking, compact, commands, before.as_deref()))
+                    .await
+            }
+            AgentRequest::CodexResumeReceipt { session, harness_session, transcript } => {
+                let me = self.clone();
+                chat_page(move || {
+                    let path = me.codex_resume_receipt_path(&session, &harness_session, transcript.as_deref())?;
+                    chat::read_path("codex", path, false, false, false, None)
                 })
                 .await
-                .map_err(|e| ErrorBody::new(ErrorCode::Internal, e.to_string()))
-                .and_then(|r| match r {
-                    Ok(page) => Ok(AgentResponse::Chat {
-                        truncated: page.before.is_some(),
-                        messages: page.messages,
-                        before: page.before,
-                        history: Some(page.history),
-                    }),
-                    Err(chat::Error::Missing) => {
-                        Ok(AgentResponse::Chat { truncated: false, messages: vec![], before: None, history: None })
-                    }
-                    Err(error) => Err(ErrorBody::new(ErrorCode::NotFound, error.to_string())),
-                })
             }
             AgentRequest::Harnesses => {
                 let cfg = self.threads_cfg.lock().unwrap().clone();
@@ -862,5 +855,22 @@ impl Agent {
             tracing::warn!(%session, "세션 폴더 삭제 실패: {e}");
         }
         Ok(AgentResponse::Done)
+    }
+}
+
+async fn chat_page(
+    read: impl FnOnce() -> Result<chat::Page, chat::Error> + Send + 'static,
+) -> Result<AgentResponse, ErrorBody> {
+    match tokio::task::spawn_blocking(read).await.map_err(|e| ErrorBody::new(ErrorCode::Internal, e.to_string()))? {
+        Ok(page) => Ok(AgentResponse::Chat {
+            truncated: page.before.is_some(),
+            messages: page.messages,
+            before: page.before,
+            history: Some(page.history),
+        }),
+        Err(chat::Error::Missing) => {
+            Ok(AgentResponse::Chat { truncated: false, messages: vec![], before: None, history: None })
+        }
+        Err(error) => Err(ErrorBody::new(ErrorCode::NotFound, error.to_string())),
     }
 }

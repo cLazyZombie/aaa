@@ -104,6 +104,25 @@ impl Agent {
         }
     }
 
+    pub(super) fn codex_resume_receipt_path(
+        &self,
+        session: &str,
+        id: &str,
+        transcript: Option<&str>,
+    ) -> Result<PathBuf, chat::Error> {
+        let spec = self.chat_spec(Some(session)).ok_or("재개 실행 기록을 읽지 못했다")?;
+        if spec.spec.harness.as_deref() != Some("codex")
+            || !spec.spec.argv.windows(2).any(|a| a[0] == "resume" && a[1] == id)
+        {
+            return Err("Codex 재개 실행의 대화 ID와 다르다".into());
+        }
+        let root = self.codex_root_for(Some(session));
+        if let Some(path) = transcript.and_then(|p| chat::codex_hint(&root, id, p)) {
+            return Ok(path);
+        }
+        chat::codex_resume_file(&root, id)
+    }
+
     /// 대화 기록 파일을 `CHAT_STAT_EVERY`마다 보고 바뀌면 host에 알린다(차이 목록 C3, herdr-web-ui `server/conversation-monitor.ts`
     /// `ConversationMonitor`). 켜면 지금 값을 한 번 보낸다. 경로는 찾았으면 `CHAT_RESOLVE_EVERY`, 아직 없으면
     /// `CHAT_MISSING_RESOLVE_EVERY`마다 다시 푼다(Codex 기록은 첫 턴 뒤에 생긴다). 파일이 사라지면 바로 다시 푼다

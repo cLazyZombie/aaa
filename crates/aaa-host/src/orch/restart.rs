@@ -564,6 +564,14 @@ impl Host {
         if !report_matches(&current) {
             return Err(err(ErrorCode::Conflict, "질문이나 세션이 바뀌었다. 카드를 다시 연다"));
         }
+        if current.launch.as_ref().is_some_and(|l| l.harness == "codex")
+            && !self.machine_feature(&current.machine_id, aaa_proto::CODEX_RESUME_RECEIPT_FEATURE)
+        {
+            return Err(err(
+                ErrorCode::Unavailable,
+                "그 머신 agent가 Codex 재개 수락 확인을 지원하지 않는다. agent를 갱신한다",
+            ));
+        }
         if current.launch.as_ref().is_some_and(|l| matches!(l.harness.as_str(), "claude" | "codex"))
             && !self.machine_feature(&current.machine_id, "chat_pages.v1")
         {

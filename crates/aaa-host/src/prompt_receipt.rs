@@ -18,24 +18,49 @@ struct ReceiptExecution {
     boot_id: String,
     harness: String,
     session: String,
+    resumed_codex: bool,
+}
+
+#[derive(Debug)]
+pub(crate) enum ReceiptUnavailable {
+    PaneMissing,
+    AgentStatusMissing,
+    ExecutionInactive,
+    UnsupportedHarness,
+    SessionMissing,
+    SessionChanged,
+    AgentDisconnected,
+    ChatUnsupported,
+    HistoryMissing,
+    UnexpectedResponse,
+    RequestFailed(aaa_proto::ErrorCode),
+    Timeout,
+    ExecutionChanged,
+    TranscriptChanged,
+    ConnectionChanged,
 }
 
 impl ReceiptExecution {
-    fn current(pane: &crate::PaneRt) -> Option<Self> {
-        let agent = pane.agent.as_ref()?;
-        if !pane.info.state.is_running()
-            || pane.kill_sent
-            || agent.activity == aaa_proto::AgentActivity::Exited
-            || !matches!(agent.harness.as_str(), "claude" | "codex")
-        {
-            return None;
+    fn current(pane: &crate::PaneRt, resume: Option<&str>) -> Result<Self, ReceiptUnavailable> {
+        use ReceiptUnavailable::*;
+        let agent = pane.agent.as_ref().ok_or(AgentStatusMissing)?;
+        if !pane.info.state.is_running() || pane.kill_sent || agent.activity == aaa_proto::AgentActivity::Exited {
+            return Err(ExecutionInactive);
         }
-        Some(Self {
+        if !matches!(agent.harness.as_str(), "claude" | "codex") {
+            return Err(UnsupportedHarness);
+        }
+        let session = agent.harness_session.as_deref();
+        if resume.is_some_and(|expected| agent.harness != "codex" || session.is_some_and(|id| id != expected)) {
+            return Err(SessionChanged);
+        }
+        Ok(Self {
             machine: pane.machine_id.clone(),
             generation: pane.info.started_at_ms,
             boot_id: pane.info.boot_id.clone(),
             harness: agent.harness.clone(),
-            session: agent.harness_session.clone()?,
+            session: session.or(resume).ok_or(SessionMissing)?.to_owned(),
+            resumed_codex: resume.is_some(),
         })
     }
 }
@@ -76,7 +101,13 @@ impl ReceiptProbe {
     }
 
     pub(crate) fn still_running(&self, host: &Host, pane: &str) -> bool {
-        host.inner.lock().unwrap().panes.get(pane).and_then(ReceiptExecution::current).as_ref() == Some(&self.execution)
+        host.inner.lock().unwrap().panes.get(pane).is_some_and(|pane| {
+            ReceiptExecution::current(pane, self.resume_session()).is_ok_and(|current| current == self.execution)
+        })
+    }
+
+    pub(crate) fn resume_session(&self) -> Option<&str> {
+        self.execution.resumed_codex.then_some(self.execution.session.as_str())
     }
 
     /// 대기열에서도 새 행의 식별자를 확인한다.
@@ -132,20 +163,31 @@ impl Host {
         mid: &str,
         pane: &str,
         deadline: tokio::time::Instant,
-    ) -> Option<ReceiptPage> {
+        resume: Option<&str>,
+    ) -> Result<ReceiptPage, ReceiptUnavailable> {
+        use ReceiptUnavailable::*;
         let (execution, transcript, conn) = {
             let inner = self.inner.lock().unwrap();
-            let pane = inner.panes.get(pane)?;
-            let execution = ReceiptExecution::current(pane)?;
-            let machine = inner.machines.get(mid)?;
-            if execution.machine != mid || !machine.features.iter().any(|f| f == "chat_pages.v1") {
-                return None;
+            let pane = inner.panes.get(pane).ok_or(PaneMissing)?;
+            let execution = ReceiptExecution::current(pane, resume)?;
+            if execution.machine != mid {
+                return Err(ExecutionChanged);
             }
-            (execution, pane.transcript.clone(), machine.conn.clone()?)
+            let machine = inner.machines.get(mid).ok_or(AgentDisconnected)?;
+            let feature = if resume.is_some() { aaa_proto::CODEX_RESUME_RECEIPT_FEATURE } else { "chat_pages.v1" };
+            if !machine.features.iter().any(|f| f == feature) {
+                return Err(ChatUnsupported);
+            }
+            (execution, pane.transcript.clone(), machine.conn.clone().ok_or(AgentDisconnected)?)
         };
-        let response = tokio::time::timeout_at(
-            deadline,
-            conn.request(AgentRequest::Chat {
+        let request = if let Some(session) = resume {
+            AgentRequest::CodexResumeReceipt {
+                session: pane.into(),
+                harness_session: session.into(),
+                transcript: transcript.clone(),
+            }
+        } else {
+            AgentRequest::Chat {
                 session: Some(pane.into()),
                 harness: execution.harness.clone(),
                 transcript: transcript.clone(),
@@ -154,27 +196,30 @@ impl Host {
                 compact: false,
                 commands: false,
                 before: None,
-            }),
-        )
-        .await;
-        match response {
-            Ok(Ok(AgentResponse::Chat { messages, history: Some(history), .. })) => {
-                // 응답을 기다리는 동안 실행이 바뀌면 옛 본문이 새 보내기를 수락하지 못한다.
-                let inner = self.inner.lock().unwrap();
-                let pane = inner.panes.get(pane)?;
-                let current = ReceiptExecution::current(pane);
-                let current_conn = inner.machines.get(mid)?.conn.as_ref()?;
-                (current.as_ref() == Some(&execution)
-                    && pane.transcript == transcript
-                    && current_conn.generation == conn.generation)
-                    .then_some(ReceiptPage { execution, history, messages })
             }
-            Ok(Err(error)) => {
-                tracing::debug!(code = ?error.code, "입력 수락 대화 기록 조회 실패");
-                None
-            }
-            Err(_) | Ok(Ok(_)) => None,
+        };
+        let response = tokio::time::timeout_at(deadline, conn.request(request)).await;
+        let (history, messages) = match response {
+            Ok(Ok(AgentResponse::Chat { messages, history: Some(history), .. })) => (history, messages),
+            Ok(Ok(AgentResponse::Chat { history: None, .. })) => return Err(HistoryMissing),
+            Ok(Ok(_)) => return Err(UnexpectedResponse),
+            Ok(Err(error)) => return Err(RequestFailed(error.code)),
+            Err(_) => return Err(Timeout),
+        };
+        // 응답을 기다리는 동안 실행이 바뀌면 옛 본문이 새 보내기를 수락하지 못한다.
+        let inner = self.inner.lock().unwrap();
+        let pane = inner.panes.get(pane).ok_or(PaneMissing)?;
+        if ReceiptExecution::current(pane, resume)? != execution {
+            return Err(ExecutionChanged);
         }
+        if pane.transcript != transcript {
+            return Err(TranscriptChanged);
+        }
+        let current = inner.machines.get(mid).and_then(|m| m.conn.as_ref()).ok_or(AgentDisconnected)?;
+        if current.generation != conn.generation {
+            return Err(ConnectionChanged);
+        }
+        Ok(ReceiptPage { execution, history, messages })
     }
 }
 
@@ -202,6 +247,7 @@ mod tests {
                 boot_id: "boot".into(),
                 harness: "codex".into(),
                 session: session.into(),
+                resumed_codex: false,
             },
             history: history.into(),
             messages,
