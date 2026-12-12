@@ -104,6 +104,12 @@ pub(super) fn follow_step(last: u64, seq: u64) -> FollowStep {
 }
 
 pub(super) fn render_event(e: &aaa_proto::FlowEvent) -> String {
+    // 이전 시작 사건도 일반 출력에서는 제목만 보인다. 원본과 JSON은 유지한다.
+    let detail = if e.kind == "thread_started" {
+        e.detail.split_once(" · 한도 초과로 시작 · 사용자 지시: ").map_or(e.detail.as_str(), |(title, _)| title)
+    } else {
+        &e.detail
+    };
     format!(
         "{}#{}\t{}\t{}\t{}\t{}{}\n",
         e.project,
@@ -111,7 +117,7 @@ pub(super) fn render_event(e: &aaa_proto::FlowEvent) -> String {
         e.kind,
         e.thread.clone().unwrap_or_default(),
         e.machine.clone().unwrap_or_default(),
-        e.detail,
+        detail,
         e.evidence.as_ref().map(|p| format!("\t({p})")).unwrap_or_default()
     )
 }

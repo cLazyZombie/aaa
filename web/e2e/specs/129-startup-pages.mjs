@@ -21,6 +21,7 @@ export default async function () {
           pane: null, questions: [], question_answer: null, question_draft: null, report_hash: null, report_copy_hash: null, acked_hash: null,
           work_dir: null, cwd: null, launch: null, resolve_pending: null, park: null, next: [], error: status === "failed" ? "시험 실패" : null,
           task_clean: { ...original.task_clean, followups: [], followup_revisions: [] } };
+        if (i === 2000) record.over_limit = { actor: "local:cli", at_ms: 1, user_request: "강제 시작 근거" };
         put.run(record.id, status, JSON.stringify(record));
       }
       const ask = db.prepare("INSERT INTO asks(project,id,kind,subject,done_ms,data) VALUES('demo',?,'request',?,?,?)");
@@ -68,12 +69,14 @@ export default async function () {
           await domIs(page, "보류·실패·끝난 작업 모두", () => ["t-3568", "t-3569", "t-2000"].every(id => document.querySelector(`[data-testid="project-thread-${id}"]`)));
           await page.getByRole('searchbox', { name: 'thread 거르기' }).fill('이전 작업 2000');
           assert.equal(await page.locator('[data-testid="all-threads"] [data-testid^="project-thread-"]').count(), 1);
+          assert.doesNotMatch(await page.getByTestId("project-thread-t-2000").innerText(), /한도 초과로 시작/);
           await page.evaluate(() => { location.hash = "thread=t-2000"; });
           await domIs(page, "선택 저장", () => sessionStorage.getItem("aaa:selection") === "thread:demo/t-2000");
           hold = Promise.withResolvers(); gates.push(hold);
           await page.goto(base);
           await domIs(page, "지난 선택도 먼저 복원", () => document.querySelector('.thread-view')?.textContent.includes("이전 작업 2000"));
           assert.equal(await page.locator('.app').getAttribute('data-threads-sync'), "0");
+          assert.doesNotMatch(await page.locator(".thread-view .t-hero").innerText(), /한도 초과로 시작|강제 시작 근거|local:cli/);
           hold.resolve();
           await domIs(page, "재방문 목록과 답변 색인", () => document.querySelector('.app')?.dataset.threadsSync === "1" && window.startupReads.filter(r => r.op === "asks").length > 0);
           assert.equal(await page.evaluate(() => window.startupReads.filter(r => r.op === "asks").length), 1, "연결 열림과 첫 사건의 중복 조회 없음");

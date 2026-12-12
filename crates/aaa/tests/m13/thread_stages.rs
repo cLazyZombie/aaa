@@ -153,11 +153,17 @@ fn explicit_over_limit_start_keeps_queue_waiting_and_requires_coordinator_user_r
     assert!(approved["over_limit"]["actor"].as_str().unwrap().starts_with("local:cli@"));
     assert_eq!(approved["over_limit"]["user_request"], reason);
     wait_queue(&w);
-    let plain = w.h.run(&["thread", "show", "demo", &approved_id]);
-    assert!(String::from_utf8_lossy(&plain.stdout).contains("한도 초과로 시작"));
+    for args in [&["thread", "show", "demo", &approved_id][..], &["thread", "list", "demo"], &["events", "demo"]] {
+        let plain = w.h.run(args);
+        assert!(plain.status.success(), "{args:?}: {}", String::from_utf8_lossy(&plain.stderr));
+        let text = String::from_utf8_lossy(&plain.stdout);
+        assert!(text.contains(&approved_id) && text.contains("채팅 강제"), "{args:?}: {text}");
+        assert!(!text.contains("한도 초과로 시작") && !text.contains(reason), "{args:?}: {text}");
+    }
     let events = w.h.ok(&["events", "demo"]);
     assert!(events["events"].as_array().unwrap().iter().any(|e| e["thread"] == approved_id
         && e["kind"] == "thread_started"
+        && e["detail"].as_str().unwrap().contains(reason)
         && e["actor"] == approved["over_limit"]["actor"]));
     w.lab.kill("host");
     w.spawn_host("host-over-limit-restored");

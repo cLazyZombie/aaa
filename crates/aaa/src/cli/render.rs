@@ -143,15 +143,6 @@ pub(super) fn render_thread(s: &mut String, t: &aaa_proto::ThreadView) {
     if t.auto_mode {
         let _ = writeln!(s, "auto mode: on (일반 질문 자동 판단 · 병합 준비되면 묻지 않고 착지 창)");
     }
-    if let Some(o) = &t.over_limit {
-        let _ = writeln!(
-            s,
-            "한도 초과로 시작: {} · {}{}",
-            o.actor,
-            o.at_ms,
-            o.user_request.as_ref().map(|r| format!(" · 사용자 지시: {r}")).unwrap_or_default()
-        );
-    }
     render_automation_origin(s, t);
     if let Some(p) = &t.park {
         render_park(s, t, p);

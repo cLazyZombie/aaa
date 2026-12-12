@@ -1,5 +1,4 @@
 import { ResponsibilityBadge } from "./ResponsibilityBadge";
-import { ThreadLimitBadge } from "./ThreadLimitBadge";
 import { ThreadAutoModeBadge } from "./ThreadAutoMode";
 import { ThreadStageBadge } from "./ThreadStageBadge";
 // 모든 thread(끝난 것까지, `#threads`). herdr-projects `popup.rs` `build`(Section::Threads)·`thread_line`·`group_color`(1f05c00)를 웹으로
@@ -173,7 +172,7 @@ function ProjectBody({
                 <button type="button" className={`project-threads-row is-${t.group}`} data-testid={`project-thread-${t.id}`} onClick={() => onThread(t)}>
                   <span className="project-threads-copy">
                     <span className="project-threads-name">
-                      <ResponsibilityBadge value={t.responsibility} /><ThreadStageBadge stage={t.stage} /><ThreadLimitBadge start={t.over_limit} /><ThreadAutoModeBadge on={t.auto_mode} />{t.id} · {t.title}
+                      <ResponsibilityBadge value={t.responsibility} /><ThreadStageBadge stage={t.stage} /><ThreadAutoModeBadge on={t.auto_mode} />{t.id} · {t.title}
                     </span>
                     <span className="project-threads-facts">{threadFacts(t, now)}</span>
                   </span>
