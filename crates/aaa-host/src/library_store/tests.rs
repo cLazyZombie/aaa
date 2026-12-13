@@ -305,7 +305,11 @@ fn repeated_path_in_one_version_never_rewrites_the_inode_shared_with_older_versi
     files.push(big);
     let meta = LibraryReportRow { project: "demo".into(), name: "week".into(), ..Default::default() };
     let next = lab.h.snapshot_report_version("demo", "week", "dup", &source, &files, None, &meta).unwrap();
-    assert_eq!(std::fs::metadata(&old).unwrap().modified().unwrap(), before, "앞 판의 파일을 제자리에서 다시 쓰지 않는다");
+    assert_eq!(
+        std::fs::metadata(&old).unwrap().modified().unwrap(),
+        before,
+        "앞 판의 파일을 제자리에서 다시 쓰지 않는다"
+    );
     assert_ne!(lab.key(&first, "media/big.bin"), lab.key(&next, "media/big.bin"));
     assert_eq!(std::fs::read(&old).unwrap().len(), lab.big);
 }
