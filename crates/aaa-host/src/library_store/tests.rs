@@ -313,3 +313,63 @@ fn repeated_path_in_one_version_never_rewrites_the_inode_shared_with_older_versi
     assert_ne!(lab.key(&first, "media/big.bin"), lab.key(&next, "media/big.bin"));
     assert_eq!(std::fs::read(&old).unwrap().len(), lab.big);
 }
+
+/// 배포 시점처럼 원장에는 살아 있고 폴더만 보관함 밖에 있는 판이 있어도 사용량·미리 보기·정리 회차가 멈추지 않는다.
+/// 판 수 상한이 켜져 있으면 되돌리기 전에 상한 밖 판의 원장·목록이 지워지고, 되돌리기는 남은 판만 가져온다.
+#[tokio::test]
+async fn moved_out_versions_do_not_break_usage_or_retention_and_cap_zero_keeps_them_for_restore() {
+    for cap in [2u64, 0] {
+        let lab = Lab::new(cap, 20 * 1024);
+        let h = &lab.h;
+        let dir = lab.dir();
+        let source = dir.join("library/t-0001");
+        std::fs::create_dir_all(&source).unwrap();
+        let mut rec =
+            crate::orch::ThreadRec::starting("demo", "결과", "mac-a", "fake", Role::Worker, ThreadKind::Dir, 1);
+        rec.id = "t-0001".into();
+        h.db.thread_import("demo", &rec.id, "open", &serde_json::to_string(&rec).unwrap()).unwrap();
+        let files = vec![LibraryFile {
+            path: "result.md".into(),
+            size: 4,
+            on_agent: false,
+            mime: String::new(),
+            kind: Default::default(),
+        }];
+        let mut ids = Vec::new();
+        for (i, byte) in b"ABCDE".iter().copied().enumerate() {
+            std::fs::write(source.join("result.md"), vec![byte; 4]).unwrap();
+            let meta = LibraryReportRow {
+                project: "demo".into(),
+                name: rec.id.clone(),
+                updated: 1 + i as u64,
+                from_thread: Some(rec.id.clone()),
+                ..Default::default()
+            };
+            ids.push(
+                h.snapshot_report_version("demo", &rec.id, &format!("rev{i}"), &source, &files, None, &meta).unwrap(),
+            );
+        }
+        std::fs::write(manifest_path(&dir, &rec.id), serde_json::to_vec(&files).unwrap()).unwrap();
+        // 최신 판 하나만 남기고 옮긴다(t-2872 overflow와 같은 꼴).
+        let overflow = lab.root.join("overflow");
+        std::fs::create_dir(&overflow).unwrap();
+        for id in &ids[..4] {
+            std::fs::rename(dir.join("library").join(id), overflow.join(id)).unwrap();
+        }
+        let now = aaa_common::util::now_ms();
+        h.library_usage().unwrap();
+        h.library_prune_preview(None, None, now).unwrap();
+        let FrontResponse::LibraryPruned { removed } = h.library_retention_pass_at(now).unwrap() else { panic!() };
+        let done = h.library_restore("demo", overflow.to_str().unwrap(), false).unwrap();
+        if cap == 2 {
+            // 최신 2판(ids[4]·ids[3]) 밖의 옮긴 판은 회차가 지워 되돌리지 않는다.
+            assert_eq!(removed.len(), 3, "{removed:?}");
+            assert_eq!(done.restored, vec![ids[3].clone()]);
+            assert!(!manifest_path(&dir, &ids[0]).exists());
+        } else {
+            assert!(removed.is_empty(), "{removed:?}");
+            assert_eq!(done.restored, ids[..4].to_vec());
+        }
+        assert!(overflow.join(&ids[0]).join("result.md").is_file(), "원본은 지우지 않는다");
+    }
+}
