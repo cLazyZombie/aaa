@@ -1,4 +1,39 @@
 #[test]
+fn message_output_shows_delivery_state_before_mode() {
+    use super::{FrontResponse, render_front};
+    use aaa_proto::{DeliveryState, MessageInput, MessageMode, MessageView};
+
+    for (state, mode, input, expected) in [
+        (
+            DeliveryState::Accepted,
+            MessageMode::Queue,
+            Some(MessageInput::Submitted),
+            "수락됨 · 전송 방식: Queue · Enter 입력됨",
+        ),
+        (DeliveryState::Queued, MessageMode::Queue, None, "전달 대기 · 전송 방식: Queue"),
+        (
+            DeliveryState::Unknown,
+            MessageMode::Interrupt,
+            Some(MessageInput::EnterUnconfirmed),
+            "수락 확인 못함 · 전송 방식: Interrupt · Enter 쓰기 확인 못함",
+        ),
+        (DeliveryState::Unknown, MessageMode::Queue, None, "수락 확인 못함 · 전송 방식: Queue"),
+    ] {
+        let response = FrontResponse::Message(MessageView {
+            id: "m-1000".into(),
+            project: "demo".into(),
+            thread: "t-1000".into(),
+            state,
+            mode,
+            input,
+            text: "다음 작업".into(),
+            created_at_ms: 1,
+        });
+        assert_eq!(render_front(&response), format!("demo/t-1000 메시지 m-1000: {expected}\n"));
+    }
+}
+
+#[test]
 fn verify_uses_a_common_entry_and_preserves_explicit_command_arguments() {
     use super::*;
     let cli = Cli::try_parse_from(["aaa", "verify"]).unwrap();

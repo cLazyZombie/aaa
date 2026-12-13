@@ -959,10 +959,16 @@ pub(super) fn render_front(r: &FrontResponse) -> String {
         }
         FrontResponse::Question(q) => render_question(&mut s, q),
         FrontResponse::Message(m) => {
-            let _ = write!(s, "{}/{} 메시지 {}: {:?} ({:?})", m.project, m.thread, m.id, m.state, m.mode);
-            if m.state == aaa_proto::DeliveryState::Queued {
-                s.push_str(" · 전달 대기");
-            } else if let Some(input) = m.input {
+            use aaa_proto::DeliveryState;
+            let state = match m.state {
+                DeliveryState::Accepted => "수락됨",
+                DeliveryState::Queued => "전달 대기",
+                DeliveryState::Unknown => "수락 확인 못함",
+            };
+            let _ = write!(s, "{}/{} 메시지 {}: {state} · 전송 방식: {:?}", m.project, m.thread, m.id, m.mode);
+            if m.state != DeliveryState::Queued
+                && let Some(input) = m.input
+            {
                 let _ = write!(s, " · {}", input.label());
             }
             s.push('\n');

@@ -682,7 +682,10 @@ macOS에서는 OS Keychain을 찾기 위해 host의 HOME을 보존한다. Claude
 
 ## 메시지 수락 확인
 
-thread 메시지에는 PTY 입력 단계와 harness 수락 상태가 따로 표시된다. 「Enter 입력됨」은 PTY 쓰기 확인이다.
+`aaa thread message`는 「수락됨」·「전달 대기」·「수락 확인 못함」 가운데 현재 상태를 먼저 표시한다.
+「수락됨」은 harness가 메시지를 받았다는 뜻이다. `Queue`는 기본 전송 방식이고, `Interrupt`는 작업 중이면 먼저 멈추고 보내는 방식이다.
+기존 CLI 문구를 읽는 자동화는 `aaa --json thread message`의 `state`와 `mode`를 읽는다.
+PTY 입력 단계도 따로 표시된다. 「Enter 입력됨」은 PTY 쓰기 확인이다.
 「메시지 수락 확인 못함」이면 먼저 입력창을 본다. 「본문 입력됨 · Enter 미전송」 또는 「Enter 쓰기 확인 못함」인 경우,
 보내려던 본문만 입력창에 그대로 남아 있는지 확인하고 Enter만 누를 수 있다. 본문을 자동으로 다시 보내지 않는다.
 
