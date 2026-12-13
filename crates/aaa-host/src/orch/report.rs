@@ -388,142 +388,227 @@ impl Host {
                 });
                 false
             });
-            let lib_root = dir.join("library");
-            let tmp = lib_root.join(format!(".{id}.tmp-{}", aaa_common::util::new_id()));
+            let check_artifacts = self.machine_feature(&rec.machine_id, aaa_proto::ARTIFACT_FEATURE);
             let mut sandbox_notes = Vec::new();
             let mut secret_notes = Vec::new();
-            let mut failed_files = Vec::new();
-            let check_artifacts = self.machine_feature(&rec.machine_id, aaa_proto::ARTIFACT_FEATURE);
-            let fetch = async {
-                std::fs::create_dir_all(&tmp).map_err(internal)?;
-                for f in &snap.files {
-                    let target = tmp.join(&f.path);
-                    let received = async {
-                        std::fs::create_dir_all(target.parent().unwrap()).map_err(internal)?;
-                        let mut out = Vec::with_capacity(f.size as usize);
-                        // manifest가 해시한 길이만 받는다. 실행 중인 로그의 뒤쪽 append를 섞지 않는다.
-                        while (out.len() as u64) < f.size {
-                            let ask = (f.size - out.len() as u64).min(512 * 1024) as u32;
-                            let request = if transfer {
-                                AgentRequest::ReportFileRead {
-                                    work_dir: work_dir.clone(),
-                                    path: f.path.clone(),
-                                    offset: out.len() as u64,
-                                    len: ask,
-                                }
-                            } else {
-                                AgentRequest::FileRead {
-                                    work_dir: work_dir.clone(),
-                                    path: f.path.clone(),
-                                    offset: out.len() as u64,
-                                    len: ask,
-                                }
-                            };
-                            let (data, eof) = match conn.request(request).await? {
-                                AgentResponse::ReportFileChunk { data, eof } if transfer => (data, eof),
-                                AgentResponse::FileChunk { data, eof } if !transfer => (data, eof),
-                                _ => return Err(internal("library 전송 응답이 아니다")),
-                            };
-                            if data.0.len() > ask as usize {
-                                return Err(internal("요청 범위를 넘는 library 응답"));
-                            }
-                            out.extend_from_slice(&data.0);
-                            if eof || data.0.is_empty() {
-                                break;
-                            }
+            let mut failures: Vec<String> = Vec::new();
+            let mut version_created = false;
+            let mut version_failure = None;
+            let changed;
+            let old_manifest;
+            // agent 원본을 manifest가 해시한 길이만큼 읽고 hash를 대조한다(쓰지 않는다).
+            let read_file = async |f: &aaa_proto::LibFile| -> Result<Vec<u8>, ErrorBody> {
+                let mut out = Vec::with_capacity(f.size as usize);
+                // manifest가 해시한 길이만 받는다. 실행 중인 로그의 뒤쪽 append를 섞지 않는다.
+                while (out.len() as u64) < f.size {
+                    let ask = (f.size - out.len() as u64).min(512 * 1024) as u32;
+                    let request = if transfer {
+                        AgentRequest::ReportFileRead {
+                            work_dir: work_dir.clone(),
+                            path: f.path.clone(),
+                            offset: out.len() as u64,
+                            len: ask,
                         }
-                        if out.len() as u64 != f.size || hex::encode(sha2::Sha256::digest(&out)) != f.sha256 {
-                            return Err(internal(format!("{}: 받는 동안 바뀌었다(hash 다름)", f.path)));
+                    } else {
+                        AgentRequest::FileRead {
+                            work_dir: work_dir.clone(),
+                            path: f.path.clone(),
+                            offset: out.len() as u64,
+                            len: ask,
                         }
-                        // 원본 hash 대조가 끝난 파일 전체로 종류를 판정한다.
-                        let (out, warning) = crate::report_copy::prepare(&f.path, &out);
-                        std::fs::write(&target, &out).map_err(internal)?;
-                        if let Some(warning) = warning {
-                            secret_notes.push(warning);
-                        }
-                        if let Some(note) = crate::report_sandbox::warning(&f.path, &out) {
-                            sandbox_notes.push(note);
-                        }
-                        Ok::<(), ErrorBody>(())
+                    };
+                    let (data, eof) = match conn.request(request).await? {
+                        AgentResponse::ReportFileChunk { data, eof } if transfer => (data, eof),
+                        AgentResponse::FileChunk { data, eof } if !transfer => (data, eof),
+                        _ => return Err(internal("library 전송 응답이 아니다")),
+                    };
+                    if data.0.len() > ask as usize {
+                        return Err(internal("요청 범위를 넘는 library 응답"));
                     }
-                    .await;
-                    if let Err(e) = received {
-                        failed_files.push((f.clone(), e.message));
-                        // 이전 검증 사본은 보존하되 새 manifest·불변 판에는 넣지 않는다.
-                        aaa_common::diagnostic::ignored(
-                            std::fs::remove_file(&target),
-                            "정리 실패가 본 작업의 결과를 덮지 않게 한다",
-                        );
-                        if let Ok((previous, _)) = crate::library::local_file(&dir, id, &f.path) {
-                            std::fs::create_dir_all(target.parent().unwrap()).map_err(internal)?;
-                            std::fs::copy(previous, &target).map_err(internal)?;
-                        }
+                    out.extend_from_slice(&data.0);
+                    if eof || data.0.is_empty() {
+                        break;
                     }
                 }
-                Ok(())
-            }
-            .await;
-            if let Err(e) = fetch {
-                aaa_common::diagnostic::ignored(
-                    std::fs::remove_dir_all(&tmp),
-                    "정리 실패가 본 작업의 결과를 덮지 않게 한다",
-                );
-                return Err(e);
-            }
-            let mut failures: Vec<String> = failed_files.iter().map(|(_, reason)| reason.clone()).collect();
-            snap.files.retain(|f| !failed_files.iter().any(|(failed, _)| failed.path == f.path));
-            snap.skipped.extend(failed_files.into_iter().map(|(f, reason)| aaa_proto::Skipped {
-                path: f.path,
-                reason,
-                lazy_size: Some(f.size),
-            }));
-            let dest = lib_root.join(id);
-            let old_manifest = std::fs::read(crate::library::manifest_path(&dir, id))
-                .inspect_err(|error| {
-                    aaa_common::diagnostic::observe(error, "선택 자료를 읽지 못해 기존 fallback을 쓴다")
-                })
-                .ok();
-            let same_files = same_tree(&tmp, &dest);
-            if dest.exists() {
-                std::fs::remove_dir_all(&dest).map_err(internal)?;
-            }
-            std::fs::rename(&tmp, &dest).map_err(internal)?;
-            crate::library::write_manifest(&dir, id, &snap).map_err(internal)?;
-            let changed = !same_files
-                || std::fs::read(crate::library::manifest_path(&dir, id))
+                if out.len() as u64 != f.size || hex::encode(sha2::Sha256::digest(&out)) != f.sha256 {
+                    return Err(internal(format!("{}: 받는 동안 바뀌었다(hash 다름)", f.path)));
+                }
+                Ok(out)
+            };
+            let stop = self.library_space_stop(project);
+            // 정지선 아래여도 이미 받은 판과 같은 보고·같은 첨부면 쓸 것이 없다: 메모리에서만 대조하고 성공으로 둔다.
+            let unchanged = match &stop {
+                Some(_)
+                    if rec.report_hash.as_ref() == Some(&snap.hash)
+                        && rec.copy.as_deref() != Some("failed")
+                        && !crate::report_mark::report_version_pending(&rec)
+                        && self.thread_report_id(project, id, Some(&snap.hash)).is_some() =>
+                {
+                    async {
+                        // 사본 목록의 경로·크기·agent 보관이 같고, 파일마다 가린 뒤 바이트가 지금 사본과 같아야 한다.
+                        let key = |p: &str, size: u64, on_agent: bool| (p.to_string(), size, on_agent);
+                        let mut want: Vec<_> = snap.files.iter().map(|f| key(&f.path, f.size, false)).collect();
+                        want.extend(
+                            snap.skipped.iter().filter_map(|s| s.lazy_size.map(|size| key(&s.path, size, true))),
+                        );
+                        let mut have: Vec<_> =
+                            self.manifest(&dir, id).iter().map(|f| key(&f.path, f.size, f.on_agent)).collect();
+                        want.sort();
+                        have.sort();
+                        if want != have {
+                            return false;
+                        }
+                        for f in &snap.files {
+                            let Ok(out) = read_file(f).await else {
+                                return false;
+                            };
+                            let (out, _) = crate::report_copy::prepare(&f.path, &out);
+                            let Ok((path, _)) = crate::library::local_file(&dir, id, &f.path) else {
+                                return false;
+                            };
+                            if std::fs::read(path).ok().as_deref() != Some(out.as_ref()) {
+                                return false;
+                            }
+                        }
+                        true
+                    }
+                    .await
+                }
+                _ => false,
+            };
+            if let Some(stop) = stop.filter(|_| !unchanged) {
+                // 보관함 볼륨이 정지선 아래다(t-2923). 받을 첨부가 있는 보고의 질문·검수 카드는 새 자료 없이 열면
+                // 옛 그림으로 답하게 되므로 보고 전체를 보류한다.
+                if !snap.files.is_empty()
+                    && !crate::report_mark::questions(&String::from_utf8_lossy(&snap.report.0)).is_empty()
+                {
+                    return Err(err(
+                        ErrorCode::Unavailable,
+                        format!("질문 자료를 받을 공간이 없어 보고를 보류한다: {stop}"),
+                    ));
+                }
+                // 그 밖의 보고는 첨부를 받지 않고 최신 사본·manifest·판을 그대로 둔 채 본문만 갱신한다.
+                // 판 보존 실패로 남겨 여유가 생기면 다음 회수가 다시 쓴다.
+                let note = format!("{}: {}", crate::report_mark::VERSION_COPY_FAILED, stop);
+                failures.push(note.clone());
+                version_failure = Some(note);
+                changed = false;
+                // 첫 보고면 아직 사본 목록이 없다. 빈 목록을 두어 링크·본문 갱신을 잇고 첨부는 다음 회수에 받는다.
+                let manifest = crate::library::manifest_path(&dir, id);
+                if manifest.is_file() {
+                    old_manifest = Some(Vec::new());
+                } else {
+                    write_atomic(&manifest, b"[]").map_err(internal)?;
+                    old_manifest = None;
+                }
+            } else if unchanged {
+                changed = false;
+                old_manifest = Some(Vec::new());
+            } else {
+                let lib_root = dir.join("library");
+                let tmp = lib_root.join(format!(".{id}.tmp-{}", aaa_common::util::new_id()));
+                let mut failed_files = Vec::new();
+                let fetch = async {
+                    std::fs::create_dir_all(&tmp).map_err(internal)?;
+                    for f in &snap.files {
+                        let target = tmp.join(&f.path);
+                        let received = async {
+                            std::fs::create_dir_all(target.parent().unwrap()).map_err(internal)?;
+                            let out = read_file(f).await?;
+                            // 원본 hash 대조가 끝난 파일 전체로 종류를 판정한다.
+                            let (out, warning) = crate::report_copy::prepare(&f.path, &out);
+                            std::fs::write(&target, &out).map_err(internal)?;
+                            if let Some(warning) = warning {
+                                secret_notes.push(warning);
+                            }
+                            if let Some(note) = crate::report_sandbox::warning(&f.path, &out) {
+                                sandbox_notes.push(note);
+                            }
+                            Ok::<(), ErrorBody>(())
+                        }
+                        .await;
+                        if let Err(e) = received {
+                            failed_files.push((f.clone(), e.message));
+                            // 이전 검증 사본은 보존하되 새 manifest·불변 판에는 넣지 않는다.
+                            aaa_common::diagnostic::ignored(
+                                std::fs::remove_file(&target),
+                                "정리 실패가 본 작업의 결과를 덮지 않게 한다",
+                            );
+                            if let Ok((previous, _)) = crate::library::local_file(&dir, id, &f.path) {
+                                std::fs::create_dir_all(target.parent().unwrap()).map_err(internal)?;
+                                std::fs::copy(previous, &target).map_err(internal)?;
+                            }
+                        }
+                    }
+                    Ok(())
+                }
+                .await;
+                if let Err(e) = fetch {
+                    aaa_common::diagnostic::ignored(
+                        std::fs::remove_dir_all(&tmp),
+                        "정리 실패가 본 작업의 결과를 덮지 않게 한다",
+                    );
+                    return Err(e);
+                }
+                failures = failed_files.iter().map(|(_, reason)| reason.clone()).collect();
+                snap.files.retain(|f| !failed_files.iter().any(|(failed, _)| failed.path == f.path));
+                snap.skipped.extend(failed_files.into_iter().map(|(f, reason)| aaa_proto::Skipped {
+                    path: f.path,
+                    reason,
+                    lazy_size: Some(f.size),
+                }));
+                let dest = lib_root.join(id);
+                old_manifest = std::fs::read(crate::library::manifest_path(&dir, id))
                     .inspect_err(|error| {
                         aaa_common::diagnostic::observe(error, "선택 자료를 읽지 못해 기존 fallback을 쓴다")
                     })
-                    .ok()
-                    != old_manifest;
-            let mut version_created = false;
-            let mut version_failure = None;
-            if rec.report_hash.as_ref() != Some(&snap.hash)
-                || changed
-                || self.thread_report_id(project, id, Some(&snap.hash)).is_none()
-                || crate::report_mark::report_version_pending(&rec)
-            {
-                let files = self.manifest(&dir, id);
-                let meta = crate::db::LibraryReportRow {
-                    project: project.into(),
-                    name: id.into(),
-                    updated: aaa_common::util::now_ms(),
-                    from_thread: Some(id.into()),
-                    ..self.db.library_report(project, id).map_err(internal)?.unwrap_or_default()
-                };
-                match self.snapshot_report_version(project, id, &snap.hash, &dest, &files, Some(&snap.report.0), &meta)
+                    .ok();
+                let same_files = same_tree(&tmp, &dest);
+                if dest.exists() {
+                    std::fs::remove_dir_all(&dest).map_err(internal)?;
+                }
+                std::fs::rename(&tmp, &dest).map_err(internal)?;
+                crate::library::write_manifest(&dir, id, &snap).map_err(internal)?;
+                changed = !same_files
+                    || std::fs::read(crate::library::manifest_path(&dir, id))
+                        .inspect_err(|error| {
+                            aaa_common::diagnostic::observe(error, "선택 자료를 읽지 못해 기존 fallback을 쓴다")
+                        })
+                        .ok()
+                        != old_manifest;
+                if rec.report_hash.as_ref() != Some(&snap.hash)
+                    || changed
+                    || self.thread_report_id(project, id, Some(&snap.hash)).is_none()
+                    || crate::report_mark::report_version_pending(&rec)
                 {
-                    Ok(_) => version_created = true,
-                    Err(e) => {
-                        // 판 보존의 실패도 첨부 전송 실패처럼 기록한다. 최신 본문·단계·ack 처리는
-                        // 계속하고, 불완전한 r 판은 snapshot_report_version이 공개하지 않는다.
-                        let note = format!("{}: {}", crate::report_mark::VERSION_COPY_FAILED, e.message);
-                        failures.insert(0, note.clone());
-                        version_failure = Some(note);
+                    let files = self.manifest(&dir, id);
+                    let meta = crate::db::LibraryReportRow {
+                        project: project.into(),
+                        name: id.into(),
+                        updated: aaa_common::util::now_ms(),
+                        from_thread: Some(id.into()),
+                        ..self.db.library_report(project, id).map_err(internal)?.unwrap_or_default()
+                    };
+                    match self.snapshot_report_version(
+                        project,
+                        id,
+                        &snap.hash,
+                        &dest,
+                        &files,
+                        Some(&snap.report.0),
+                        &meta,
+                    ) {
+                        Ok(_) => version_created = true,
+                        Err(e) => {
+                            // 판 보존의 실패도 첨부 전송 실패처럼 기록한다. 최신 본문·단계·ack 처리는
+                            // 계속하고, 불완전한 r 판은 snapshot_report_version이 공개하지 않는다.
+                            let note = format!("{}: {}", crate::report_mark::VERSION_COPY_FAILED, e.message);
+                            failures.insert(0, note.clone());
+                            version_failure = Some(note);
+                        }
                     }
                 }
             }
-
             if changed || old_manifest.is_none() || version_created {
                 // 보고서 화면 「작업 보고」(plan §8.256)
                 self.reports_bump();

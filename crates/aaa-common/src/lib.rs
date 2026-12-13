@@ -9,6 +9,7 @@ pub mod codex_hooks;
 pub mod conn;
 pub mod diagnostic;
 pub mod diff;
+pub mod file_space;
 pub mod front;
 pub mod git_watch;
 pub mod github;

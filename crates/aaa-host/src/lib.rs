@@ -79,6 +79,7 @@ mod library_inventory;
 mod library_links;
 mod library_publish;
 mod library_retention;
+mod library_store;
 mod library_upload;
 mod lifecycle;
 pub mod link;
@@ -443,6 +444,9 @@ pub struct Host {
     pub(crate) post_gate: std::sync::Mutex<()>,
     #[cfg(test)]
     post_link_barrier: Mutex<Option<Arc<std::sync::Barrier>>>,
+    /// 시험이 보관함 볼륨 여유를 정한다(t-2923).
+    #[cfg(test)]
+    pub(crate) library_free_override: Mutex<Option<u64>>,
     deployment_gate: std::sync::Mutex<()>,
     deploy_artifact_gate: tokio::sync::RwLock<()>,
     rollout_gate: tokio::sync::Mutex<()>,
@@ -755,6 +759,9 @@ impl Host {
             post_gate: std::sync::Mutex::new(()),
             #[cfg(test)]
             post_link_barrier: Mutex::new(None),
+            // 시험은 실행 머신의 디스크 여유와 상관없이 기준 위에서 시작한다(여유 시험만 값을 바꾼다).
+            #[cfg(test)]
+            library_free_override: Mutex::new(Some(u64::MAX)),
             deployment_gate: std::sync::Mutex::new(()),
             deploy_artifact_gate: tokio::sync::RwLock::new(()),
             rollout_gate: tokio::sync::Mutex::new(()),

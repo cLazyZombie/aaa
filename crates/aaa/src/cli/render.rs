@@ -1295,7 +1295,29 @@ pub(super) fn render_front(r: &FrontResponse) -> String {
                 let _ = writeln!(s, "정리 예정 {}/{} · {}B · {}", r.project, r.name, r.size, r.reason);
             }
             if plan.max_size > 0 && plan.protected_size > plan.max_size {
-                let _ = writeln!(s, "경고: 보호 사본 {}B만으로 상한을 넘었다. 삭제하지 않는다", plan.protected_size);
+                let _ = writeln!(
+                    s,
+                    "경고: 보호 사본 {}B만으로 상한을 넘었다. 보호 밖 사본을 오래된 것부터 정리한다",
+                    plan.protected_size
+                );
+            }
+        }
+        FrontResponse::LibraryCompacted(c) => {
+            let _ = writeln!(
+                s,
+                "{}판 {}개 · 하드링크 {}개 {}B · 이미 공유 {}개 · 복사 {}B",
+                if c.dry_run { "미리 보기: " } else { "" },
+                c.versions,
+                c.linked_files,
+                c.linked_bytes,
+                c.shared_files,
+                c.copied_bytes
+            );
+            for id in &c.restored {
+                let _ = writeln!(s, "{} {id}", if c.dry_run { "되돌릴 판" } else { "되돌림" });
+            }
+            for skip in &c.skipped {
+                let _ = writeln!(s, "건너뜀 {}: {}", skip.name, skip.reason);
             }
         }
         FrontResponse::LibraryRotated => {
@@ -1327,7 +1349,10 @@ pub(super) fn render_front(r: &FrontResponse) -> String {
                 if *max_days == 0 { "꺼짐".into() } else { format!("{max_days}일") }
             );
             if *max_size > 0 && protected_size > max_size {
-                let _ = writeln!(s, "경고: 보호 사본 {protected_size}B만으로 상한을 넘었다. 자동 삭제하지 않는다");
+                let _ = writeln!(
+                    s,
+                    "경고: 보호 사본 {protected_size}B만으로 상한을 넘었다. 보호 밖 사본을 오래된 것부터 정리한다"
+                );
             }
         }
         FrontResponse::LibraryLink(l) => {

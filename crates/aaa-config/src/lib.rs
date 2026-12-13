@@ -389,6 +389,16 @@ pub struct ProjectsSection {
     /// host 사본의 합계 상한(MiB). 실시간 원본 제외. 0 또는 빈 문자열이면 용량 정리를 끈다.
     #[serde(deserialize_with = "retention_limit")]
     pub library_max_mb: u64,
+    /// 진행 중 thread가 남기는 최신 보고 판 수. 답한 질문·살아 있는 공유 링크·완료 첨부·보관함이 가리키는 판은 따로 남긴다.
+    /// 0 또는 빈 문자열이면 진행 중 thread의 판을 모두 남긴다(사용자 12-14 q-7645 A: 20판).
+    #[serde(deserialize_with = "retention_limit")]
+    pub library_thread_versions: u64,
+    /// 보관함 볼륨의 여유가 이만큼(MiB) 아래면 inbox에 경고한다. 0 또는 빈 문자열이면 끈다(q-7646 A: 20GiB).
+    #[serde(deserialize_with = "retention_limit")]
+    pub library_free_warn_mb: u64,
+    /// 보관함 볼륨의 여유가 이만큼(MiB) 아래면 새 보고 판·첨부 사본을 쓰지 않는다. 0 또는 빈 문자열이면 끈다(q-7646 A: 5GiB).
+    #[serde(deserialize_with = "retention_limit")]
+    pub library_free_stop_mb: u64,
     /// brief에 넣을 memory(MEMORY.md + memory/*.md) 글자 수 상한
     pub brief_memory_chars: usize,
     /// host ticker 주기(초). 사건이 오면 주기를 기다리지 않고 바로 돈다.
@@ -453,6 +463,9 @@ impl Default for ProjectsSection {
             library_copy_mb: 200,
             library_max_days: 30,
             library_max_mb: 20 * 1024,
+            library_thread_versions: 20,
+            library_free_warn_mb: 20 * 1024,
+            library_free_stop_mb: 5 * 1024,
             brief_memory_chars: 32_000,
             tick_secs: 15,
             nudge_idle_secs: 3,
@@ -921,6 +934,8 @@ fn validate_host(c: &HostConfig) -> Vec<Invalid> {
     for (name, value, unit) in [
         ("library_max_days", c.projects.library_max_days, 86_400_000u64),
         ("library_max_mb", c.projects.library_max_mb, 1024 * 1024u64),
+        ("library_free_warn_mb", c.projects.library_free_warn_mb, 1024 * 1024u64),
+        ("library_free_stop_mb", c.projects.library_free_stop_mb, 1024 * 1024u64),
     ] {
         if value.checked_mul(unit).is_none() {
             out.push(Invalid {

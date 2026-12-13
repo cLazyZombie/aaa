@@ -405,6 +405,8 @@ impl Host {
             }
             None => None,
         };
+        // 정지선 아래면 사본을 쓰기 전에 거부한다(t-2923). 판 보존도 같은 검사를 한다.
+        self.library_space_check(project)?;
         let library = dir.join("library");
         std::fs::create_dir_all(&library).map_err(io_error)?;
         let dest = library.join(name);

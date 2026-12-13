@@ -702,7 +702,7 @@ impl Host {
         }
     }
 
-    fn ask_save(&self, project: &str, r: &AskRecord) {
+    pub(crate) fn ask_save(&self, project: &str, r: &AskRecord) {
         match self.db.ask_put(project, r) {
             Ok(()) => self.asks_bump(),
             Err(e) => tracing::warn!("답한 것 기록을 남기지 못했다: {e:#}"),

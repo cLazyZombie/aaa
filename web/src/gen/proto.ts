@@ -1841,7 +1841,7 @@ from_thread?: string, } | { "op": "library_archive", reports: Array<LibraryRef>,
 /**
  * 0.2의 t- 이름을 새 thread id와 구분해 가져올 때 쓴다.
  */
-prefix: string, } | { "op": "library_prune", project: string | null, older_than_days: number, } | { "op": "library_prune_preview", project: string | null, older_than_days: number | null, } | { "op": "library_rotate" } | { "op": "library_upload_publish", project?: string, upload: string, name: string, files: number, to_user: boolean, title?: string, } | { "op": "record_search", query: RecordSearchQuery, } | { "op": "record_open", project: string, key: string, offset?: number, } | { "op": "library_reports", project: string | null, } | { "op": "library_read", project?: string, name: string, path: string, offset: number, } | { "op": "library_open", project?: string, name: string, } | { "op": "library_resolve", project?: string, cap: string, } | { "op": "library_usage" } | { "op": "library_retention" } | { "op": "library_retention_set", max_days: number, max_mb: number, expected: string, } | { "op": "thread_ack", project?: string, thread: string, } | { "op": "thread_resolve", project?: string, thread: string, keep_worktree: boolean,
+prefix: string, } | { "op": "library_prune", project: string | null, older_than_days: number, } | { "op": "library_compact", project: string | null, dry_run: boolean, } | { "op": "library_restore", project?: string, source: string, dry_run: boolean, } | { "op": "library_prune_preview", project: string | null, older_than_days: number | null, } | { "op": "library_rotate" } | { "op": "library_upload_publish", project?: string, upload: string, name: string, files: number, to_user: boolean, title?: string, } | { "op": "record_search", query: RecordSearchQuery, } | { "op": "record_open", project: string, key: string, offset?: number, } | { "op": "library_reports", project: string | null, } | { "op": "library_read", project?: string, name: string, path: string, offset: number, } | { "op": "library_open", project?: string, name: string, } | { "op": "library_resolve", project?: string, cap: string, } | { "op": "library_usage" } | { "op": "library_retention" } | { "op": "library_retention_set", max_days: number, max_mb: number, expected: string, } | { "op": "thread_ack", project?: string, thread: string, } | { "op": "thread_resolve", project?: string, thread: string, keep_worktree: boolean,
 /**
  * 끝낸 thread를 다시 연다(herdr-projects `thread resolve --reopen`). 아무것도 띄우지 않는다
  */
@@ -2064,7 +2064,7 @@ plan_sha256: string, } | { "kind": "automation_executions", runs: Array<Automati
 /**
  * 파일 원문(FRONT_API 1.58). 임무 조건·깨진 파일·옛 host는 없다.
  */
-source: RoutineSource | null, } | { "kind": "record_search" } & RecordSearchPage | { "kind": "record_document" } & RecordDocument | { "kind": "library_chunk", data: B64, next: number | null, } | { "kind": "library" } & LibraryView | { "kind": "thread_diff", project: string, thread: string, diff: DiffView, } | { "kind": "library_link" } & LinkView | { "kind": "library_resolved", project: string, name: string, } | { "kind": "library_reports", reports: Array<LibraryReport>, } | { "kind": "library_imported", reports: Array<LibraryReport>, skipped: Array<LibrarySkip>, } | { "kind": "library_pruned", removed: Array<string>, } | { "kind": "library_prune_preview" } & LibraryPrunePlan | { "kind": "library_rotated" } | { "kind": "library_retention" } & LibraryRetentionView | { "kind": "library_usage",
+source: RoutineSource | null, } | { "kind": "record_search" } & RecordSearchPage | { "kind": "record_document" } & RecordDocument | { "kind": "library_chunk", data: B64, next: number | null, } | { "kind": "library" } & LibraryView | { "kind": "thread_diff", project: string, thread: string, diff: DiffView, } | { "kind": "library_link" } & LinkView | { "kind": "library_resolved", project: string, name: string, } | { "kind": "library_reports", reports: Array<LibraryReport>, } | { "kind": "library_imported", reports: Array<LibraryReport>, skipped: Array<LibrarySkip>, } | { "kind": "library_pruned", removed: Array<string>, } | { "kind": "library_prune_preview" } & LibraryPrunePlan | { "kind": "library_compacted" } & LibraryCompaction | { "kind": "library_rotated" } | { "kind": "library_retention" } & LibraryRetentionView | { "kind": "library_usage",
 /**
  * FRONT_API 1.114. size·max_size에서 제외한 보관함 용량.
  */
@@ -3459,11 +3459,38 @@ export type LibraryPrunePlan = {
  */
 archived_size: number, size: number, remaining_size: number, protected_size: number, max_size: number, max_days: number, candidates: Array<LibraryPruneEntry>, };
 
+export type LibraryCompaction = { dry_run: boolean,
+/**
+ * 살펴본 판 수
+ */
+versions: number,
+/**
+ * 앞 판에 하드링크한(dry-run이면 할) 파일 수와 바이트
+ */
+linked_files: number, linked_bytes: number,
+/**
+ * 이미 앞 판과 같은 파일을 나누고 있던 파일 수
+ */
+shared_files: number,
+/**
+ * 새로 복사한(dry-run이면 할) 바이트. 되돌리기에서만 0이 아니다.
+ */
+copied_bytes: number,
+/**
+ * 되돌린(dry-run이면 되돌릴) 판
+ */
+restored: Array<string>,
+/**
+ * 건너뛴 판과 까닭
+ */
+skipped: Array<LibrarySkip>, };
+
 export type LibraryRetentionView = { max_days: number, max_mb: number, rev: string, editable: boolean, };
 
 export type LibraryPruneEntry = { project: string, name: string, size: number,
 /**
- * 「기한」 또는 「용량」. 기한 정리 뒤 용량을 판정한다.
+ * 「판 수」·「기한」·「용량」. 진행 중 thread의 판 수 상한, 기한, 용량 순으로 판정한다(판 수는 FRONT_API 1.207).
+ * size는 그 사본을 지울 때 실제로 풀리는 바이트다(다른 판과 하드링크로 나눈 파일은 마지막 사본을 지울 때 센다).
  */
 reason: string, };
 

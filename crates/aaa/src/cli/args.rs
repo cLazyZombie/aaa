@@ -829,6 +829,23 @@ pub(super) enum LibraryCmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// 같은 보고의 판끼리 바뀌지 않은 파일을 앞 판에 하드링크해 기존 판을 압축한다. 파일 내용·판 번호는 그대로다.
+    Compact {
+        #[arg(long)]
+        project: Option<String>,
+        /// 쓰지 않고 링크할 파일 수·바이트만 센다.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// 보관함 밖으로 옮긴 판 폴더(`<폴더>/r-NNNN/…`)를 판 목록과 대조해 되돌린다. 원본 폴더는 그대로 둔다.
+    Restore {
+        source: std::path::PathBuf,
+        #[arg(long)]
+        project: Option<String>,
+        /// 쓰지 않고 되돌릴 판·복사할 바이트만 센다.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// 보고서 서명 키를 교체한다. 옛 공유 링크가 모두 끝난다(pairing은 그대로).
     Rotate,
     /// 유효한 링크를 받는다. 없거나 만료·폐기됐으면 새로 만든다.

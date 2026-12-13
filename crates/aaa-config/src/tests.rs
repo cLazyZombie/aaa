@@ -320,15 +320,23 @@ fn library_retention_config_defaults_disable_and_reject_bad_values() {
     let d = Dir::new("library-retention");
     let defaults = load_host(&d.0).unwrap().config.projects;
     assert_eq!((defaults.library_max_days, defaults.library_max_mb), (30, 20480));
+    assert_eq!(
+        (defaults.library_thread_versions, defaults.library_free_warn_mb, defaults.library_free_stop_mb),
+        (20, 20480, 5120)
+    );
     for value in ["0", "\"\""] {
         d.write(
             "host.toml",
-            &format!("schema = 1\n[projects]\nlibrary_max_days = {value}\nlibrary_max_mb = {value}\n"),
+            &format!(
+                "schema = 1\n[projects]\nlibrary_max_days = {value}\nlibrary_max_mb = {value}\n\
+                 library_thread_versions = {value}\nlibrary_free_warn_mb = {value}\nlibrary_free_stop_mb = {value}\n"
+            ),
         );
         let c = load_host(&d.0).unwrap().config.projects;
         assert_eq!((c.library_max_days, c.library_max_mb), (0, 0));
+        assert_eq!((c.library_thread_versions, c.library_free_warn_mb, c.library_free_stop_mb), (0, 0, 0));
     }
-    for key in ["library_max_days", "library_max_mb"] {
+    for key in ["library_max_days", "library_max_mb", "library_free_warn_mb", "library_free_stop_mb"] {
         for value in ["-1", "1.5", "true", "\"soon\"", "9223372036854775807"] {
             d.write("host.toml", &format!("schema = 1\n[projects]\n{key} = {value}\n"));
             let error = load_host(&d.0).unwrap_err();
