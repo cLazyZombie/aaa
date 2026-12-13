@@ -923,6 +923,9 @@ pub enum FrontRequest {
         #[serde(default)]
         #[ts(optional, as = "Option<String>")]
         project: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        page: Option<crate::TaskBoardQuery>,
     },
     /// 예약 읽기·등록/내용 갱신·취소·순서 변경. 등록은 해당 내용의 실행 승인이다.
     TaskQueue {
@@ -955,6 +958,9 @@ pub enum FrontRequest {
         #[serde(default)]
         #[ts(optional)]
         user_request: Option<String>,
+        #[serde(default)]
+        #[ts(optional, as = "Option<bool>")]
+        compact: bool,
     },
     /// FRONT_API 1.198: 새 할 일 한 건에 웹에서 답한 B의 모델을 쓴다.
     TaskAddFromAnswer {
@@ -963,6 +969,9 @@ pub enum FrontRequest {
         project: String,
         question: String,
         task: Box<TaskOp>,
+        #[serde(default)]
+        #[ts(optional, as = "Option<bool>")]
+        compact: bool,
     },
     /// FRONT_API 1.160: 확인 카드에서 직접 완료 보관·재배정 예약·연결 해제. 본 task 블록과 보고 판이 같아야 처리한다.
     TaskAttentionAnswer {
@@ -972,6 +981,9 @@ pub enum FrontRequest {
         at: crate::TaskAnchor,
         report_hash: Option<String>,
         action: crate::TaskAttentionAction,
+        #[serde(default)]
+        #[ts(optional, as = "Option<bool>")]
+        compact: bool,
     },
     /// 할 일 기록(FRONT_API 1.62, 보기 권한). 최신부터, `before`(id)보다 앞의 것
     TaskLog {
@@ -2019,7 +2031,7 @@ impl FrontRequest {
             | FrontRequest::Context { project, .. }
             | FrontRequest::Assignable { project, .. }
             | FrontRequest::RecordOpen { project, .. }
-            | FrontRequest::Tasks { project }
+            | FrontRequest::Tasks { project, .. }
             | FrontRequest::TaskAttentionAnswer { project, .. }
             | FrontRequest::TaskQueue { project, .. }
             | FrontRequest::TaskArchive { project, .. }
@@ -2436,6 +2448,11 @@ pub enum FrontResponse {
     },
     /// `tasks`의 답(FRONT_API 1.60)
     TaskBoard(TaskBoard),
+    /// FRONT_API 1.208: 각 페이지의 JSON 조각을 순서대로 이어 붙이면 TaskBoard가 된다.
+    TaskBoardPage {
+        json: String,
+        next: Option<String>,
+    },
     /// `design_tree`의 답(FRONT_API 1.170)
     DesignTree {
         repos: Vec<crate::DesignRepoView>,
@@ -2503,9 +2520,14 @@ pub enum FrontResponse {
         #[ts(optional, as = "Option<Vec<String>>")]
         machines: Vec<String>,
     },
-    /// `task_edit`의 답(FRONT_API 1.62): 쓴 뒤(또는 충돌이면 지금) board. `log_ids`는 이 편집이 남긴 기록
+    /// `task_edit`의 답. `receipt`는 1.208의 간결한 저장 결과, `board`는 옛 요청의 호환 응답이다.
     TaskEdited {
-        board: TaskBoard,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        board: Option<TaskBoard>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        receipt: Option<crate::TaskEditReceipt>,
         conflict: Option<TaskConflict>,
         #[ts(type = "number[]")]
         log_ids: Vec<i64>,

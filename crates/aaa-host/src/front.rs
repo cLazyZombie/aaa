@@ -37,9 +37,13 @@ fn response_for_version(
 
 /// frame 길이는 종류 byte까지 센다(`write_frame`: payload + 1 > max면 거부). payload가 `max`와 같으면 이미 넘는다(t-0340 감사 D2).
 pub(crate) fn res_frame_within(id: String, result: Result<FrontResponse, ErrorBody>, max: usize) -> Vec<u8> {
-    // library는 웹 파일 전송과 같은 저장 bytes다. binary·이미 가린 사본을 다시 치환하지 않는다.
+    // library는 저장 bytes를, 보드 페이지는 이미 가린 JSON의 조각을 그대로 보낸다.
     let clean = match result {
-        Ok(exact @ (FrontResponse::LibraryChunk { .. } | FrontResponse::AgyLogin { .. })) => Ok(exact),
+        Ok(
+            exact @ (FrontResponse::LibraryChunk { .. }
+            | FrontResponse::TaskBoardPage { .. }
+            | FrontResponse::AgyLogin { .. }),
+        ) => Ok(exact),
         other => aaa_common::redact::json(other)
             .unwrap_or_else(|_| Err(ErrorBody::new(ErrorCode::Unavailable, "응답 가림 실패로 전송을 거부했다"))),
     };

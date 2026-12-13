@@ -32,6 +32,91 @@ impl Drop for Lab {
     }
 }
 
+#[tokio::test]
+async fn task_edit_receipt_and_board_pages_fit_frames_with_a_large_task() {
+    use aaa_proto::{DeviceRole, FrontMsg, FrontRequest, MAX_FRAME, TaskBoard, TaskBoardQuery};
+    let lab = Lab::new();
+    let large_note = "가나다 \"원문\" \\이어 붙임".repeat(31_000);
+    lab.write(&format!("## Backlog\n- [ ] 큰 메모\n  {large_note}\n- [ ] 바꿀 일\n  이전 메모\n"));
+    let before = lab.h.task_board("demo").unwrap();
+    let task = &before.tasks[1];
+    assert!(serde_json::to_vec(&before.tasks[0]).unwrap().len() > MAX_FRAME);
+    let from_frame = |response| {
+        let bytes = crate::front::res_frame("test".into(), response);
+        assert!(bytes.len() < MAX_FRAME);
+        let FrontMsg::Res { result, .. } = serde_json::from_slice(&bytes).unwrap() else { panic!("응답 frame") };
+        result.into_result()
+    };
+    assert_eq!(from_frame(Ok(FrontResponse::TaskBoard(before.clone()))).unwrap_err().code, ErrorCode::TooLarge);
+    let read = |cursor| FrontRequest::Tasks { project: "demo".into(), page: Some(TaskBoardQuery { cursor }) };
+    let FrontResponse::TaskBoardPage { next: Some(stale), .. } =
+        from_frame(lab.h.call(DeviceRole::Reader, "device:reader", read(None)).await).unwrap()
+    else {
+        panic!("보드 첫 페이지");
+    };
+    let request = FrontRequest::TaskEdit {
+        project: "demo".into(),
+        ops: vec![TaskOp::Update {
+            at: at(task),
+            title: Some("바꾼 일".into()),
+            owner: None,
+            person: false,
+            profile: None,
+            machine: None,
+            review: None,
+            notes: Some(vec!["새 메모".into()]),
+            thread: None,
+            done: None,
+            repo: None,
+        }],
+        base_sha256: None,
+        user_request: None,
+        compact: true,
+    };
+    let FrontResponse::TaskEdited { board: None, receipt: Some(receipt), conflict: None, log_ids, warnings } =
+        from_frame(lab.h.call(DeviceRole::Controller, "device:user", request.clone()).await).unwrap()
+    else {
+        panic!("편집 영수증");
+    };
+    assert!(receipt.saved && !receipt.details_omitted);
+    assert_eq!(receipt.changes.len(), 1);
+    assert_eq!((receipt.changes[0].title.as_str(), &receipt.changes[0].id), ("바꾼 일", &task.id));
+    assert_eq!(receipt.sha256, tasks::sha256(&lab.text()));
+    assert_eq!(log_ids.len(), 1);
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("메모 1줄→1줄"));
+    assert_eq!(
+        lab.h.call(DeviceRole::Reader, "device:reader", read(Some(stale))).await.unwrap_err().code,
+        ErrorCode::Conflict
+    );
+    let FrontResponse::TaskEdited { conflict: Some(_), receipt: Some(conflict), .. } =
+        from_frame(lab.h.call(DeviceRole::Controller, "device:user", request).await).unwrap()
+    else {
+        panic!("같은 판을 다시 쓰려 했을 때의 충돌");
+    };
+    assert!(!conflict.saved);
+    let mut cursor = None;
+    let mut merged = String::new();
+    loop {
+        let FrontResponse::TaskBoardPage { json, next } =
+            from_frame(lab.h.call(DeviceRole::Reader, "device:reader", read(cursor)).await).unwrap()
+        else {
+            panic!("보드 페이지");
+        };
+        merged.push_str(&json);
+        if next.is_none() {
+            break;
+        }
+        cursor = next;
+    }
+    let board: TaskBoard = serde_json::from_str(&merged).unwrap();
+    assert_eq!(board.sha256, receipt.sha256);
+    assert!(board.text == lab.text());
+    assert!(board.tasks[0].notes[0] == large_note);
+    assert_eq!(board.tasks[1].title, "바꾼 일");
+    assert_eq!(board.tasks.len(), 2);
+}
+
 #[test]
 fn display_ids_migrate_once_and_concurrent_reads_keep_the_same_numbers() {
     let lab = Lab::new();
@@ -78,7 +163,7 @@ fn display_ids_migrate_once_and_concurrent_reads_keep_the_same_numbers() {
 async fn display_ids_keep_duplicate_title_raw_history_bound_to_each_ulid() {
     let lab = Lab::new();
     let before = lab.h.task_board("demo").unwrap();
-    let FrontResponse::TaskEdited { board, conflict: None, .. } = lab
+    let FrontResponse::TaskEdited { conflict: None, .. } = lab
         .h
         .task_edit(
             "demo",
@@ -95,6 +180,7 @@ async fn display_ids_keep_duplicate_title_raw_history_bound_to_each_ulid() {
     else {
         panic!("원문 저장 실패")
     };
+    let board = lab.h.task_board("demo").unwrap();
     assert_ne!(board.tasks[0].id, board.tasks[1].id);
     assert_ne!(board.tasks[0].short_id, board.tasks[1].short_id);
     let second = &board.tasks[1];
@@ -478,11 +564,12 @@ async fn trusted_note_edit_does_not_approve_an_untrusted_intermediate_revision()
         }
         let current = lab.h.task_board("demo").unwrap().tasks.remove(0);
         let op = TaskOp::AppendNotes { at: at(&current), notes: vec!["사용자 편집".into()] };
-        let FrontResponse::TaskEdited { board, conflict: None, .. } =
+        let FrontResponse::TaskEdited { conflict: None, .. } =
             lab.h.task_edit("demo", vec![op], None, None, "device:user").await.unwrap()
         else {
             panic!("사용자 편집 실패");
         };
+        let board = lab.h.task_board("demo").unwrap();
         assert_eq!(board.queue[0].approved_block, row.approved_block, "{source}");
         assert_eq!(board.queue[0].content_refreshed_ms, None, "{source}");
         lab.h.queue_pass("demo").await.unwrap();
@@ -516,11 +603,12 @@ async fn completed_or_deleted_tasks_retire_pending_reservations_before_the_board
         } else {
             TaskOp::Delete { at: at(&task) }
         };
-        let FrontResponse::TaskEdited { board, conflict: None, .. } =
+        let FrontResponse::TaskEdited { conflict: None, .. } =
             lab.h.task_edit("demo", vec![op], None, None, "device:user").await.unwrap()
         else {
             panic!("할 일 편집 응답")
         };
+        let board = lab.h.task_board("demo").unwrap();
         assert_eq!(board.queue[0].state, if done { S::Finished } else { S::Cancelled });
         if done {
             lab.h.task_clean_pass("demo", &lab.h.project_dir("demo").unwrap());
@@ -1572,7 +1660,8 @@ async fn requested_review_choice_updates_pending_approval_and_logs_user_reason()
     );
     let reason = "사용자가 첫 검수 모델 변경을 지시";
     let response = host.task_edit("demo", vec![op], None, Some(reason.into()), "coordinator:p").await.unwrap();
-    let FrontResponse::TaskEdited { board, log_ids, conflict: None, .. } = response else { panic!("{response:?}") };
+    let FrontResponse::TaskEdited { log_ids, conflict: None, .. } = response else { panic!("{response:?}") };
+    let board = host.task_board("demo").unwrap();
     let updated = &board.queue[0];
     assert_eq!((updated.position, updated.created_ms), (row.position, row.created_ms));
     assert_eq!((&updated.profile, &updated.profile_revision), (&row.profile, &row.profile_revision));
@@ -1639,14 +1728,16 @@ async fn review_account_changes_keep_the_reserved_implementation_choice() {
         )
         .await
         .unwrap();
-    let FrontResponse::TaskEdited { board, conflict: None, .. } = response else { panic!("{response:?}") };
+    let FrontResponse::TaskEdited { conflict: None, .. } = response else { panic!("{response:?}") };
+    let board = host.task_board("demo").unwrap();
     let row = &board.queue[0];
     assert_eq!(row.profile, "build-a");
     assert_eq!(row.selection.profile, "build-a");
     assert_eq!(row.approved_block, board.tasks[0].block_sha256);
     assert_eq!(row.selection.review.as_ref().unwrap().account.as_deref(), Some("review-sample"));
     let response = host.task_edit("demo", vec![edit(&board.tasks[0], "")], None, None, "device:user").await.unwrap();
-    let FrontResponse::TaskEdited { board, conflict: None, .. } = response else { panic!("{response:?}") };
+    let FrontResponse::TaskEdited { conflict: None, .. } = response else { panic!("{response:?}") };
+    let board = host.task_board("demo").unwrap();
     assert_eq!(board.queue[0].selection.profile, "build-a");
     assert_eq!(board.queue[0].selection.review, None);
 }

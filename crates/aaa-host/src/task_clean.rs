@@ -106,8 +106,8 @@ impl Host {
         report_hash: Option<String>,
         action: aaa_proto::TaskAttentionAction,
         actor: &str,
-    ) -> Result<aaa_proto::FrontResponse, ErrorBody> {
-        use aaa_proto::{FrontResponse, TaskAttentionAction as A};
+    ) -> Result<(), ErrorBody> {
+        use aaa_proto::TaskAttentionAction as A;
         let by = self.answered_by(actor);
         let writer = self.task_writer(project, actor)?;
         let board = self.task_board(project)?;
@@ -205,7 +205,7 @@ impl Host {
             },
             &by,
         );
-        Ok(FrontResponse::TaskBoard(self.task_board(project)?))
+        Ok(())
     }
 
     /// ticker: 끝났고 아직 판정하지 않은 thread마다 이어진 task를 한 번 정리한다. 쓰기가 충돌하면(그사이 그 task가 바뀜) 다음 tick에 다시 본다
@@ -819,6 +819,7 @@ mod attention_answer_tests {
                 at: anchor(task),
                 report_hash: task.attention_evidence.as_ref().unwrap().report_hash.clone(),
                 action,
+                compact: false,
             }
         }
     }
@@ -857,12 +858,13 @@ mod attention_answer_tests {
                 done: Some(true),
                 repo: None,
             };
-            let FrontResponse::TaskEdited { board, conflict: None, .. } =
+            let FrontResponse::TaskEdited { receipt: Some(receipt), conflict: None, .. } =
                 h.task_edit("demo", vec![op], None, None, "local:cli").await.unwrap()
             else {
                 panic!("완료 체크 응답");
             };
-            assert_eq!(events.try_recv().unwrap(), ("demo".into(), board.sha256.clone()));
+            assert_eq!(events.try_recv().unwrap(), ("demo".into(), receipt.sha256));
+            let board = h.task_board("demo").unwrap();
             assert!(board.tasks[0].done && board.tasks[0].attention.is_none());
             if !resolve_first {
                 let rec = h

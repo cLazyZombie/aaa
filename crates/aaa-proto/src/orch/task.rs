@@ -257,6 +257,28 @@ pub struct TaskConflict {
     /// 그 task의 지금 원문(같은 제목으로 찾은 것, 지워졌으면 없음)
     // Box로 응답 enum의 크기를 제한한다. JSON·TypeScript 모양은 같다.
     pub latest: Option<Box<TaskView>>,
+    /// 한 항목이 응답 한도를 넘으면 보드 페이지에서 이 ID의 최신 원문을 읽는다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub latest_id: Option<String>,
+}
+
+/// 편집 기록 한 건의 대상. 원문과 메모는 보드 페이지 또는 변경 기록에서 읽는다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct TaskEditChange {
+    pub action: TaskAction,
+    pub list: String,
+    pub title: String,
+    pub id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct TaskEditReceipt {
+    pub saved: bool,
+    pub sha256: String,
+    pub changes: Vec<TaskEditChange>,
+    /// 큰 일괄 편집의 상세는 변경 기록에서 이어 읽는다.
+    pub details_omitted: bool,
 }
 
 /// 할 일 기록의 동작
@@ -415,6 +437,12 @@ pub struct TaskBoard {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub review_profiles: Option<std::collections::BTreeMap<String, String>>,
+}
+
+/// TASKS.md 원문과 개별 항목을 손실 없이 읽기 위한 보드 JSON 페이지의 계속 위치.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct TaskBoardQuery {
+    pub cursor: Option<String>,
 }
 
 /// 할 일 「바로 시작」 확인창이 보일 것(FRONT_API 1.63, `thread_start_preview`). host가 `thread start --from-task`와 같은 규칙으로

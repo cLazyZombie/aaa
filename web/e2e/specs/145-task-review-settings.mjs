@@ -1,8 +1,9 @@
 // 할 일 편집에서 검수 설정을 저장해 다시 열고 각 칸을 기본값으로 돌린다.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { token } from "../../../scripts/fixture-secret.mjs";
-import { aaa, step, browser, webkit, pairPage, root, until } from "../lib/harness.mjs";
+import { AA, aaa, step, browser, env, webkit, pairPage, root, until } from "../lib/harness.mjs";
 
 const config = `${root}/c/host.toml`;
 fs.writeFileSync(config, fs.readFileSync(config, "utf8")
@@ -97,6 +98,46 @@ export default async function () {
       await inThread.waitFor();
       aaa("thread", "review-profile", worker.id, "");
       await page.getByTestId("thread-review-profile").filter({ hasText: "검수 모델 fake" }).waitFor();
+    } finally {
+      await page.context().close();
+    }
+  });
+  await step("큰 할 일 보드에서 CLI 추가와 웹 메모 저장을 확인한다", async () => {
+    const file = `${root}/projects/demo/TASKS.md`;
+    const note = '가나다 "원문" \\이어 붙임 '.repeat(28_000);
+    fs.writeFileSync(`${file}.pending`, fs.readFileSync(file, "utf8") + `\n- [ ] 큰 메모\n  ${note}\n`);
+    fs.renameSync(`${file}.pending`, file);
+    const added = aaa("task", "add", "페이지 뒤 새 할 일", "--note", "기존 메모");
+    assert.equal(added.receipt.saved, true);
+    assert.equal(added.board, undefined);
+    const list = () => {
+      const output = execFileSync(AA, ["--json", "task", "list"], { env, maxBuffer: 8 * 1024 * 1024 });
+      assert(output.length > 1024 * 1024);
+      return JSON.parse(output.toString("utf8"));
+    };
+    const board = list();
+    assert(board.text.includes(note));
+    assert.equal(board.tasks.filter(t => t.title === "페이지 뒤 새 할 일").length, 1);
+    const { page } = await pairPage(browser, aaa("web", "pair").code, { width: 1280, height: 844 }, { hash: "#tasks" });
+    try {
+      await page.locator('.task-row[data-title="페이지 뒤 새 할 일"] .task-pick').click();
+      await page.getByTestId("task-notes-toggle").click();
+      await page.getByTestId("task-field-notes").fill("고친 메모");
+      const edited = page.waitForResponse(response => response.url().endsWith("/api/v1/call")
+        && response.request().method() === "POST" && response.request().postDataJSON().op === "task_edit");
+      await page.getByTestId("task-save").click();
+      const { ok } = await (await edited).json();
+      assert.equal(ok.receipt.saved, true);
+      assert.equal(ok.board, undefined);
+      assert.equal(ok.warnings.length, 1);
+      await page.getByText(/메모 1줄→1줄: 기존 줄이 빠지거나 바뀌었다/).waitFor();
+      const task = list().tasks.find(t => t.title === "페이지 뒤 새 할 일");
+      assert.deepEqual(task.notes, ["고친 메모"]);
+      const removed = aaa("task", "rm", task.short_id, "--block", task.block_sha256);
+      assert.equal(removed.receipt.saved, true);
+      assert.equal(removed.receipt.changes[0].action, "delete");
+      assert.equal(removed.receipt.changes[0].id, task.id);
+      await page.locator('.task-row[data-title="페이지 뒤 새 할 일"]').waitFor({ state: "hidden" });
     } finally {
       await page.context().close();
     }

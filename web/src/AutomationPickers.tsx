@@ -1,7 +1,7 @@
 // 자동화 배정과 대상 선택에 쓰는 host 목록. 늦게 도착한 이전 조회는 현재 선택을 덮지 않는다.
 import { useEffect, useState } from "react";
 
-import { call } from "./api";
+import { call, readTaskBoard } from "./api";
 import { ignoredFailure } from "./errorDiagnostic.ts";
 import type { OwnerChoice, ProfileView } from "./gen/proto";
 import {
@@ -21,13 +21,13 @@ export function useAutomationChoices(project: string, forAssignment = false): Ch
         call({ op: "profiles", machine: null }),
         call({ op: "assignable", project, check: null }),
         call({ op: "project_settings", project }),
-        forAssignment ? call({ op: "tasks", project }) : Promise.resolve(null),
+        forAssignment ? readTaskBoard(project) : Promise.resolve(null),
       ]).then(([p, o, s, board]) => {
         if (!live || ticket !== sequence) return;
         const host: ProfileView[] = p.status === "fulfilled" && p.value.kind === "profiles" ? p.value.profiles : [];
         const owners: OwnerChoice[] | null = o.status === "fulfilled" && o.value.kind === "assignable" ? o.value.owners : null;
         const repos = s.status === "fulfilled" && s.value.kind === "project_settings" ? repoNames(s.value.repos) : [];
-        const reviewProfiles = new Map(Object.entries(board.status === "fulfilled" && board.value?.kind === "task_board" ? board.value.review_profiles ?? {} : {}));
+        const reviewProfiles = new Map(Object.entries(board.status === "fulfilled" ? board.value?.review_profiles ?? {} : {}));
         setChoices({ owners, reviewProfiles, refresh, profiles: profileChoices(host, owners), machines: machineChoices(owners), repos });
       }).catch(ignoredFailure("AutomationPickers.tsx:30", () => undefined));
     };

@@ -367,7 +367,8 @@ pub const AGENT_LINK: Version = Version { major: 1, minor: 11 };
 // 1.205: 대기 중인 coordinator 지시를 ID로 철회(thread_message_withdraw).
 // 1.206: 열린 보고 질문 철회(question_withdraw)와 별도 철회 기록.
 // 1.207: 보고 판 중복 제거(library_compact)·옮긴 판 되돌리기(library_restore)와 정리 사유 「판 수」.
-pub const FRONT_API: Version = Version { major: 1, minor: 207 };
+// 1.208: 할 일 보드 바이트 페이지와 보드 없는 편집 영수증. 옛 요청의 응답은 호환한다.
+pub const FRONT_API: Version = Version { major: 1, minor: 208 };
 /// agent ↔ session host(내부). 세션이 몇 주 이어질 수 있으므로 이전 session host와 호환해야 한다.
 /// 1.1: `SessionRequest::Detect`(harness 상태 감지 입력). agent는 1.0 session host에 보내지 않고 `Screen`을 쓴다.
 /// 1.2: `SessionRequest::Colors`(색 질의에 답할 화면 색, plan §8.187). agent는 1.1 이하 session host에 보내지 않는다.

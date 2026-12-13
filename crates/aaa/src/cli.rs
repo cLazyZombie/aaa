@@ -421,7 +421,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             },
         ),
         Cmd::Task { cmd: TaskCmd::Archive { restore } } => task_archive_cli(json, project_or_here(None)?, restore),
-        Cmd::Task { cmd: TaskCmd::List } => front(json, FrontRequest::Tasks { project: project_or_here(None)? }),
+        Cmd::Task { cmd: TaskCmd::List } => task_list_cmd(json, project_or_here(None)?),
         Cmd::Task { cmd: TaskCmd::Log { task, limit, before, deleted } } => front(
             json,
             FrontRequest::TaskLog {
@@ -490,6 +490,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                                 project: project_or_here(None)?,
                                 question,
                                 task: Box::new(task),
+                                compact: true,
                             },
                         );
                     }
@@ -609,7 +610,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
             ops.push(op);
             let code = task_edit_cmd(
                 json,
-                FrontRequest::TaskEdit { project: project_or_here(None)?, ops, base_sha256: None, user_request },
+                FrontRequest::TaskEdit {
+                    project: project_or_here(None)?,
+                    ops,
+                    base_sha256: None,
+                    user_request,
+                    compact: true,
+                },
             )?;
             if code == ExitCode::SUCCESS
                 && let Some((task, mode, reason)) = after_mode

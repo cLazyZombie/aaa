@@ -208,6 +208,41 @@ pub(super) fn task_at_block(title: &str, block: Option<String>) -> aaa_proto::Ta
     aaa_proto::TaskAnchor { block_sha256: block.unwrap_or_default(), ..task_at(title) }
 }
 
+/// 명령 출력은 기존 보드 모양을 유지한다. 모두 같은 판의 페이지를 받은 뒤 한 번에 출력한다.
+pub(super) fn task_list_cmd(json: bool, project: String) -> Result<ExitCode> {
+    let mut text = String::new();
+    let mut cursor = None;
+    let mut restarted = false;
+    loop {
+        let response = front_call(FrontRequest::Tasks {
+            project: project.clone(),
+            page: Some(aaa_proto::TaskBoardQuery { cursor: cursor.clone() }),
+        })?;
+        match response {
+            Ok(FrontResponse::TaskBoardPage { json: chunk, next }) => {
+                text.push_str(&chunk);
+                if let Some(next) = next {
+                    anyhow::ensure!(
+                        !chunk.is_empty() && Some(&next) != cursor.as_ref(),
+                        "할 일 보드 페이지가 나아가지 않았다"
+                    );
+                    cursor = Some(next);
+                } else {
+                    let board = serde_json::from_str(&text).context("할 일 보드 페이지를 읽지 못했다")?;
+                    return front_print(json, Ok(FrontResponse::TaskBoard(board)));
+                }
+            }
+            Err(e) if e.code == aaa_proto::ErrorCode::Conflict && cursor.is_some() && !restarted => {
+                // 조회 중 판이 바뀌면 받은 조각을 버리고 새 판을 읽는다.
+                restarted = true;
+                cursor = None;
+                text.clear();
+            }
+            other => return front_print(json, other),
+        }
+    }
+}
+
 /// `aaa task` 고치기: 충돌이면 그 까닭과 지금 원문을 보이고 종료 코드 1이다
 pub(super) fn task_edit_cmd(json: bool, request: FrontRequest) -> Result<ExitCode> {
     let res = front_call(request)?;
@@ -218,6 +253,8 @@ pub(super) fn task_edit_cmd(json: bool, request: FrontRequest) -> Result<ExitCod
             eprintln!("aaa: revision_conflict: {}", c.reason);
             if let Some(t) = &c.latest {
                 eprintln!("  지금 원문({}줄): {}", t.line, t.raw);
+            } else if let Some(id) = &c.latest_id {
+                eprintln!("  지금 원문: aaa --json task list · {id}");
             }
         }
         return Ok(ExitCode::from(1));

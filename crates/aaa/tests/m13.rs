@@ -3006,8 +3006,9 @@ fn task_edit_keeps_bytes_conflicts_and_logs() {
 
     // 더하기: 그 블록만 붙는다
     let v = w.h.ok(&["task", "add", "새 일", "--note", "새 메모"]);
-    let new_id =
-        v["board"]["tasks"].as_array().unwrap().iter().find(|t| t["title"] == "새 일").unwrap()["id"].as_str().unwrap();
+    let change = &v["receipt"]["changes"][0];
+    assert_eq!(change["title"], "새 일");
+    let new_id = change["id"].as_str().unwrap();
     let new_line = format!("- [ ] 새 일 <!-- aaa-task:{new_id} -->");
     let added = format!("{md}{new_line}\n  새 메모\n");
     assert_eq!(read(), added);

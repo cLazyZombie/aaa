@@ -1,7 +1,7 @@
 import "./DesignView.css";
 import { CircleDot, Hammer, History, Pencil, RefreshCw, RotateCcw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { ApiError, call, onTasksChanged } from "./api";
+import { ApiError, call, onTasksChanged, readTaskBoard } from "./api";
 import { splitAppIds, type AppId } from "./appIds";
 import { DesignEditRequest } from "./DesignEditRequest";
 import { handable, HandoffDialog, type HandoffBlock } from "./DesignHandoff";
@@ -36,8 +36,8 @@ function useDesignTasks(shown: boolean, rev: unknown, ids: readonly string[]): {
     if (!shown || !want) return;
     let live = true;
     (async () => {
-      const r = await call({ op: "tasks" });
-      if (!live || r.kind !== "task_board") return;
+      const r = await readTaskBoard();
+      if (!live) return;
       setTasks(r.tasks);
       const archived = new Set<string>(), missing = new Set<string>();
       for (const id of want.split(" ").filter((id) => !r.tasks.some((t) => t.short_id === id))) {

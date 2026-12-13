@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use aaa_proto::{
     ErrorBody, ErrorCode, FrontResponse, MessageMode, OwnerChoice, ProjectContext, TaskAction, TaskBoard, TaskConflict,
-    TaskLogFilter, TaskOp, TaskThread, TaskView, ThreadGroup, ThreadStatus,
+    TaskEditChange, TaskEditReceipt, TaskLogFilter, TaskOp, TaskThread, TaskView, ThreadGroup, ThreadStatus,
 };
 
 use crate::file_rev::{self, Edit};
@@ -22,6 +22,63 @@ use crate::orch::StartArgs;
 use crate::task_edit::{self, Fail, Removed};
 use crate::tasks::{self, Owner};
 use crate::{Host, err, front};
+
+struct TaskWriteResult {
+    conflict: Option<WriteConflict>,
+    log_ids: Vec<i64>,
+    receipt: TaskEditReceipt,
+    warnings: Vec<String>,
+}
+
+// 작은 JSON 조각으로 먼저 끊고, 바깥 JSON의 따옴표·역슬래시 이스케이프와 frame 포장 자리를 남긴다.
+const BOARD_PAGE_BYTES: usize = aaa_proto::MAX_FRAME / 3;
+const EDIT_DETAIL_BYTES: usize = aaa_proto::MAX_FRAME / 4;
+
+fn bound_edit_details<T: serde::Serialize>(entries: &mut Vec<T>) -> bool {
+    let mut bytes = 2;
+    let keep = entries
+        .iter()
+        .take_while(|entry| {
+            bytes += serde_json::to_vec(entry).expect("편집 결과는 JSON으로 쓴다").len() + 1;
+            bytes <= EDIT_DETAIL_BYTES
+        })
+        .count();
+    let omitted = keep < entries.len();
+    entries.truncate(keep);
+    omitted
+}
+
+fn char_boundary_at_or_before(text: &str, mut end: usize) -> usize {
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    end
+}
+
+fn task_board_page(board: TaskBoard, cursor: Option<&str>) -> Result<FrontResponse, ErrorBody> {
+    // 페이지를 자르기 전에 필드 전체를 가린다. 원문 한 줄이나 비밀 문자열도 페이지 경계를 넘을 수 있다.
+    let board =
+        aaa_common::redact::to_value(&board).map_err(|_| err(ErrorCode::Unavailable, "할 일 보드 가림 실패"))?;
+    let json = serde_json::to_string(&board).map_err(internal)?;
+    let revision = tasks::sha256(&json);
+    let start = if let Some(cursor) = cursor {
+        let (expected, offset) = cursor.split_once(':').ok_or_else(|| bad("할 일 보드 커서 형식이 다르다"))?;
+        if expected != revision {
+            return Err(err(ErrorCode::Conflict, "할 일 보드가 바뀌었다. 첫 페이지부터 읽는다"));
+        }
+        offset.parse::<usize>().map_err(|_| bad("할 일 보드 커서의 위치가 올바르지 않다"))?
+    } else {
+        0
+    };
+    if start >= json.len() || !json.is_char_boundary(start) {
+        return Err(bad("할 일 보드 커서의 위치가 범위를 벗어났다"));
+    }
+    let end = char_boundary_at_or_before(&json, (start + BOARD_PAGE_BYTES).min(json.len()));
+    Ok(FrontResponse::TaskBoardPage {
+        json: json[start..end].into(),
+        next: (end < json.len()).then(|| format!("{revision}:{end}")),
+    })
+}
 
 fn bad(m: impl Into<String>) -> ErrorBody {
     err(ErrorCode::BadRequest, m)
@@ -421,7 +478,7 @@ impl Host {
         let ctx = task_edit::Ctx { owner_ok: &owner_ok, profiles: &profiles, repo_ok: &repo_ok, removed: &removed };
         let dir = self.project_dir(project)?;
         let actor = self.task_writer(project, &change.actor)?;
-        let (conflict, _) = self.task_write_requested(
+        let result = self.task_write_requested(
             project,
             &dir,
             &[op],
@@ -434,7 +491,7 @@ impl Host {
             None,
             false,
         )?;
-        if let Some((_, reason, _)) = conflict {
+        if let Some((_, reason, _)) = result.conflict {
             return Err(err(ErrorCode::Conflict, reason));
         }
         Ok(())
@@ -573,6 +630,31 @@ impl Host {
         })
     }
 
+    pub(crate) fn task_board_response(
+        &self,
+        project: &str,
+        page: Option<aaa_proto::TaskBoardQuery>,
+    ) -> Result<FrontResponse, ErrorBody> {
+        let board = self.task_board(project)?;
+        match page {
+            Some(page) => task_board_page(board, page.cursor.as_deref()),
+            None => Ok(FrontResponse::TaskBoard(board)),
+        }
+    }
+
+    pub(crate) fn task_edit_response(
+        &self,
+        project: &str,
+        compact: bool,
+        mut response: FrontResponse,
+    ) -> Result<FrontResponse, ErrorBody> {
+        if !compact && let FrontResponse::TaskEdited { board, receipt, .. } = &mut response {
+            *board = Some(self.task_board(project)?);
+            *receipt = None;
+        }
+        Ok(response)
+    }
+
     /// 할 일을 고쳐도 되는 actor(t-0469 §5): 조작 권한은 요청 판정(`needs_control`)이 이미 봤다. aaa 세션 안에서는 그 프로젝트의
     /// coordinator pane만 된다(thread pane·남의 프로젝트 pane·사람의 셸 pane 거부). 기록에 남길 actor를 돌려준다.
     pub(crate) fn task_writer(&self, project: &str, actor: &str) -> Result<String, ErrorBody> {
@@ -705,7 +787,7 @@ impl Host {
         let profiles = self.known_profiles(project);
         let ctx = task_edit::Ctx { owner_ok: &owner_ok, profiles: &profiles, repo_ok: &repo_ok, removed: &removed };
         let log_actor = decision.map(|(model, _)| format!("{actor} (웹 모델 선택 {})", model.question));
-        let (conflict, log_ids) = self.task_write_requested(
+        let TaskWriteResult { conflict, mut log_ids, mut receipt, mut warnings } = self.task_write_requested(
             project,
             &dir,
             &ops,
@@ -718,37 +800,51 @@ impl Host {
             decision,
             refresh_content,
         )?;
-        let board = self.task_board(project)?;
-        for (title, why, thread) in &attention_before {
-            let now = tasks::find(&board.tasks, title);
-            if now.is_some_and(|t| t.attention.is_some()) {
-                continue;
+        // 보드를 다시 채우는 일이 실패해도 이미 끝난 저장 결과를 보낸다.
+        let board = if !attention_before.is_empty() || conflict.is_some() {
+            self.task_board(project)
+                .inspect_err(|e| tracing::warn!(project, error = %e.message, "편집 뒤 할 일 조회 실패"))
+                .ok()
+        } else {
+            None
+        };
+        if let Some(board) = &board {
+            for (title, why, thread) in &attention_before {
+                let now = tasks::find(&board.tasks, title);
+                if now.is_some_and(|t| t.attention.is_some()) {
+                    continue;
+                }
+                let summary = match now {
+                    None => "끝남으로 지움",
+                    Some(t) if t.done => "완료 체크",
+                    Some(t) if t.thread.is_none() => "연결만 풂",
+                    Some(t) if t.thread != *thread => "다시 맡김",
+                    Some(_) => "처리함",
+                };
+                self.record_task(project, title, why, summary, &by);
             }
-            let summary = match now {
-                None => "끝남으로 지움",
-                Some(t) if t.done => "완료 체크",
-                Some(t) if t.thread.is_none() => "연결만 풂",
-                Some(t) if t.thread != *thread => "다시 맡김",
-                Some(_) => "처리함",
+        }
+        let conflict = conflict.map(|(op, mut reason, title)| {
+            let latest = board.as_ref().filter(|_| !title.is_empty()).and_then(|b| tasks::find(&b.tasks, &title));
+            let (latest, latest_id) = match latest {
+                Some(t) if serde_json::to_vec(t).expect("할 일은 JSON으로 쓴다").len() > EDIT_DETAIL_BYTES => {
+                    (None, t.id.clone())
+                }
+                t => (t.cloned().map(Box::new), None),
             };
-            self.record_task(project, title, why, summary, &by);
-        }
-        let conflict = conflict.map(|(op, reason, title)| TaskConflict {
-            op: op as u32,
-            reason,
-            latest: (!title.is_empty()).then(|| tasks::find(&board.tasks, &title).cloned().map(Box::new)).flatten(),
-        });
-        let mut warnings = Vec::new();
-        for id in &log_ids {
-            if let Some(entry) = self.db.task_log_get(project, *id).map_err(internal)?
-                && entry.action == TaskAction::Update
-                && let (Some(before), Some(after)) = (&entry.before, &entry.after)
-                && let Some((old, new)) = task_edit::note_loss(before, after)
-            {
-                warnings.push(format!("「{}」 메모 {old}줄→{new}줄: 기존 줄이 빠지거나 바뀌었다. 변경 전 원문: aaa --json task log (기록 #{id}, before)", entry.title));
+            if reason.len() > 2048 {
+                reason.truncate(char_boundary_at_or_before(&reason, 2048));
+                reason.push('…');
             }
-        }
-        Ok(FrontResponse::TaskEdited { board, conflict, log_ids, warnings })
+            TaskConflict { op: op as u32, reason, latest, latest_id }
+        });
+        let sizes = [
+            bound_edit_details(&mut receipt.changes),
+            bound_edit_details(&mut log_ids),
+            bound_edit_details(&mut warnings),
+        ];
+        receipt.details_omitted = sizes.contains(&true);
+        Ok(FrontResponse::TaskEdited { board: None, receipt: Some(receipt), conflict, log_ids, warnings })
     }
 
     /// 할 일 쓰기(편집 `task_edit`과 끝난 thread의 자동 정리가 함께 쓴다): 동작을 최신 파일에 차례로 적용해 한 번에 쓰고, 기록·ticker
@@ -764,7 +860,9 @@ impl Host {
         ctx: &task_edit::Ctx,
         auto: bool,
     ) -> Result<(Option<WriteConflict>, Vec<i64>), ErrorBody> {
-        self.task_write_requested(project, dir, ops, base_sha256, actor, ctx, auto, None, None, None, false)
+        let result =
+            self.task_write_requested(project, dir, ops, base_sha256, actor, ctx, auto, None, None, None, false)?;
+        Ok((result.conflict, result.log_ids))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -781,7 +879,7 @@ impl Host {
         profile_thread: Option<&str>,
         decision: Option<(&aaa_proto::ImplementationModel, &str)>,
         refresh_content: bool,
-    ) -> Result<(Option<WriteConflict>, Vec<i64>), ErrorBody> {
+    ) -> Result<TaskWriteResult, ErrorBody> {
         let requested = user_request.is_some() || profile_thread.is_some();
         let log_actor = user_request.map(|reason| format!("{actor} (사용자 지시: {reason})"));
         let log_actor = log_actor.as_deref().unwrap_or(actor);
@@ -975,6 +1073,7 @@ impl Host {
             file_rev::SaveError::Io(e) => err(ErrorCode::Internal, format!("TASKS.md: {e}")),
         })?;
         let mut log_ids = Vec::new();
+        let mut warnings = Vec::new();
         if let Some(after) = &saved.after {
             if let Some((key, model, title)) = receipt {
                 let tasks = tasks::parse(&after.text);
@@ -1025,7 +1124,15 @@ impl Host {
             }
             for r in &saved.out {
                 match self.db.task_log_add(project, now, log_actor, r) {
-                    Ok(id) => log_ids.push(id),
+                    Ok(id) => {
+                        log_ids.push(id);
+                        if r.action == TaskAction::Update
+                            && let (Some(before), Some(after)) = (&r.before, &r.after)
+                            && let Some((old, new)) = task_edit::note_loss(before, after)
+                        {
+                            warnings.push(format!("「{}」 메모 {old}줄→{new}줄: 기존 줄이 빠지거나 바뀌었다. 변경 전 원문: aaa --json task log (기록 #{id}, before)", r.title));
+                        }
+                    }
                     Err(e) => tracing::warn!(error = %e, "할 일 기록 실패"),
                 }
             }
@@ -1066,7 +1173,33 @@ impl Host {
         } else {
             drop(guard);
         }
-        Ok((conflict, log_ids))
+        let receipt = TaskEditReceipt {
+            saved: saved.after.is_some(),
+            sha256: saved.after.as_ref().unwrap_or(&saved.before).sha256.clone(),
+            changes: saved
+                .out
+                .iter()
+                .map(|r| TaskEditChange {
+                    action: r.action,
+                    list: r.list.clone(),
+                    title: r.title.clone(),
+                    id: match r.action {
+                        TaskAction::Add
+                        | TaskAction::Update
+                        | TaskAction::Delete
+                        | TaskAction::Move
+                        | TaskAction::Restore
+                        | TaskAction::Completed => r.after.as_ref().or(r.before.as_ref()).and_then(|block| {
+                            let first = block.lines().next().filter(|line| tasks::is_task(line))?;
+                            crate::task_queue::split_id(first).1.map(str::to_string)
+                        }),
+                        _ => None,
+                    },
+                })
+                .collect(),
+            details_omitted: false,
+        };
+        Ok(TaskWriteResult { conflict, log_ids, receipt, warnings })
     }
 
     /// 할 일 기록(최신부터). `by`를 보이는 이름으로 바꾼다

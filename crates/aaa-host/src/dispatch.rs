@@ -708,16 +708,18 @@ impl Host {
             FrontRequest::RecordOpen { project, key, offset } => {
                 self.records_chunk(&project, &key, offset).map(FrontResponse::RecordDocument)
             }
-            FrontRequest::Tasks { project } => self.task_board(&project).map(FrontResponse::TaskBoard),
-            FrontRequest::TaskAttentionAnswer { project, at, report_hash, action } => {
-                self.task_attention_answer(&project, at, report_hash, action, actor).await
+            FrontRequest::Tasks { project, page } => self.task_board_response(&project, page),
+            FrontRequest::TaskAttentionAnswer { project, at, report_hash, action, compact } => {
+                self.task_attention_answer(&project, at, report_hash, action, actor).await?;
+                if compact { Ok(FrontResponse::Done) } else { self.task_board_response(&project, None) }
             }
             FrontRequest::TaskQueue { project, action } => self.task_queue(&project, action, actor).await,
             FrontRequest::TaskArchive { project, restore, view } => {
                 self.task_archive(&project, restore.as_deref(), view, actor).await
             }
-            FrontRequest::TaskEdit { project, ops, base_sha256, user_request } => {
-                self.task_edit(&project, ops, base_sha256, user_request, actor).await
+            FrontRequest::TaskEdit { project, ops, base_sha256, user_request, compact } => {
+                let response = self.task_edit(&project, ops, base_sha256, user_request, actor).await?;
+                self.task_edit_response(&project, compact, response)
             }
             FrontRequest::TaskLog { project, before, limit, filter, task, search } => {
                 self.task_log_search(&project, before, limit, filter, task.as_deref(), search.as_ref())
@@ -923,8 +925,9 @@ impl Host {
                 self.thread_keys(&project, &thread, &keys, text, actor).await
             }
             FrontRequest::Questions { all } => Ok(FrontResponse::Questions { questions: self.question_catalog(all)? }),
-            FrontRequest::TaskAddFromAnswer { project, question, task } => {
-                Box::pin(self.task_add_from_answer(&project, &question, *task, actor)).await
+            FrontRequest::TaskAddFromAnswer { project, question, task, compact } => {
+                let response = Box::pin(self.task_add_from_answer(&project, &question, *task, actor)).await?;
+                self.task_edit_response(&project, compact, response)
             }
             FrontRequest::Preferences => Ok(FrontResponse::Preferences(self.preferences.get())),
             FrontRequest::PreferencesSet { settings, pins } => {

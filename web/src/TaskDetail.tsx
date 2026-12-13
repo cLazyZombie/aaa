@@ -168,7 +168,7 @@ export interface DetailProps {
   onClose: () => void;
   onSave: (ops: TaskOp[], mine: MyEdit | null) => Promise<SaveResult>;
   /** 속성 칸 바로 저장(상세를 다시 열지 않는다): 새 board와 그 안의 이 task, 충돌이면 null(창은 부른 쪽이 띄운다) */
-  onSaveProps?: (ops: TaskOp[], mine: MyEdit | null) => Promise<{ board: TaskBoard; task: TaskView | null } | null>;
+  onSaveProps?: (ops: TaskOp[], mine: MyEdit | null) => Promise<{ board: TaskBoard | null; task: TaskView | null } | null>;
   onDelete: (t: TaskView) => Promise<void>;
   /** 고치던 task가 파일에서 빠졌다(다른 곳이 지웠거나 제목을 바꿨다). 손댄 폼은 닫지 않고 그대로 둔다 */
   gone?: boolean;
@@ -487,10 +487,11 @@ function TaskForm(props: DetailProps & { queue: Queue }) {
     void save.then(
       (r) => {
         if (!mounted.current) return;
-        if (!r?.task) {
+        if (!r) {
           if (onSaveProps) revert();
           return;
         }
+        if (!r.board || !r.task) return;
         const p = parentAnchor(r.board, r.task);
         setBase(r.task);
         setBaseParent(p);
