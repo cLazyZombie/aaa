@@ -48,6 +48,14 @@ pub(crate) fn link_previous(
     Ok(false)
 }
 
+/// 판 파일은 다른 판과 inode를 나눌 수 있다. 같은 이름에 다시 쓸 때는 제자리에서 자르지 않고 이름만 뗀다.
+pub(crate) fn unlink_existing(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 /// 판 폴더 안의 일반 파일(상대 경로). symlink·특수 파일은 세지 않는다.
 fn version_files(root: &Path) -> std::io::Result<Vec<String>> {
     let mut out = Vec::new();
@@ -87,9 +95,25 @@ impl Host {
         aaa_common::file_space::available_bytes(path)
     }
 
-    /// 보관함 볼륨의 여유를 본다. 경고선·정지선 아래로 내려갈 때 프로젝트 inbox에 한 번 알리고(회복 뒤 다시 내려가면 다시),
-    /// 정지선 아래면 `Unavailable`을 돌려 새 사본을 쓰지 않게 한다. 여유를 재지 못하면 쓰기를 막지 않고 로그만 남긴다.
+    /// 정지선 아래면 `Unavailable`을 돌려 새 사본을 쓰지 않게 한다.
     pub(crate) fn library_space_check(&self, project: &str) -> Result<(), ErrorBody> {
+        match self.library_space_stop(project) {
+            Some(message) => Err(err(ErrorCode::Unavailable, message)),
+            None => Ok(()),
+        }
+    }
+
+    /// 정지선 아래면 그 문구. 여유를 재지 못하거나 상태를 읽고 쓰지 못하면 쓰기를 막지 않고 로그만 남긴다.
+    pub(crate) fn library_space_stop(&self, project: &str) -> Option<String> {
+        self.library_space_level(project)
+            .inspect_err(|error| aaa_common::diagnostic::observe(error, "여유 판정 실패는 쓰기를 막지 않는다"))
+            .ok()
+            .flatten()
+    }
+
+    /// 보관함 볼륨의 여유를 본다. 경고선·정지선 아래로 내려갈 때 프로젝트 inbox에 한 번 알리고(회복 뒤 다시 내려가면 다시),
+    /// 정지선 아래면 그 문구를 돌려준다.
+    fn library_space_level(&self, project: &str) -> Result<Option<String>, ErrorBody> {
         let dir = self.project_dir(project)?;
         let cfg = self.profile_config().unwrap_or_else(|error| {
             aaa_common::diagnostic::observe(&error, "설정을 못 읽어 시작할 때 읽은 여유 기준을 쓴다");
@@ -98,13 +122,13 @@ impl Host {
         let warn = cfg.projects.library_free_warn_mb.saturating_mul(MIB);
         let stop = cfg.projects.library_free_stop_mb.saturating_mul(MIB);
         if warn == 0 && stop == 0 {
-            return Ok(());
+            return Ok(None);
         }
         let free = match self.library_free_bytes(&dir) {
             Ok(free) => free,
             Err(e) => {
                 tracing::warn!(project=%project, "보관함 여유 공간을 재지 못했다: {e} (OS {:?})", e.raw_os_error());
-                return Ok(());
+                return Ok(None);
             }
         };
         let level = if stop > 0 && free < stop {
@@ -145,13 +169,7 @@ impl Host {
                 self.db.set_meta(&key, &level.to_string()).map_err(internal)?;
             }
         }
-        if level == 2 {
-            return Err(err(
-                ErrorCode::Unavailable,
-                format!("보관함 디스크 여유 {}MiB가 정지선 {}MiB 아래다", free / MIB, stop / MIB),
-            ));
-        }
-        Ok(())
+        Ok((level == 2).then(|| format!("보관함 디스크 여유 {}MiB가 정지선 {}MiB 아래다", free / MIB, stop / MIB)))
     }
 
     /// 같은 보고의 판 폴더 중 대조할 앞 판(최신부터, 실제로 있는 것만).
@@ -294,7 +312,18 @@ impl Host {
                 stopped = Some(reason);
                 continue;
             }
-            let files: Vec<LibraryFile> = self.manifest(&dir, &id);
+            let files: Vec<LibraryFile> = match std::fs::read(manifest_path(&dir, &id))
+                .map_err(|e| e.to_string())
+                .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))
+            {
+                Ok(files) => files,
+                Err(e) => {
+                    out.skipped.push(LibrarySkip {
+                        name: id, reason: format!("판 목록(manifest)을 읽지 못했다: {e}")
+                    });
+                    continue;
+                }
+            };
             let candidates = self.restore_neighbors(project, &target.source, &id);
             match restore_version(&source.join(&id), &library, &id, &files, &candidates, dry_run) {
                 Ok((linked, linked_bytes, copied)) => {
@@ -376,11 +405,10 @@ fn compact_version(root: &Path, prev: &Path, dry_run: bool, out: &mut LibraryCom
                 continue;
             }
             if let Err(e) = std::fs::rename(&temp, &path) {
-                aaa_common::diagnostic::ignored(
-                    std::fs::remove_file(&temp),
-                    "임시 링크 정리 실패는 원래 오류를 덮지 않는다",
-                );
-                return Err(e);
+                // 열린 파일 등으로 못 바꾸면 원본을 그대로 두고 다음 파일로 간다.
+                tracing::warn!(path=%path.display(), "중복 제거 교체 실패, 원본을 둔다: {e} (OS {:?})", e.raw_os_error());
+                std::fs::remove_file(&temp)?;
+                continue;
             }
         }
         out.linked_files += 1;
@@ -439,6 +467,8 @@ fn restore_version(
                 linked_bytes += size;
                 continue;
             }
+            // 같은 이름이 이미 있으면(대소문자만 다른 경로 등) 앞 판과 나눈 inode일 수 있다: 자르지 않고 이름만 뗀다.
+            unlink_existing(&dest).map_err(io_error)?;
             let mut output = std::fs::File::create(&dest).map_err(io_error)?;
             let n = std::io::copy(&mut (&mut input).take(size.saturating_add(1)), &mut output).map_err(io_error)?;
             if n != size {

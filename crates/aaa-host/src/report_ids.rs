@@ -118,6 +118,8 @@ impl Host {
                 {
                     continue;
                 }
+                // 같은 이름이 이미 있으면(대소문자만 다른 경로 등) 앞 판과 나눈 inode일 수 있다: 자르지 않고 이름만 뗀다.
+                crate::library_store::unlink_existing(&path).map_err(internal)?;
                 let mut output = std::fs::File::create(path).map_err(internal)?;
                 use std::io::Read;
                 let copied = std::io::copy(&mut input.take(size.saturating_add(1)), &mut output).map_err(internal)?;

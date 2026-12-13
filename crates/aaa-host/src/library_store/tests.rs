@@ -265,17 +265,20 @@ async fn active_thread_keeps_newest_and_referenced_versions_even_past_the_size_l
     h.library_link("demo", &ids[1], None, "test").unwrap();
     let revoked = h.library_link("demo", &ids[2], None, "test").unwrap();
     h.db.library_link_revoke(&revoked.id).unwrap();
+    // 넷째 판은 열린 할 일이 링크한다.
+    std::fs::write(dir.join("TASKS.md"), format!("## Backlog\n- [ ] 다시 보기 [결과](library/{}/result.md)\n", ids[3]))
+        .unwrap();
     let now = aaa_common::util::now_ms();
     let plan = h.library_prune_preview(None, None, now).unwrap();
-    // 최신 2판(ids[5]·ids[4])·답 카드(ids[0])·공유 링크(ids[1])·최신 사본은 남는다. 보호분이 상한을 넘어도
+    // 최신 2판(ids[5]·ids[4])·답 카드(ids[0])·공유 링크(ids[1])·열린 할 일(ids[3])·최신 사본은 남는다. 보호분이 상한을 넘어도
     // 나머지 과거 판은 「판 수」로 정리한다.
     assert!(plan.protected_size > plan.max_size);
     let mut names: Vec<_> = plan.candidates.iter().map(|c| (c.name.clone(), c.reason.clone())).collect();
     names.sort();
-    assert_eq!(names, vec![(ids[2].clone(), "판 수".to_string()), (ids[3].clone(), "판 수".to_string())]);
+    assert_eq!(names, vec![(ids[2].clone(), "판 수".to_string())]);
     let FrontResponse::LibraryPruned { removed } = h.library_retention_pass_at(now).unwrap() else { panic!() };
-    assert_eq!(removed.len(), 2);
-    for id in [&ids[0], &ids[1], &ids[4], &ids[5]] {
+    assert_eq!(removed.len(), 1);
+    for id in [&ids[0], &ids[1], &ids[3], &ids[4], &ids[5]] {
         assert_eq!(lab.file(id, "result.md").await.len(), BIG);
     }
     assert!(h.report_library("demo", &ids[2], None, false).is_err());
@@ -287,4 +290,22 @@ async fn active_thread_keeps_newest_and_referenced_versions_even_past_the_size_l
     let keep_all = Lab::new(0, 1);
     keep_all.publish("week", "a").unwrap();
     assert!(keep_all.h.library_prune_preview(None, None, now).unwrap().candidates.iter().all(|c| c.reason != "판 수"));
+}
+
+#[test]
+fn repeated_path_in_one_version_never_rewrites_the_inode_shared_with_older_versions() {
+    let lab = Lab::new(20, 0);
+    let first = lab.publish("week", "a").unwrap();
+    let old = lab.dir().join("library").join(&first).join("media/big.bin");
+    let before = std::fs::metadata(&old).unwrap().modified().unwrap();
+    // 대소문자만 다른 경로처럼 한 판 안에서 같은 이름이 두 번 오면 둘째는 링크가 EEXIST로 실패해 복사로 간다.
+    let source = lab.root.join("source");
+    let mut files = lab.h.manifest(&lab.dir(), &first);
+    let big = files.iter().find(|f| f.path == "media/big.bin").unwrap().clone();
+    files.push(big);
+    let meta = LibraryReportRow { project: "demo".into(), name: "week".into(), ..Default::default() };
+    let next = lab.h.snapshot_report_version("demo", "week", "dup", &source, &files, None, &meta).unwrap();
+    assert_eq!(std::fs::metadata(&old).unwrap().modified().unwrap(), before, "앞 판의 파일을 제자리에서 다시 쓰지 않는다");
+    assert_ne!(lab.key(&first, "media/big.bin"), lab.key(&next, "media/big.bin"));
+    assert_eq!(std::fs::read(&old).unwrap().len(), lab.big);
 }

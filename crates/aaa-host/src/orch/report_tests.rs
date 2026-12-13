@@ -968,6 +968,33 @@ async fn low_disk_stop_line_updates_only_the_body_and_retries_the_copy_after_spa
 }
 
 #[tokio::test]
+async fn low_disk_stop_line_lets_unchanged_last_collect_resolve_and_holds_question_reports() {
+    let lab = Lab::with_report(0, b"old", "good.txt", b"old", "[완료] 끝\n");
+    let dir = lab.h.project_dir("p").unwrap();
+    lab.h.collect("p", "t-0001", true).await.unwrap();
+    let done = lab.h.load("p", "t-0001").unwrap();
+    let revision = lab.h.thread_report_id("p", "t-0001", done.report_hash.as_deref()).unwrap();
+    *lab.h.library_free_override.lock().unwrap() = Some(1 << 30);
+    // 바뀐 것이 없으면 정지선 아래에서도 마지막 회수가 성공해 resolve를 막지 않는다.
+    lab.h.collect("p", "t-0001", true).await.unwrap();
+    let again = lab.h.load("p", "t-0001").unwrap();
+    assert_eq!(again.copy.as_deref(), Some("complete"));
+    assert_eq!(lab.h.thread_report_id("p", "t-0001", again.report_hash.as_deref()).as_deref(), Some(revision.as_str()));
+    // 같은 본문이라도 첨부가 바뀌면 받을 것이 있어 판 보존 실패로 남긴다.
+    *lab.file.lock().unwrap() = (b"new", b"new");
+    let error = lab.h.collect("p", "t-0001", true).await.unwrap_err();
+    assert!(error.message.contains("정지선"), "{}", error.message);
+    assert_eq!(std::fs::read(dir.join("library/t-0001/good.txt")).unwrap(), b"old");
+    // 질문 카드가 있는 보고는 옛 자료로 답하지 않게 본문까지 보류한다.
+    *lab.report.lock().unwrap() = "[결정 필요] 질문 1개: 진행\n## Questions\n### 1. 진행\n- A 진행\n- B 보류\n";
+    let held = lab.h.collect("p", "t-0001", false).await.unwrap_err();
+    assert!(held.message.contains("보고를 보류한다"), "{}", held.message);
+    assert_eq!(lab.h.verified_report(&lab.h.load("p", "t-0001").unwrap()).as_deref(), Some("[완료] 끝\n"));
+    assert!(lab.h.thread_show("p", "t-0001").unwrap().questions.is_none_or(|q| q.items.is_empty()));
+    lab.close().await;
+}
+
+#[tokio::test]
 async fn default_review_recovers_same_body_media_after_version_and_transfer_failures() {
     let lab = Lab::with_report(0, b"old", "view.png", b"old", "[검수 대기] 시안\n\n![그림](library/view.png)\n");
     lab.h.collect("p", "t-0001", false).await.unwrap();

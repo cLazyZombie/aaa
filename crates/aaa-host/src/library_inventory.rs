@@ -69,6 +69,17 @@ fn referenced_versions(host: &Host, project: &str, now: u64) -> Result<HashSet<S
             .filter(|l| !l.revoked && l.expires > now)
             .map(|l| l.thread),
     );
+    // 열린 할 일 본문이 가리키는 판(웹 「할 일에 추가」는 r 판 문서도 링크한다).
+    let tasks = match std::fs::read_to_string(host.project_dir(project)?.join("TASKS.md")) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(internal(format!("TASKS.md 읽기 실패: {e}"))),
+    };
+    for path in crate::task_attach::refs(&tasks) {
+        if let Some((name, _)) = path.strip_prefix("library/").and_then(|p| p.split_once('/')) {
+            names.insert(name.to_string());
+        }
+    }
     Ok(names)
 }
 
