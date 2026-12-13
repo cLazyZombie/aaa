@@ -329,7 +329,7 @@ impl Host {
         text: Option<String>,
         actor: &str,
     ) -> Result<FrontResponse, ErrorBody> {
-        self.reply_by_id_inner(project, id, choice, text, actor, false).await
+        self.reply_by_id_inner(project, id, choice, text, actor, None).await
     }
 
     pub(crate) async fn reply_by_id_inner(
@@ -339,8 +339,9 @@ impl Host {
         choice: Option<&str>,
         text: Option<String>,
         actor: &str,
-        auto: bool,
+        auto_revision: Option<&str>,
     ) -> Result<FrontResponse, ErrorBody> {
+        let auto = auto_revision.is_some();
         let target = self.db.question_target((!project.is_empty()).then_some(project), id).map_err(internal)?;
         let Some(target) = target else {
             // 숫자로만 된 옛 무작위 확인창 ID도 기존 경로로 받는다.
@@ -397,6 +398,9 @@ impl Host {
                 ),
             }
         };
+        if auto_revision.is_some_and(|revision| revision != hash) {
+            return Err(err(ErrorCode::Conflict, "자동 결정 뒤 질문의 보고 판이 바뀌었다"));
+        }
         let item = items.get(target.position).ok_or_else(|| err(ErrorCode::NotFound, "질문이 없다"))?;
         if item.id.as_deref() != Some(id) {
             return Err(err(ErrorCode::BadRequest, "이미 닫혔거나 바뀐 질문이다"));
@@ -429,7 +433,9 @@ impl Host {
             if target.kind == "thread" {
                 let current = self.load(project, &target.subject)?;
                 // 개별 ID와 위치는 아래 DB claim이 맞춘다. 이전 기록의 질문 본문에는 ID가 없을 수 있다.
-                if current.question_answer.is_some() || current.question_revision().as_deref() != Some(&hash) {
+                if current.question_answer.is_some()
+                    || self.thread_question_revision(&current).as_deref() != Some(&hash)
+                {
                     return Err(err(ErrorCode::Conflict, "이미 답했거나 바뀐 질문이다"));
                 }
             }

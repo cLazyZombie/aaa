@@ -181,7 +181,7 @@ impl Host {
             project: rec.project.clone(),
             thread: rec.id.clone(),
             report_changed_ms: rec.report_changed_ms,
-            report_id: self.thread_report_id(&rec.project, &rec.id, Some(report)),
+            report_id: self.question_report_version(rec),
             delivery_pane: self.thread_delivery_pane(rec, pane)?,
             answer_at_ms,
             require_idle_prompt: false,

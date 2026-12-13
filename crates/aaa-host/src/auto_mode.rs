@@ -177,7 +177,8 @@ impl Host {
         }
         let dir = self.project_dir(project)?;
         let snapshot = dir.join("asks").join(&decision_id);
-        self.snapshot_question(&dir, &rec, &snapshot).map_err(internal)?;
+        Self::snapshot_question_at(&dir, &rec.id, &qs.items, &snapshot, thread.report_id.as_deref())
+            .map_err(internal)?;
         let files_base = Some(format!("/api/v1/projects/{project}/asks/{decision_id}/"));
         self.auto_reserve(
             project,
@@ -201,7 +202,7 @@ impl Host {
                 files_base,
             },
         )?;
-        let result = self.reply_by_id_inner(project, id, choice.as_deref(), text, actor, true).await;
+        let result = self.reply_by_id_inner(project, id, choice.as_deref(), text, actor, Some(&qs.report_hash)).await;
         self.auto_finish(project, &decision_id, result.as_ref().err().map(|e| e.message.clone()))?;
         result
     }

@@ -272,7 +272,12 @@ impl Host {
                     r.copy = Some("failed".into());
                     r.copy_failures = r.copy_failures.saturating_add(1);
                     r.copy_retry_at_ms = aaa_common::util::now_ms().saturating_add(self.cfg.projects.tick_secs * 1000);
-                    r.copy_notes = vec![e.message.clone()];
+                    // 이어진 전송 오류가 미보존 판의 재수집 표시를 지우지 않게 한다.
+                    r.copy_notes.retain(|note| {
+                        note.starts_with(crate::report_mark::VERSION_COPY_FAILED)
+                            && !e.message.starts_with(crate::report_mark::VERSION_COPY_FAILED)
+                    });
+                    r.copy_notes.insert(0, e.message.clone());
                 })?;
                 self.flow(&rec, "copy_failed", None, e.message.clone());
                 if rec.copy_failures == 2 && !nofile {
@@ -492,11 +497,11 @@ impl Host {
                     .ok()
                     != old_manifest;
             let mut version_created = false;
+            let mut version_failure = None;
             if rec.report_hash.as_ref() != Some(&snap.hash)
                 || changed
                 || self.thread_report_id(project, id, Some(&snap.hash)).is_none()
-                || (rec.copy.as_deref() == Some("failed")
-                    && rec.copy_notes.iter().any(|n| n.starts_with("보고 판 보존 실패")))
+                || crate::report_mark::report_version_pending(&rec)
             {
                 let files = self.manifest(&dir, id);
                 let meta = crate::db::LibraryReportRow {
@@ -512,7 +517,9 @@ impl Host {
                     Err(e) => {
                         // 판 보존의 실패도 첨부 전송 실패처럼 기록한다. 최신 본문·단계·ack 처리는
                         // 계속하고, 불완전한 r 판은 snapshot_report_version이 공개하지 않는다.
-                        failures.push(format!("보고 판 보존 실패: {}", e.message));
+                        let note = format!("{}: {}", crate::report_mark::VERSION_COPY_FAILED, e.message);
+                        failures.insert(0, note.clone());
+                        version_failure = Some(note);
                     }
                 }
             }
@@ -524,7 +531,8 @@ impl Host {
             if check_artifacts {
                 self.check_artifacts_after_copy(&rec).await;
             }
-            let skipped: Vec<String> = snap.skipped.iter().map(|s| format!("{}: {}", s.path, s.reason)).collect();
+            let skipped: Vec<String> =
+                snap.skipped.iter().map(|s| format!("{}: {}", s.path, s.reason)).chain(version_failure).collect();
             // 기억의 실패도 새 본문·완료 단계는 보존한다. 사본 실패로 남겨 마지막
             // 회수·resolve의 거부와 기존 재수집 경로는 그대로 유지한다.
             if let Err(error) = self.automation_copy_memory(&rec, last).await {

@@ -38,6 +38,15 @@ test("서버의 일부 답을 반영해도 다른 질문의 직접 답과 명시
   assert.equal(mergeQuestionDraft(one, { ...local, custom: "옛 초안" }).custom, "CLI 직접 답");
 });
 
+test("기본 검수는 같은 q-ID와 자료 경로여도 다른 보고 판의 초안을 잇지 않는다", () => {
+  const disk = storage(), store = new QuestionDraftStore(() => disk);
+  const first = question({ review: true, report_hash: "same~r-0001" });
+  const next = { ...first, report_hash: "same~r-0002" };
+  store.write("thread", first, local);
+  assert.deepEqual(store.read("thread", first), local);
+  assert.deepEqual(store.read("thread", next), mergeQuestionDraft(next));
+});
+
 test("이미 받은 일부 답을 다시 고친 선택도 목록 갱신·새로고침 뒤 유지한다", () => {
   const disk = storage(), store = new QuestionDraftStore(() => disk);
   const q = question({ draft: { picks: [0, null], comments: [null, null], text: null } });
