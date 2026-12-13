@@ -1765,15 +1765,24 @@ pub(super) fn render_front(r: &FrontResponse) -> String {
             }
             let _ = writeln!(s, "\n{}", p.task.trim_end());
         }
-        FrontResponse::TaskEdited { board, log_ids, warnings, .. } => {
+        FrontResponse::TaskBoardPage { json, .. } => s.push_str(json),
+        FrontResponse::TaskEdited { board, receipt, log_ids, warnings, .. } => {
             for warning in warnings {
                 let _ = writeln!(s, "경고: {warning}");
             }
-            if log_ids.is_empty() {
-                let _ = writeln!(s, "바뀐 것이 없다(TASKS.md sha256 {})", board.sha256);
+            let sha = receipt
+                .as_ref()
+                .map(|r| r.sha256.as_str())
+                .or_else(|| board.as_ref().map(|b| b.sha256.as_str()))
+                .unwrap_or_default();
+            if !receipt.as_ref().map_or(!log_ids.is_empty(), |r| r.saved) {
+                let _ = writeln!(s, "바뀐 것이 없다(TASKS.md sha256 {sha})");
             } else {
                 let ids: Vec<String> = log_ids.iter().map(|i| format!("#{i}")).collect();
-                let _ = writeln!(s, "저장했다: 기록 {} · TASKS.md sha256 {}", ids.join(" "), board.sha256);
+                let _ = writeln!(s, "저장했다: 기록 {} · TASKS.md sha256 {sha}", ids.join(" "));
+            }
+            if receipt.as_ref().is_some_and(|r| r.details_omitted) {
+                let _ = writeln!(s, "편집 상세는 aaa task log에서 이어 읽는다");
             }
         }
         FrontResponse::RecordSearch(page) => {

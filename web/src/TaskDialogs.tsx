@@ -84,7 +84,7 @@ export function ConflictDialog({ conflict, mine, onReopen, onClose }: { conflict
               </pre>
             ) : (
               <p className="muted" data-testid="task-conflict-latest">
-                지워졌다(기록에서 되살릴 수 있다)
+                {conflict.latest_id ? "최신 원문을 불러오지 못했다" : "지워졌다(기록에서 되살릴 수 있다)"}
               </p>
             )}
           </section>

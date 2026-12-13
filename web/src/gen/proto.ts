@@ -1071,6 +1071,8 @@ default_profile?: string,
  */
 review_profiles?: { [key in string]: string }, };
 
+export type TaskBoardQuery = { cursor: string | null, };
+
 export type TaskSuggestion = { title: string, owner: string | null, thread: string | null,
 /**
  * 제안한 뒤의 메모 전체(지금 메모 앞에 옮긴 글을 둔다)
@@ -1137,7 +1139,19 @@ op: number, reason: string,
 /**
  * 그 task의 지금 원문(같은 제목으로 찾은 것, 지워졌으면 없음)
  */
-latest: TaskView | null, };
+latest: TaskView | null,
+/**
+ * 한 항목이 응답 한도를 넘으면 보드 페이지에서 이 ID의 최신 원문을 읽는다.
+ */
+latest_id?: string, };
+
+export type TaskEditChange = { action: TaskAction, list: string, title: string, id: string | null, };
+
+export type TaskEditReceipt = { saved: boolean, sha256: string, changes: Array<TaskEditChange>,
+/**
+ * 큰 일괄 편집의 상세는 변경 기록에서 이어 읽는다.
+ */
+details_omitted: boolean, };
 
 export type TaskAction = "add" | "update" | "delete" | "move" | "list_add" | "list_rename" | "list_merge" | "list_delete" | "list_move" | "restore" | "raw" | "auto_clean" | "completed" | "auto_merge" | "auto_mode";
 
@@ -1733,7 +1747,7 @@ task_block?: string, } | { "op": "thread_start_preview", project?: string, from_
 /**
  * 할 일. 비면 「하던 일을 이어 하되 이제 이 프로젝트 thread다」
  */
-task: string, } | { "op": "thread_next", project?: string, thread: string, line: number | null, add: string | null, } | { "op": "thread_followup", project?: string, thread: string, id: string, task: string | null, reason: string | null, } | { "op": "context", project?: string, peek: boolean, } | { "op": "assignable", project?: string, check: string | null, } | { "op": "tasks", project?: string, } | { "op": "task_queue", project?: string, action: QueueOp, } | { "op": "task_archive", project?: string,
+task: string, } | { "op": "thread_next", project?: string, thread: string, line: number | null, add: string | null, } | { "op": "thread_followup", project?: string, thread: string, id: string, task: string | null, reason: string | null, } | { "op": "context", project?: string, peek: boolean, } | { "op": "assignable", project?: string, check: string | null, } | { "op": "tasks", project?: string, page?: TaskBoardQuery, } | { "op": "task_queue", project?: string, action: QueueOp, } | { "op": "task_archive", project?: string,
 /**
  * 비면 보기, 있으면 같은 ID로 활성 목록에 복원(예약은 복원하지 않는다).
  */
@@ -1745,7 +1759,7 @@ view?: TaskArchiveQuery, } | { "op": "task_edit", project?: string, ops: Array<T
 /**
  * 사용자 지시로 모델·머신만 변경하는 근거 한 줄(FRONT_API 1.97). 예약 순서와 시작 승인을 유지한다.
  */
-user_request?: string, } | { "op": "task_add_from_answer", project?: string, question: string, task: TaskOp, } | { "op": "task_attention_answer", project?: string, at: TaskAnchor, report_hash: string | null, action: TaskAttentionAction, } | { "op": "task_log", project?: string, before: number | null, limit: number | null, filter: TaskLogFilter | null,
+user_request?: string, compact?: boolean, } | { "op": "task_add_from_answer", project?: string, question: string, task: TaskOp, compact?: boolean, } | { "op": "task_attention_answer", project?: string, at: TaskAnchor, report_hash: string | null, action: TaskAttentionAction, compact?: boolean, } | { "op": "task_log", project?: string, before: number | null, limit: number | null, filter: TaskLogFilter | null,
 /**
  * 표시 ID·ULID 또는 제목으로 기록을 거른다.
  */
@@ -2020,11 +2034,11 @@ message: MessageView | null, } | { "kind": "context" } & ProjectContext | { "kin
 /**
  * `check`가 통과했을 때 설명
  */
-valid: string | null, } | { "kind": "task_board" } & TaskBoard | { "kind": "design_tree", repos: Array<DesignRepoView>, } | { "kind": "idea_links", links: { [key in string]: string }, } | { "kind": "design_doc", doc: DesignDoc, } | { "kind": "design_branch", branch: DesignBranchView, } | { "kind": "design_saved", path: string, commit: string, blob: string, } | { "kind": "design_detached", path: string, commit: string, warnings: Array<string>, } | { "kind": "design_log", entries: Array<DesignLogEntry>, } | { "kind": "design_ids", ids: Array<DesignIdView>, } | { "kind": "design_ids_marked", branch: string, marked: number,
+valid: string | null, } | { "kind": "task_board" } & TaskBoard | { "kind": "task_board_page", json: string, next: string | null, } | { "kind": "design_tree", repos: Array<DesignRepoView>, } | { "kind": "idea_links", links: { [key in string]: string }, } | { "kind": "design_doc", doc: DesignDoc, } | { "kind": "design_branch", branch: DesignBranchView, } | { "kind": "design_saved", path: string, commit: string, blob: string, } | { "kind": "design_detached", path: string, commit: string, warnings: Array<string>, } | { "kind": "design_log", entries: Array<DesignLogEntry>, } | { "kind": "design_ids", ids: Array<DesignIdView>, } | { "kind": "design_ids_marked", branch: string, marked: number,
 /**
  * 고른 문서 중 넣지 않은 수: 그 사이 옮겼거나 지웠거나 이미 표지가 있다
  */
-skipped: number, commit: string | null, } | { "kind": "design_handoff", handoff: DesignHandoffView, } | { "kind": "task_queue", entries: Array<TaskReservation>, } | { "kind": "task_archive", entries: Array<ArchivedTask>, next?: string, repos?: Array<TaskHistoryRepo>, profiles?: Array<string>, machines?: Array<string>, } | { "kind": "task_edited", board: TaskBoard, conflict: TaskConflict | null, log_ids: number[],
+skipped: number, commit: string | null, } | { "kind": "design_handoff", handoff: DesignHandoffView, } | { "kind": "task_queue", entries: Array<TaskReservation>, } | { "kind": "task_archive", entries: Array<ArchivedTask>, next?: string, repos?: Array<TaskHistoryRepo>, profiles?: Array<string>, machines?: Array<string>, } | { "kind": "task_edited", board?: TaskBoard, receipt?: TaskEditReceipt, conflict: TaskConflict | null, log_ids: number[],
 /**
  * 메모 교체로 기존 줄이 빠졌을 때 줄 수·원문 기록 번호(FRONT_API 1.134)
  */

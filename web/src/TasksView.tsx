@@ -37,7 +37,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import type { MachineView, OwnerChoice, QueueOp, TaskBoard, TaskConflict, TaskLogEntry, TaskOp, TaskThread, TaskView, ThreadGroup, ThreadStage, ThreadView } from "./gen/proto";
-import { ApiError, call, me, onTasksChanged } from "./api";
+import { ApiError, call, me, onTasksChanged, readTaskBoard } from "./api";
 import { DrawerToggle, HeadMore, HeadNote } from "./drawer";
 import { GROUP_WORD } from "./sidebarModel";
 import { RowMenu, type RowMenuItem } from "./RowMenu";
@@ -123,25 +123,25 @@ function apiAtLeast(v: string | null | undefined, [major, minor]: readonly [numb
 /**
  * 할 일 board(활동 막대 배지와 할 일 화면이 함께 쓴다). host 연결이 오를 때, host `tasks` 사건(TASKS.md가 바뀜)마다, 열린 thread
  * 모음이 바뀔 때(「task 없는 열린 thread」), 할 일이나 「답할 것」 화면을 열거나 그 화면으로 돌아올 때 다시 읽는다.
- * 늦게 돌아온 옛 응답은 버린다. 편집 응답의 board는 `replace`로
- * 바로 넣는다. 그 편집의 `tasks` 사건이 시작한 읽기는 버리지 않는다(편집 둘의 응답이 거꾸로 와도 그 읽기가 최신 판으로 덮는다).
+ * 늦게 돌아온 옛 응답은 버린다. 저장 직후 시작한 읽기도 같은 순번을 쓴다.
  */
-export function useTaskBoard(up: boolean, openThreads: string, view: "tasks" | "asks" | null): { board: TaskBoard | null; error: string | null; replace: (b: TaskBoard) => void } {
+export function useTaskBoard(up: boolean, openThreads: string, view: "tasks" | "asks" | null) {
   const [board, setBoard] = useState<TaskBoard | null>(null);
   const [error, setError] = useState<string | null>(null);
   const seq = useRef(0);
-  const load = useCallback(() => {
+  const load = useCallback(async () => {
     const n = ++seq.current;
-    call({ op: "tasks" })
-      .then((r) => {
-        if (n !== seq.current || r.kind !== "task_board") return;
-        const { kind: _kind, ...b } = r;
+    try {
+      const b = await readTaskBoard();
+      if (n === seq.current) {
         setBoard(b);
         setError(null);
-      })
-      .catch((e: unknown) => {
-        if (n === seq.current) setError(e instanceof ApiError ? e.message : String(e));
-      });
+      }
+      return b;
+    } catch (e) {
+      if (n === seq.current) setError(e instanceof ApiError ? e.message : String(e));
+      return null;
+    }
   }, []);
   const replace = useCallback((b: TaskBoard) => {
     setBoard(b);
@@ -164,7 +164,7 @@ export function useTaskBoard(up: boolean, openThreads: string, view: "tasks" | "
   }, [up, view, load]);
   // 같은 hash여도 다시 읽는다: 열린 thread·예약만 바뀐 사건도 TASKS.md hash는 그대로다
   useEffect(() => onTasksChanged(() => load()), [load]);
-  return { board, error, replace };
+  return { board, error, replace, load };
 }
 /**
  * 이 기기가 할 일 화면에서 본 `me` task(활동 막대 배지의 「새 me task」, t-0469 §3.1). 기기마다 localStorage에 둔다. 처음 읽는 기기는
@@ -233,6 +233,7 @@ export function TasksView({
   target = null,
   onTarget,
   onBoard,
+  onReload,
   onThread,
   onHandOff,
   onSeenMine,
@@ -256,8 +257,9 @@ export function TasksView({
   focusRequest?: TaskFocusRequest;
   target?: string | null;
   onTarget?: (id: string | null) => void;
-  /** 편집 응답의 새 board */
+  /** 구판 host 편집 응답의 보드 */
   onBoard: (b: TaskBoard) => void;
+  onReload: () => Promise<TaskBoard | null>;
   onThread: (id: string) => void;
   /** 「coordinator에게 맡기기」: coordinator 입력칸에 글을 채우고 그 pane을 연다(새 API 없음, t-0469 §3.4) */
   onHandOff?: (text: string) => Promise<void>;
@@ -469,18 +471,24 @@ export function TasksView({
     setCreating(null);
   }, [target, onTarget]);
 
-  /** host에 동작을 보내고 새 board를 넣는다. 충돌이면 창을 띄우고 null */
+  /** 저장 결과를 받고 보드를 갱신한다. 충돌이면 창을 띄우고 null */
   const [saveWarnings, setSaveWarnings] = useState<string[]>([]);
   const edit = async (ops: TaskOp[], mine: MyEdit | null) => {
-    const r = await call({ op: "task_edit", ops, base_sha256: null });
+    const r = await call({ op: "task_edit", ops, base_sha256: null, compact: true });
     if (r.kind !== "task_edited") throw new Error(`예상하지 못한 응답: ${r.kind}`);
-    onBoard(r.board);
-    setSaveWarnings(r.conflict ? [] : (r.warnings ?? []));
+    if (r.board) onBoard(r.board);
+    const fresh = r.board ?? await onReload();
+    setSaveWarnings(r.conflict ? [] : [
+      ...(r.warnings ?? []),
+      ...(r.receipt?.details_omitted ? ["편집 상세는 변경 기록에서 이어 읽는다"] : []),
+    ]);
     if (r.conflict) {
-      setDialog({ kind: "conflict", conflict: r.conflict, mine });
+      const conflict = r.conflict;
+      const latest = conflict.latest_id ? fresh?.tasks.find((t) => t.id === conflict.latest_id) ?? null : conflict.latest;
+      setDialog({ kind: "conflict", conflict: { ...conflict, latest }, mine });
       return null;
     }
-    return r;
+    return { ...r, board: fresh, saved: r.receipt?.saved ?? (r.log_ids.length > 0) };
   };
   /** 메뉴·끌기의 동작(실패는 화면 위 띠로) */
   const [opError, setOpError] = useState<string | null>(null);
@@ -489,7 +497,7 @@ export function TasksView({
     void edit(ops, null).catch((e: unknown) => setOpError(e instanceof Error ? e.message : String(e)));
   };
   // 첨부를 바로 저장하는 메모 고치기(plan §8.327): 차례로 줄 세워 그때의 최신 판에 쓴다. 저장 중에 또 붙여도(빠른 두 번 붙여넣기)
-  // 앞 저장이 끝난 판의 블록으로 이어 쓴다. 판은 편집 응답의 board로 바로 넘긴다(부모가 다시 그리기를 기다리지 않는다)
+  // 앞 저장 뒤 다시 읽은 블록으로 이어 쓴다(부모가 다시 그리기를 기다리지 않는다).
   const boardRef = useRef(board);
   const boardProp = useRef(board);
   if (board !== boardProp.current) {
@@ -515,9 +523,9 @@ export function TasksView({
   const onSave = async (ops: TaskOp[], mine: MyEdit | null): Promise<SaveResult> => {
     const r = await edit(ops, mine);
     if (!r) return { kind: "conflict" };
-    if (r.log_ids.length === 0) return { kind: "none" };
+    if (!r.saved) return { kind: "none" };
     const title = mine?.title ?? "";
-    const t = r.board.tasks.find((x) => x.title === title) ?? r.board.tasks.find((x) => x.title.toLowerCase() === title.toLowerCase());
+    const t = r.board?.tasks.find((x) => x.title.toLowerCase() === title.toLowerCase());
     // 저장을 기다리는 동안 다른 할 일을 고르거나 상세를 닫았으면 그 선택·초안을 보존한다.
     if (selection.current.picked === picked && selection.current.creating === creating) {
       setCreating(null);
@@ -530,19 +538,20 @@ export function TasksView({
   const saveProps = async (ops: TaskOp[], mine: MyEdit | null) => {
     const r = await edit(ops, mine);
     if (!r) return null;
-    return { board: r.board, task: r.board.tasks.find((x) => x.title === mine?.title) ?? null };
+    return { board: r.board, task: r.board?.tasks.find((x) => x.title === mine?.title) ?? null };
   };
   const remove = async (t: TaskView) => {
     const r = await edit([{ op: "delete", at: anchorOf(t) }], null);
-    if (!r || r.log_ids.length === 0) return;
+    if (!r?.saved) return;
     setPicked(null);
-    setUndo({ title: t.title, logId: r.log_ids[r.log_ids.length - 1] });
+    const logId = r.log_ids.at(-1);
+    if (logId !== undefined) setUndo({ title: t.title, logId });
   };
   const restore = async (logId: number, title: string) => {
     const r = await edit([{ op: "restore", log_id: logId, list: null }], null);
     if (!r) return;
     setUndo(null);
-    const t = r.board.tasks.find((x) => x.title === title);
+    const t = r.board?.tasks.find((x) => x.title === title);
     if (t && tab === "tasks") setPicked({ title: t.title, line: t.line });
   };
 
@@ -1085,9 +1094,10 @@ export function TasksView({
           sha256={board.sha256}
           onClose={() => setDialog(null)}
           onSave={async (text, sha256) => {
-            const r = await call({ op: "task_edit", ops: [{ op: "raw_save", expected_sha256: sha256, text }], base_sha256: null });
+            const r = await call({ op: "task_edit", ops: [{ op: "raw_save", expected_sha256: sha256, text }], base_sha256: null, compact: true });
             if (r.kind !== "task_edited") throw new Error(`예상하지 못한 응답: ${r.kind}`);
-            onBoard(r.board);
+            if (r.board) onBoard(r.board);
+            else await onReload();
             return r.conflict ? "conflict" : "saved";
           }}
         />

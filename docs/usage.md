@@ -164,6 +164,8 @@ host는 프로젝트 하나만 맡으므로 명령의 프로젝트 인자는 생
 
 모든 명령은 `--json`으로 기계가 읽는 출력을 줍니다. `pane`·`tab`·`workspace`는 늘 JSON 한 줄이고, 실패하면 stderr에 `{"error":…}`를 쓰고 종료 코드 1입니다(herdr와 같다). 셸 완성은 `aaa completion zsh`(bash·fish·elvish·powershell)입니다. 자세한 것은 `aaa <명령> --help`입니다.
 
+`aaa task list`와 웹 할 일 화면은 큰 보드도 같은 판의 페이지를 모아 읽습니다. CLI 목록 JSON은 이전과 같은 `task_board` 한 건입니다. Front API 1.208의 편집 JSON에는 저장 여부·파일 해시·변경 대상인 `receipt`, 기록 번호인 `log_ids`, 메모 교체 경고인 `warnings`가 들어갑니다. 전체 목록은 `aaa task list`에서, 상세 변경 원문은 `aaa task log`에서 읽습니다.
+
 coordinator가 `aaa thread message`로 보낸 일반 지시가 전달 대기 또는 입력 전 보류 상태이면 응답에 나온 `m-` ID로 거둘 수 있습니다. 성공하면 기존 알림이 「메시지 철회됨」으로 바뀝니다. pane 입력을 위한 전송이 시작됐으면 명령이 실패하고 현재 전달 상태를 알려 줍니다. 질문 카드 답과 host 자동 메시지는 계속 기존 전달 절차를 따릅니다. 이 기능보다 앞선 버전에서 쌓인 지시는 발신 출처가 검증된 기록이 없어 철회 대상에서 빠집니다.
 ### 로컬 CLI 시간 초과
 

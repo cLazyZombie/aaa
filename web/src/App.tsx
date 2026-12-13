@@ -1819,10 +1819,15 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
               await loadDone(id);
             }}
             onTaskAnswer={async (task, action) => {
-              const r = await call({ op: "task_attention_answer", at: { list: task.list, title: task.title, block_sha256: task.block_sha256, line: task.line }, report_hash: task.attention_evidence?.report_hash ?? null, action });
-              if (r.kind !== "task_board") throw new Error(`예상하지 못한 응답: ${r.kind}`);
-              const { kind: _kind, ...board } = r;
-              taskBoard.replace(board);
+              const r = await call({ op: "task_attention_answer", at: { list: task.list, title: task.title, block_sha256: task.block_sha256, line: task.line }, report_hash: task.attention_evidence?.report_hash ?? null, action, compact: true });
+              if (r.kind === "task_board") {
+                const { kind: _kind, ...board } = r;
+                taskBoard.replace(board);
+              } else if (r.kind === "done") {
+                await taskBoard.load();
+              } else {
+                throw new Error(`예상하지 못한 응답: ${r.kind}`);
+              }
               putAsks(await call({ op: "asks", paged: true }));
             }}
             onOpenTask={(title) => {
@@ -1850,6 +1855,7 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
             target={taskAt}
             onTarget={(id) => goSel(id ? `task:${id}` : "tasks:")}
             onBoard={taskBoard.replace}
+            onReload={taskBoard.load}
             onThread={(id) => {
               const t = allThreads.find((x) => x.id === id);
               if (t) chooseThread(t);

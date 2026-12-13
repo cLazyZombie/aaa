@@ -18,6 +18,7 @@ import type {
   QuestionView,
   RolloutCard,
   SharedPreferences,
+  TaskBoard,
   ThreadView,
   WebAnswerTiming,
 } from "./gen/proto";
@@ -165,6 +166,32 @@ export async function call(req: FrontRequest, keepalive = false, timing?: Answer
     if (!(e instanceof ApiError) || e.body.code !== "passkey_required") throw e;
     const challenge = await post<PasskeyChallenge>("/api/v1/passkey/approve/begin", req);
     return post<FrontResponse>("/api/v1/passkey/approve", await withGesture("승인", () => signPasskey(challenge)));
+  }
+}
+
+/** 같은 판의 조각을 모두 모아 보드를 읽는다. 구판 host는 page를 무시하고 보드를 한 번에 보낸다. */
+export async function readTaskBoard(project?: string): Promise<TaskBoard> {
+  const chunks: string[] = [];
+  let cursor: string | null = null;
+  let restarted = false;
+  for (;;) {
+    try {
+      const r: FrontResponse = await call({ op: "tasks", project, page: { cursor } });
+      if (r.kind === "task_board") {
+        const { kind: _kind, ...board } = r;
+        return board;
+      }
+      if (r.kind !== "task_board_page") throw new Error(`예상하지 못한 응답: ${r.kind}`);
+      chunks.push(r.json);
+      if (r.next === null) return JSON.parse(chunks.join("")) as TaskBoard;
+      if (!r.json || r.next === cursor) throw new Error("할 일 보드 페이지가 나아가지 않았다");
+      cursor = r.next;
+    } catch (e) {
+      if (cursor === null || restarted || !(e instanceof ApiError) || e.body.code !== "conflict") throw e;
+      restarted = true;
+      chunks.length = 0;
+      cursor = null;
+    }
   }
 }
 

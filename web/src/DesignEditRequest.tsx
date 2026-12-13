@@ -1,6 +1,6 @@
 import { Pencil } from "lucide-react";
 import { useState } from "react";
-import { call } from "./api";
+import { call, readTaskBoard } from "./api";
 import { mdBlocks } from "./designModel";
 import type { DesignDoc, TaskView } from "./gen/proto";
 import { noteLines } from "./tasksModel";
@@ -18,7 +18,7 @@ export function DesignEditRequest({ doc, machine, block, restore, onClose }: {
   const headings = blocks.flatMap((text, index) => /^#{1,6}\s/.test(text) ? [{ text: text.split("\n")[0]!, index }] : []);
   const [scope, setScope] = useState(block ? "block" : "all");
   const [request, setRequest] = useState(restore ? `이 문서를 ${restore} 판으로 복원해 주세요.` : "");
-  const [created, setCreated] = useState<TaskView | null>(null);
+  const [created, setCreated] = useState<{ title: string; id: string | null; task: TaskView | null } | null>(null);
   const [reserved, setReserved] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -29,8 +29,8 @@ export function DesignEditRequest({ doc, machine, block, restore, onClose }: {
     setBusy(true);
     setError("");
     try {
-      let task = created;
-      if (!task) {
+      let receipt = created;
+      if (!receipt) {
         const title = `${request.trim().split("\n")[0]!.slice(0, 90)} · 기획 편집`;
         const notes = noteLines([
           `기획 문서 ${doc.repo}/${doc.path} · 기준 판 ${doc.commit}`,
@@ -39,17 +39,26 @@ export function DesignEditRequest({ doc, machine, block, restore, onClose }: {
           original && `선택한 원문\n${quote(original)}`, `편집 요청\n${quote(request.trim())}`,
           "작업 branch에서 커밋하고 aaa plan preview로 기준 판과 비교한 문서 전체와 그림·GIF를 library에 담아 보고한다. 사용자 승인 뒤 일반 착지로 진행한다.",
         ].filter(Boolean).join("\n\n"));
-        const result = await call({ op: "task_edit", project: doc.project, base_sha256: null, ops: [{
+        const result = await call({ op: "task_edit", project: doc.project, base_sha256: null, compact: true, ops: [{
           op: "add", list: "Backlog", title, repo: doc.repo, machine, profile: null, owner: null,
           person: false, notes, parent: null, before: null, thread: null,
         }] });
         if (result.kind !== "task_edited") throw new Error("할 일 생성 결과를 읽지 못했습니다.");
         if (result.conflict) throw new Error(result.conflict.reason);
-        task = result.board.tasks.find((t) => t.title === title && t.repo === doc.repo) ?? null;
-        if (!task?.short_id) throw new Error("만든 할 일의 번호를 찾지 못했습니다.");
-        setCreated(task);
+        receipt = {
+          title,
+          id: result.receipt?.changes.find((c) => c.action === "add")?.id ?? null,
+          task: result.board?.tasks.find((t) => t.title === title && t.repo === doc.repo) ?? null,
+        };
+        // 이어지는 조회나 예약이 실패해도 다음 누름은 이미 만든 항목으로 이어 간다.
+        setCreated(receipt);
       }
-      const id = task.short_id!;
+      const task = receipt.task ?? (await readTaskBoard(doc.project)).tasks.find((t) =>
+        receipt.id ? t.id === receipt.id : t.title === receipt.title && t.repo === doc.repo,
+      );
+      if (!task?.short_id) throw new Error("만든 할 일의 번호를 찾지 못했습니다.");
+      setCreated({ ...receipt, task });
+      const id = task.short_id;
       const preview = await call({ op: "thread_start_preview", project: doc.project, from_task: id, task_block: task.block_sha256 });
       if (preview.kind !== "thread_start_preview") throw new Error("작업 시작 정보를 읽지 못했습니다.");
       await call({ op: "task_queue", project: doc.project, action: {
@@ -74,7 +83,7 @@ export function DesignEditRequest({ doc, machine, block, restore, onClose }: {
         </select></label>
         {original && <blockquote className="design-edit-original">{original}</blockquote>}
         <label>요청 내용<textarea className="input" rows={4} value={request} autoFocus disabled={busy || !!created} onChange={(e) => setRequest(e.target.value)} /></label>
-        {created && <span role="status"><a href={`#task=${created.short_id}`}>{created.short_id}</a> · {reserved ? "시작 예약됨" : "할 일 생성됨"}</span>}
+        {created && <span role="status">{created.task?.short_id && <><a href={`#task=${created.task.short_id}`}>{created.task.short_id}</a> · </>}{reserved ? "시작 예약됨" : "할 일 생성됨"}</span>}
         {error && <span role="alert" className="confirm-error">{error}</span>}
       </div>
       <footer className="modal-footer"><span className="spacer" />
