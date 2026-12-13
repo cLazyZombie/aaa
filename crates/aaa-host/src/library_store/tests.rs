@@ -150,6 +150,8 @@ async fn restore_brings_moved_versions_back_linked_and_leaves_the_source_untouch
         std::fs::rename(lab.dir().join("library").join(id), overflow.join(id)).unwrap();
     }
     std::fs::create_dir(overflow.join("r-9999")).unwrap();
+    // 끊긴 되돌리기가 남긴 임시 폴더는 다음 되돌리기가 치운다.
+    std::fs::create_dir_all(lab.dir().join("library/.restore-r-0001-old/media")).unwrap();
     std::fs::create_dir(overflow.join("notes")).unwrap();
     let source = overflow.to_str().unwrap();
     let dry = lab.h.library_restore("demo", source, true).unwrap();
@@ -240,7 +242,7 @@ async fn active_thread_keeps_newest_and_referenced_versions_even_past_the_size_l
         kind: Default::default(),
     }];
     let mut ids = Vec::new();
-    for (i, byte) in [b'A', b'B', b'C', b'D', b'E', b'F'].into_iter().enumerate() {
+    for (i, byte) in b"ABCDEF".iter().copied().enumerate() {
         std::fs::write(source.join("result.md"), vec![byte; BIG]).unwrap();
         let meta = LibraryReportRow {
             project: "demo".into(),

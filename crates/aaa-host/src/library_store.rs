@@ -243,6 +243,21 @@ impl Host {
         if source.starts_with(std::fs::canonicalize(&library).unwrap_or_else(|_| library.clone())) {
             return Err(err(ErrorCode::BadRequest, "보관함 안의 폴더는 되돌릴 대상이 아니다"));
         }
+        // 되돌리기는 한 번에 하나다. 그래서 남은 임시 폴더는 앞서 끊긴 되돌리기의 것이라 지워도 된다(host 재시작 등).
+        static RUNNING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let Ok(_running) = RUNNING.try_lock() else {
+            return Err(err(ErrorCode::Conflict, "다른 판 되돌리기가 돌고 있다"));
+        };
+        if !dry_run && library.is_dir() {
+            for e in std::fs::read_dir(&library).map_err(io_error)? {
+                let e = e.map_err(io_error)?;
+                if e.file_name().to_str().is_some_and(|n| n.starts_with(".restore-"))
+                    && e.file_type().map_err(io_error)?.is_dir()
+                {
+                    std::fs::remove_dir_all(e.path()).map_err(io_error)?;
+                }
+            }
+        }
         let mut ids = Vec::new();
         for e in std::fs::read_dir(&source).map_err(io_error)? {
             let e = e.map_err(io_error)?;
