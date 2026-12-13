@@ -1,7 +1,12 @@
 //! host 사본만 정리한다. 운영 원본·실시간 등록 폴더·thread 기록은 건드리지 않는다(§8.212).
 use aaa_proto::{ErrorBody, ErrorCode, FrontResponse, LibraryPruneEntry, LibraryPrunePlan, LibraryReport};
 
+use std::collections::HashMap;
+
+use aaa_common::file_space::FileKey;
+
 use crate::library::manifest_path;
+use crate::library_inventory::{LibraryCopy, unique_size};
 use crate::{Host, err};
 
 const DAY_MS: u64 = 86_400_000;
@@ -52,11 +57,13 @@ impl Host {
         })
     }
 
+    /// `count_cap`이면 진행 중 thread의 판 수 상한 밖 판을 기한·용량과 상관없이 후보로 넣는다(자동 정리·미리 보기·웹 실행).
     fn retention_plan(
         &self,
         project: Option<&str>,
         days: u64,
         limit: u64,
+        count_cap: bool,
         now: u64,
     ) -> Result<LibraryPrunePlan, ErrorBody> {
         if let Some(p) = project {
@@ -64,9 +71,20 @@ impl Host {
         }
         // --project로 후보를 제한해도 상한은 host 전체 합계다.
         let reports = self.library_inventory()?;
-        let archived_size = reports.iter().filter(|r| r.archived).map(|r| r.size).sum();
-        let size = reports.iter().filter(|r| !r.archived).map(|r| r.size).sum();
-        let protected_size = reports.iter().filter(|r| !r.archived && r.protected).map(|r| r.size).sum();
+        // 보관한 판과 나눈 파일은 보관함 용량에 센다. 일반 사본을 지워도 풀리지 않는다.
+        let archived_keys: std::collections::HashSet<_> =
+            reports.iter().filter(|r| r.archived).flat_map(|r| r.files.iter().map(|(k, _)| *k)).collect();
+        let none = std::collections::HashSet::new();
+        let archived_size = unique_size(reports.iter().filter(|r| r.archived), &none);
+        let size = unique_size(reports.iter().filter(|r| !r.archived), &archived_keys);
+        let protected_size = unique_size(reports.iter().filter(|r| !r.archived && r.protected), &archived_keys);
+        // 파일마다 그것을 가진 사본 수. 마지막 사본을 지울 때 그 바이트가 풀린다.
+        let mut holders: HashMap<FileKey, (u32, u64)> = HashMap::new();
+        for r in &reports {
+            for (key, bytes) in &r.files {
+                holders.entry(*key).or_insert((0, *bytes)).0 += 1;
+            }
+        }
         let mut plan = LibraryPrunePlan {
             size,
             archived_size,
@@ -76,9 +94,7 @@ impl Host {
             max_days: days,
             candidates: Vec::new(),
         };
-        if limit > 0 && protected_size > limit {
-            return Ok(plan);
-        }
+        // 보호 사본만으로 상한을 넘어도 멈추지 않는다(t-2923): 보호 밖 사본을 아래 차례대로 정리하고 호출자가 경고한다.
         // 최신 이름과 그 r 판을 용량 때문에 절반만 지우면 남은 별칭이 옛 r 번호를 가리킬 수 있다.
         // 보관한 판은 별도 family라 이 묶음 삭제에도 들어가지 않는다.
         let mut families = std::collections::BTreeMap::new();
@@ -98,13 +114,25 @@ impl Host {
         });
         let cutoff = now.saturating_sub(days.saturating_mul(DAY_MS));
         let mut capacity = Vec::new();
-        let select = |family: Vec<crate::library_inventory::LibraryCopy>, reason: &str, plan: &mut LibraryPrunePlan| {
+        let select = |family: Vec<LibraryCopy>,
+                      reason: &str,
+                      plan: &mut LibraryPrunePlan,
+                      holders: &mut HashMap<FileKey, (u32, u64)>| {
             for r in family {
-                plan.remaining_size = plan.remaining_size.saturating_sub(r.size);
+                let mut freed = 0u64;
+                for (key, _) in &r.files {
+                    if let Some(entry) = holders.get_mut(key) {
+                        entry.0 = entry.0.saturating_sub(1);
+                        if entry.0 == 0 && !archived_keys.contains(key) {
+                            freed = freed.saturating_add(entry.1);
+                        }
+                    }
+                }
+                plan.remaining_size = plan.remaining_size.saturating_sub(freed);
                 plan.candidates.push(LibraryPruneEntry {
                     project: r.project,
                     name: r.name,
-                    size: r.size,
+                    size: freed,
                     reason: reason.into(),
                 });
             }
@@ -113,8 +141,10 @@ impl Host {
             if family.iter().any(|r| r.archived || r.protected || project.is_some_and(|p| p != r.project)) {
                 continue;
             }
-            if days > 0 && family[0].updated_at_ms < cutoff {
-                select(family, "기한", &mut plan);
+            if count_cap && family.iter().all(|r| r.over_cap) {
+                select(family, "판 수", &mut plan, &mut holders);
+            } else if days > 0 && family[0].updated_at_ms < cutoff {
+                select(family, "기한", &mut plan, &mut holders);
             } else {
                 capacity.push(family);
             }
@@ -123,7 +153,7 @@ impl Host {
             if limit == 0 || plan.remaining_size <= limit {
                 break;
             }
-            select(family, "용량", &mut plan);
+            select(family, "용량", &mut plan, &mut holders);
         }
 
         Ok(plan)
@@ -137,7 +167,7 @@ impl Host {
     ) -> Result<LibraryPrunePlan, ErrorBody> {
         let _lock = self.library_ops.lock().unwrap();
         let (max_days, limit) = self.library_limits()?;
-        self.retention_plan(project, days.map(u64::from).unwrap_or(max_days), limit, now)
+        self.retention_plan(project, days.map(u64::from).unwrap_or(max_days), limit, true, now)
     }
 
     /// 웹 「보고서 정리」 실행(관리 GUI W4, plan §8.343): 미리보기와 같은 판정(기한·용량)으로 다시 셈해, 후보가 사람이 본 목록
@@ -152,7 +182,7 @@ impl Host {
     ) -> Result<FrontResponse, ErrorBody> {
         let _lock = self.library_ops.lock().unwrap();
         let (max_days, limit) = self.library_limits()?;
-        let plan = self.retention_plan(project, days.map(u64::from).unwrap_or(max_days), limit, now)?;
+        let plan = self.retention_plan(project, days.map(u64::from).unwrap_or(max_days), limit, true, now)?;
         let mut found: Vec<String> = plan.candidates.iter().map(|c| format!("{}/{}", c.project, c.name)).collect();
         let mut seen = expected.to_vec();
         found.sort();
@@ -171,15 +201,18 @@ impl Host {
         let (max_days, max_size) = self.library_limits()?;
         let reports = self.library_reports(None, false)?;
         let inventory = self.library_inventory()?;
+        let archived_keys: std::collections::HashSet<_> =
+            inventory.iter().filter(|r| r.archived).flat_map(|r| r.files.iter().map(|(k, _)| *k)).collect();
+        let none = std::collections::HashSet::new();
         Ok(FrontResponse::LibraryUsage {
-            size: inventory.iter().filter(|r| !r.archived).map(|r| r.size).sum(),
-            archived_size: inventory.iter().filter(|r| r.archived).map(|r| r.size).sum(),
+            size: unique_size(inventory.iter().filter(|r| !r.archived), &archived_keys),
+            archived_size: unique_size(inventory.iter().filter(|r| r.archived), &none),
             reports: reports.iter().filter(|r| !r.archived).count() as u32,
             live: reports.iter().filter(|r| r.live).count() as u32,
             problems: reports.iter().filter(|r| r.problem.is_some()).count() as u32,
             max_size,
             max_days,
-            protected_size: inventory.iter().filter(|r| !r.archived && r.protected).map(|r| r.size).sum(),
+            protected_size: unique_size(inventory.iter().filter(|r| !r.archived && r.protected), &archived_keys),
         })
     }
 
@@ -262,7 +295,7 @@ impl Host {
         }
         let _lock = self.library_ops.lock().unwrap();
         // 기존 수동 명령은 명시한 기한만 쓴다.
-        let plan = self.retention_plan(project, u64::from(days), 0, now)?;
+        let plan = self.retention_plan(project, u64::from(days), 0, false, now)?;
         self.remove_copies(&plan, actor).map(|removed| FrontResponse::LibraryPruned { removed })
     }
 
@@ -291,18 +324,23 @@ impl Host {
                 return Err(error);
             }
         };
-        if days == 0 && limit == 0 {
+        let versions = self.library_version_cap();
+        // 기한·용량을 꺼도 볼륨 여유와 진행 중 thread의 판 수 상한은 본다.
+        for project in self.projects_all() {
+            aaa_common::diagnostic::ignored(self.library_space_check(&project.name), "정지선 경고는 inbox로 남겼다");
+        }
+        if days == 0 && limit == 0 && versions == 0 {
             return Ok(skipped());
         }
         // 실패도 다음 정해진 회차에 확인한다. tick 사건마다 같은 실패를 재시도하지 않는다.
         self.db.set_meta(LAST_PASS, &now.to_string()).map_err(crate::orch::internal)?;
-        let plan = self.retention_plan(None, days, limit, now)?;
+        let plan = self.retention_plan(None, days, limit, true, now)?;
         if limit > 0 && plan.protected_size > limit {
             if self.db.meta(OVERFLOW).map_err(crate::orch::internal)?.is_none() {
                 let mut projects = self
                     .library_inventory()?
                     .into_iter()
-                    .filter(|r| !r.archived && r.protected && r.size > 0)
+                    .filter(|r| !r.archived && r.protected && !r.files.is_empty())
                     .map(|r| r.project)
                     .collect::<Vec<_>>();
                 projects.sort();
@@ -314,7 +352,7 @@ impl Host {
                         "host",
                         "protected-overflow",
                         &format!(
-                            "보고서 보호 사본 {}B만으로 합계 상한 {}B를 넘었다. 자동 삭제하지 않는다",
+                            "보고서 보호 사본 {}B만으로 합계 상한 {}B를 넘었다. 보호 밖 사본을 오래된 것부터 정리한다",
                             plan.protected_size, limit
                         ),
                     );

@@ -1326,6 +1326,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
                         }
                     }
                 }
+                LibraryCmd::Compact { project, dry_run } => FrontRequest::LibraryCompact { project, dry_run },
+                LibraryCmd::Restore { source, project, dry_run } => FrontRequest::LibraryRestore {
+                    source: absolute_source(&source)?,
+                    project: project_or_here(project)?,
+                    dry_run,
+                },
                 LibraryCmd::Rotate => FrontRequest::LibraryRotate,
                 LibraryCmd::Revoke { id } => FrontRequest::LibraryLinkRevoke { id },
             },

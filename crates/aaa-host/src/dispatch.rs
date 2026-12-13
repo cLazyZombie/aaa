@@ -784,6 +784,20 @@ impl Host {
             FrontRequest::LibraryImport { project, source, prefix } => {
                 self.library_import(&project, &source, &prefix, actor)
             }
+            FrontRequest::LibraryCompact { project, dry_run } => {
+                let host = self.clone();
+                tokio::task::spawn_blocking(move || host.library_compact(project.as_deref(), dry_run))
+                    .await
+                    .map_err(orch::internal)?
+                    .map(FrontResponse::LibraryCompacted)
+            }
+            FrontRequest::LibraryRestore { project, source, dry_run } => {
+                let host = self.clone();
+                tokio::task::spawn_blocking(move || host.library_restore(&project, &source, dry_run))
+                    .await
+                    .map_err(orch::internal)?
+                    .map(FrontResponse::LibraryCompacted)
+            }
             FrontRequest::LibraryPrune { project, older_than_days } => {
                 self.library_prune_at(project.as_deref(), older_than_days, util::now_ms(), actor)
             }

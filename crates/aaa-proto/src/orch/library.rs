@@ -204,6 +204,28 @@ pub struct LibraryPruneEntry {
     pub name: String,
     #[ts(type = "number")]
     pub size: u64,
-    /// 「기한」 또는 「용량」. 기한 정리 뒤 용량을 판정한다.
+    /// 「판 수」·「기한」·「용량」. 진행 중 thread의 판 수 상한, 기한, 용량 순으로 판정한다(판 수는 FRONT_API 1.207).
+    /// size는 그 사본을 지울 때 실제로 풀리는 바이트다(다른 판과 하드링크로 나눈 파일은 마지막 사본을 지울 때 센다).
     pub reason: String,
+}
+
+/// FRONT_API 1.207. 보고 판 중복 제거(`LibraryCompact`)·옮긴 판 되돌리기(`LibraryRestore`)의 결과.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+pub struct LibraryCompaction {
+    pub dry_run: bool,
+    /// 살펴본 판 수
+    pub versions: u32,
+    /// 앞 판에 하드링크한(dry-run이면 할) 파일 수와 바이트
+    pub linked_files: u32,
+    #[ts(type = "number")]
+    pub linked_bytes: u64,
+    /// 이미 앞 판과 같은 파일을 나누고 있던 파일 수
+    pub shared_files: u32,
+    /// 새로 복사한(dry-run이면 할) 바이트. 되돌리기에서만 0이 아니다.
+    #[ts(type = "number")]
+    pub copied_bytes: u64,
+    /// 되돌린(dry-run이면 되돌릴) 판
+    pub restored: Vec<String>,
+    /// 건너뛴 판과 까닭
+    pub skipped: Vec<LibrarySkip>,
 }

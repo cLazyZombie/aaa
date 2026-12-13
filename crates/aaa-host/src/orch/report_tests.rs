@@ -934,6 +934,39 @@ async fn report_version_failure_keeps_the_new_body_stage_and_ack_until_history_r
     lab.close().await;
 }
 
+/// t-2923: 보관함 볼륨이 정지선 아래면 첨부를 받지 않고 본문만 갱신한 뒤, 여유가 돌아오면 같은 보고로 판을 만든다.
+#[tokio::test]
+async fn low_disk_stop_line_updates_only_the_body_and_retries_the_copy_after_space_returns() {
+    let lab = Lab::with_report(0, b"old", "good.txt", b"old", "[진행 중] 디스크 부족\n");
+    let dir = lab.h.project_dir("p").unwrap();
+    *lab.h.library_free_override.lock().unwrap() = Some(1 << 30);
+    let error = lab.h.collect("p", "t-0001", false).await.unwrap_err();
+    assert!(error.message.contains("보고 판 보존 실패") && error.message.contains("정지선"), "{}", error.message);
+    let rec = lab.h.load("p", "t-0001").unwrap();
+    assert_eq!(lab.h.verified_report(&rec).as_deref(), Some("[진행 중] 디스크 부족\n"));
+    assert_eq!(rec.copy.as_deref(), Some("failed"));
+    assert!(!dir.join("library/t-0001/good.txt").exists(), "정지선 아래에서는 첨부를 쓰지 않는다");
+    assert!(lab.h.thread_report_id("p", "t-0001", rec.report_hash.as_deref()).is_none());
+    let stops =
+        || lab.h.inbox("p", true, true).unwrap().items.iter().filter(|i| i.item_kind == "library-space").count();
+    assert_eq!(stops(), 1);
+    *lab.h.library_free_override.lock().unwrap() = Some(1 << 50);
+    lab.h.retry_report_copies("p", u64::MAX);
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while lab.h.report_refresh.lock().unwrap().contains_key("p/t-0001") {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let recovered = lab.h.load("p", "t-0001").unwrap();
+    assert_eq!(recovered.copy.as_deref(), Some("complete"));
+    let revision = lab.h.thread_report_id("p", "t-0001", rec.report_hash.as_deref()).unwrap();
+    assert_eq!(std::fs::read(dir.join("library").join(revision).join("good.txt")).unwrap(), b"old");
+    assert_eq!(stops(), 1);
+    lab.close().await;
+}
+
 #[tokio::test]
 async fn default_review_recovers_same_body_media_after_version_and_transfer_failures() {
     let lab = Lab::with_report(0, b"old", "view.png", b"old", "[검수 대기] 시안\n\n![그림](library/view.png)\n");

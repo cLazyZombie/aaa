@@ -1304,6 +1304,21 @@ pub enum FrontRequest {
         project: Option<String>,
         older_than_days: u32,
     },
+    /// FRONT_API 1.207. 같은 보고의 판끼리 바뀌지 않은 파일을 앞 판에 하드링크해 기존 판을 압축한다(host 머신 CLI 전용).
+    /// 파일 내용·원장은 바꾸지 않는다. `dry_run`이면 쓰지 않고 셈만 한다.
+    LibraryCompact {
+        project: Option<String>,
+        dry_run: bool,
+    },
+    /// FRONT_API 1.207. 보관함 밖으로 옮긴 판 폴더(`<source>/r-NNNN/…`)를 원장·manifest와 대조해 되돌린다
+    /// (host 머신 CLI 전용). 앞뒤 판과 같은 파일은 하드링크하고 다른 파일만 복사한다. 원본 폴더는 건드리지 않는다.
+    LibraryRestore {
+        #[serde(default)]
+        #[ts(optional, as = "Option<String>")]
+        project: String,
+        source: String,
+        dry_run: bool,
+    },
     /// FRONT_API 1.40. 별도 요청이라 옛 host가 dry-run을 삭제 명령으로 해석할 수 없다.
     LibraryPrunePreview {
         project: Option<String>,
@@ -2041,6 +2056,7 @@ impl FrontRequest {
             | FrontRequest::ProfilePlan { project, .. }
             | FrontRequest::ProfileApply { project, .. }
             | FrontRequest::LibraryImport { project, .. }
+            | FrontRequest::LibraryRestore { project, .. }
             | FrontRequest::LibraryRead { project, .. }
             | FrontRequest::LibraryOpen { project, .. }
             | FrontRequest::LibraryResolve { project, .. }
@@ -2245,6 +2261,8 @@ impl FrontRequest {
                 | FrontRequest::LibraryPublish { .. }
                 | FrontRequest::LibraryImport { .. }
                 | FrontRequest::LibraryPrune { .. }
+                | FrontRequest::LibraryCompact { .. }
+                | FrontRequest::LibraryRestore { .. }
         )
     }
 }
@@ -2722,6 +2740,8 @@ pub enum FrontResponse {
         removed: Vec<String>,
     },
     LibraryPrunePreview(LibraryPrunePlan),
+    /// FRONT_API 1.207
+    LibraryCompacted(LibraryCompaction),
     LibraryRotated,
     LibraryRetention(LibraryRetentionView),
     LibraryUsage {

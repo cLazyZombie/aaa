@@ -932,7 +932,8 @@ async fn retention_protected_overflow_only_notifies_once() {
     let other = retention_report(&lab, "copy-0002", 4, 1, false);
     lab.h.library_retention_pass_at(RETENTION_NOW).unwrap();
     lab.h.library_retention_pass_at(RETENTION_NOW + 6 * 3_600_000).unwrap();
-    assert!(active.exists() && other.exists(), "보호분만으로 상한을 넘으면 삭제 없이 알린다");
+    // t-2923: 보호분만으로 상한을 넘어도 보호 밖 사본은 정리하고 알린다(예전에는 아무것도 지우지 않아 디스크가 찼다).
+    assert!(active.exists() && !other.exists(), "보호 사본은 남기고 보호 밖 사본은 지운다");
     let notices = lab.h.db.inbox_list(None, true).unwrap();
     assert_eq!(notices.iter().filter(|i| i.item_kind == "library-retention").count(), 1);
     // 재시작에도 같은 초과를 다시 알리지 않는다.

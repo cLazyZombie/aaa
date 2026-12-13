@@ -86,6 +86,10 @@ impl Host {
         meta: &LibraryReportRow,
     ) -> Result<String, ErrorBody> {
         let dir = self.project_dir(project)?;
+        // 정지선 아래면 번호를 예약하기 전에 멈춘다. 호출자는 판 보존 실패로 기록하고 다음 회수에 다시 쓴다.
+        self.library_space_check(project)?;
+        // 바뀌지 않은 파일은 앞 판과 inode를 나눈다. 예약 전에 읽어 지금 만드는 판은 후보에 들지 않는다.
+        let candidates = self.link_candidates(project, source);
         // 예전에 이름으로 쓴 r-NNNN도 덮어쓰지 않는다.
         let floor = std::fs::read_dir(dir.join("threads"))
             .map_err(internal)?
@@ -108,6 +112,12 @@ impl Host {
                 }
                 let path = dest.join(&f.path);
                 std::fs::create_dir_all(path.parent().unwrap()).map_err(internal)?;
+                let mut input = input;
+                if crate::library_store::link_previous(&candidates, &f.path, &mut input, size, &path)
+                    .map_err(internal)?
+                {
+                    continue;
+                }
                 let mut output = std::fs::File::create(path).map_err(internal)?;
                 use std::io::Read;
                 let copied = std::io::copy(&mut input.take(size.saturating_add(1)), &mut output).map_err(internal)?;

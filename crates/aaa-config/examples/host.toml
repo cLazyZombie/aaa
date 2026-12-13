@@ -68,9 +68,14 @@ allow_profiles = ["*"]
 # 보고와 함께 host로 복사할 library 상한(MB). 넘는 파일은 agent에 남는다.
 library_copy_mb = 200
 # host 보고서 사본의 최대 기한(일)·합계 상한(MiB). 각각 0 또는 ""이면 끈다. 생략하면 기본값.
-# 진행 중 thread는 보호하며 실시간 등록 폴더는 합계·정리 대상에서 제외한다.
+# 진행 중 thread의 최신 판·참조된 판은 보호하며 실시간 등록 폴더는 합계·정리 대상에서 제외한다.
 library_max_days = 30
 library_max_mb = 20480 # 20GiB
+# 진행 중 thread가 남기는 최신 보고 판 수. 답한 질문·공유 링크·완료 첨부·보관함이 가리키는 판은 따로 남는다. 0 또는 ""이면 모두 남긴다.
+library_thread_versions = 20
+# 보관함 볼륨 여유(MiB)가 경고선 아래면 inbox에 알리고, 정지선 아래면 새 보고 판·첨부 사본을 쓰지 않는다. 0 또는 ""이면 끈다.
+library_free_warn_mb = 20480 # 20GiB
+library_free_stop_mb = 5120 # 5GiB
 # brief에 넣을 memory 글자 수 상한
 brief_memory_chars = 32000
 # ticker 주기(초). inbox 항목이 생기거나 harness가 입력 대기가 되면 주기를 기다리지 않고 돈다.

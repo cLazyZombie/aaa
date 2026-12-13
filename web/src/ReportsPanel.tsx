@@ -192,7 +192,7 @@ export function ReportsPanel({ role, rev, onView }: { role: DeviceRole; rev: num
     </div>
     {uploading && <UploadReportDialog project={uploading} onClose={() => setUploading(null)} onDone={() => void load()} />}
     {usage && <p className="muted" data-testid="reports-usage">합계 {storageSize(usage.size)} / {usage.max_size ? storageSize(usage.max_size) : "상한 꺼짐"}, 기한 {usage.max_days ? `${usage.max_days}일` : "꺼짐"} · 보관함 {storageSize(usage.archived_size)} (상한 제외)</p>}
-    {usage && usage.max_size > 0 && usage.protected_size > usage.max_size && <p role="alert">보호 사본만으로 상한을 넘었다. 자동 삭제하지 않는다</p>}
+    {usage && usage.max_size > 0 && usage.protected_size > usage.max_size && <p role="alert">보호 사본만으로 상한을 넘었다. 보호 밖 사본을 오래된 것부터 정리한다</p>}
     {saving && <p role="status" data-testid="action-progress">{archiving.progress ?? "보관 상태를 바꾸는 중…"}</p>}
     {archiving.error && <p role="alert">{archiving.error}</p>}
     {problem && <p role="alert">{problem}</p>}

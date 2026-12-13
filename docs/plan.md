@@ -4661,7 +4661,8 @@ primary 근거:
   최근 게시·회수가 기한을 넘은 사본부터, 이후 합계가 상한을 넘으면 갱신이 오래된 순서로 지운다.
   같은 시각은 프로젝트·이름 순이다. 기존 수동 `prune --older-than N`은 기한만 적용한다.
 - **보호:** 진행 중 thread·기록을 읽지 못한 t- 사본은 보호한다. 실시간 원본은 합계·정리 대상에서 제외한다.
-  보호 사본만으로 상한을 넘으면 그 회차에는 삭제하지 않는다. doctor에 경고하고 관련 프로젝트 inbox에는
+  보호 사본만으로 상한을 넘어도 보호 밖 사본은 오래된 것부터 지운다(t-2923, 예전에는 그 회차에 삭제하지 않아 디스크가 찼다).
+  진행 중 thread의 보호는 §8.568의 판 수 상한을 따른다. doctor에 경고하고 관련 프로젝트 inbox에는
   초과 상태가 계속되는 동안 한 번만 알린다(재시작·inbox 완료 뒤에도 중복하지 않는다).
 - **결과:** 공유 링크는 먼저 폐기해 401로 끝내고 앱 안 cap도 지운다. 사본·manifest·보고서 DB 행만 지운다.
   report.md·thread 기록·실시간 원본·0.2 coordinator library·8770에는 닿지 않는다.
@@ -8659,3 +8660,19 @@ rc·no2-engine·pt의 검증 셸은 동일한 `scripts/workspace_record.py`로 �
 - **안내**: 대화 thread brief(`DESIGN_GUIDE`)·coordinator `aaa guide plan`·대화 할 일 글이 main 직접 저장(검사·생성 문서·`--also`·`--name`·이력)을 적는다. 보류에서 이을 때의 줄도 main을 다시 읽으라 한다.
 - **이행**: 옛 기획 branch(origin `design/*`)와 agent 기획 worktree(`<프로젝트>-design-<주제>`)는 자동으로 지우지 않는다(t-2002 보고에 사람이 지울 목록). host.toml `[projects] design_push_secs`·`design_rest_secs`는 읽고 쓰지 않는다. 저장소마다 `[projects.design_check]`를 `{base} {head}` 꼴로 둔다(pt·rc `python3 scripts/docs_check.py {base} {head}`).
 - **시험**: [기획 main 직접 저장 시험 기록](testing-design-main-t-2002.md).
+
+### 8.568 보고 판 하드링크·판 수 상한·디스크 여유(12-14, t-2923)
+
+- **사건:** host가 보고를 고칠 때마다 첨부 전체를 새 r 판에 복사했다. t-2872 한 보고가 1,378판(약 280GB)이 됐고, 진행 중 thread의 과거 판을
+  모두 보호한 탓에 보호분이 상한을 넘자 정리가 아무것도 지우지 않아 host 시스템 디스크가 찼다.
+- **판 쓰기:** 새 r 판은 최근 판 세 개 안에서 같은 경로·같은 바이트의 파일에 하드링크한다(rsync `--link-dest`·rsnapshot 방식, GPL이라 코드는
+  가져오지 않았다. 링크 실패 때 복사로 돌아가는 것은 pnpm store(MIT)와 같다). 내용 주소 저장(restic)은 읽는 쪽을 모두 바꿔야 해 쓰지 않았고,
+  APFS clone은 macOS 전용이며 공유를 셀 수 없어 쓰지 않았다. 최신 이름(`t-NNNN`)은 회수마다 통째로 바꾸므로 링크하지 않는다.
+- **셈:** inventory는 파일 식별(Unix dev/inode, Windows 볼륨 serial/file index)마다 한 번 센다. 정리 후보 크기는 실제로 풀리는 바이트다.
+- **판 수 상한(q-7645 A):** host.toml `library_thread_versions = 20`. 진행 중 thread는 최신 사본·최신 20판·답한 질문 기록(`AskRecord.report_id`)·
+  살아 있는 공유 링크의 판만 보호하고 나머지는 「판 수」 사유로 지운다. 0은 예전처럼 모두 보호한다.
+- **디스크 여유(q-7646 A):** `library_free_warn_mb = 20480`·`library_free_stop_mb = 5120`. 경고선 아래는 inbox 한 번, 정지선 아래는 새 판·첨부 사본을 쓰지 않고
+  thread 보고 본문만 갱신해 판 보존 실패로 다시 시도한다.
+- **이행(q-7647 A):** `aaa library compact`(기존 판을 앞 판 하드링크로), `aaa library restore <폴더>`(옮긴 판을 manifest와 대조해 하드링크하며 되돌림).
+  FRONT_API 1.207. 시험: [보고 판 저장 시험 기록](testing-library-dedup-t-2923.md).
+
