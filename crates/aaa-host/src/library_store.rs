@@ -131,13 +131,22 @@ impl Host {
                 return Ok(None);
             }
         };
-        let level = if stop > 0 && free < stop {
+        let level: u8 = if stop > 0 && free < stop {
             2
         } else if warn > 0 && free < warn {
             1
         } else {
             0
         };
+        // 알림 기록을 읽고 쓰지 못해도 잰 판정은 그대로 돌려준다(정지선 아래면 쓰기를 막는다).
+        if let Err(error) = self.library_space_note(project, level, free, warn, stop) {
+            aaa_common::diagnostic::observe(&error, "여유 알림 기록 실패는 판정을 바꾸지 않는다");
+        }
+        Ok((level == 2).then(|| format!("보관함 디스크 여유 {}MiB가 정지선 {}MiB 아래다", free / MIB, stop / MIB)))
+    }
+
+    /// 수준이 오를 때 inbox에 한 번 알리고 지금 수준을 기록한다.
+    fn library_space_note(&self, project: &str, level: u8, free: u64, warn: u64, stop: u64) -> Result<(), ErrorBody> {
         let key = format!("library_space_low:{project}");
         let before = self.db.meta(&key).map_err(internal)?.and_then(|v| v.parse::<u8>().ok()).unwrap_or(0);
         if level > before {
@@ -169,7 +178,7 @@ impl Host {
                 self.db.set_meta(&key, &level.to_string()).map_err(internal)?;
             }
         }
-        Ok((level == 2).then(|| format!("보관함 디스크 여유 {}MiB가 정지선 {}MiB 아래다", free / MIB, stop / MIB)))
+        Ok(())
     }
 
     /// 같은 보고의 판 폴더 중 대조할 앞 판(최신부터, 실제로 있는 것만).

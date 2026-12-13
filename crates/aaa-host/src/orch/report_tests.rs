@@ -991,6 +991,16 @@ async fn low_disk_stop_line_lets_unchanged_last_collect_resolve_and_holds_questi
     assert!(held.message.contains("보고를 보류한다"), "{}", held.message);
     assert_eq!(lab.h.verified_report(&lab.h.load("p", "t-0001").unwrap()).as_deref(), Some("[완료] 끝\n"));
     assert!(lab.h.thread_show("p", "t-0001").unwrap().questions.is_none_or(|q| q.items.is_empty()));
+    // 질문 절 없는 기본 검수 보고도 카드가 열리므로 같이 보류한다.
+    *lab.report.lock().unwrap() = "[검수 대기] 시안\n\n![그림](library/good.txt)\n";
+    let review = lab.h.collect("p", "t-0001", false).await.unwrap_err();
+    assert!(review.message.contains("보고를 보류한다"), "{}", review.message);
+    assert!(lab.h.thread_show("p", "t-0001").unwrap().questions.is_none_or(|q| q.items.is_empty()));
+    // 여유가 돌아오면 같은 보고가 새 자료와 함께 카드로 열린다.
+    *lab.h.library_free_override.lock().unwrap() = Some(u64::MAX);
+    lab.h.collect("p", "t-0001", false).await.unwrap();
+    assert_eq!(std::fs::read(dir.join("library/t-0001/good.txt")).unwrap(), b"new");
+    assert!(!lab.h.thread_show("p", "t-0001").unwrap().questions.unwrap().items.is_empty());
     lab.close().await;
 }
 

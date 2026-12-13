@@ -13,7 +13,7 @@
 | `library_store::tests::low_space_warns_once_per_drop_and_stop_line_refuses_new_copies` | 경고선 아래 한 번 알림, 정지선 아래 publish·판 보존 거부(번호 예약 전), 회복 뒤 다시 내려가면 다시 알림 |
 | `library_store::tests::active_thread_keeps_newest_and_referenced_versions_even_past_the_size_limit` | 진행 중 thread의 최신 N판·답한 질문·살아 있는 링크·열린 할 일 링크의 판 보존, 폐기한 링크의 판은 정리, 보호분 초과여도 「판 수」로 정리·경고, 0이면 모두 보존 |
 | `library_store::tests::repeated_path_in_one_version_never_rewrites_the_inode_shared_with_older_versions` | 한 판 안에 같은 이름이 두 번 와도(대소문자만 다른 경로 등) 앞 판과 나눈 inode를 제자리에서 자르지 않음 |
-| `orch::report_tests::low_disk_stop_line_lets_unchanged_last_collect_resolve_and_holds_question_reports` | 정지선 아래라도 바뀐 것 없는 마지막 회수는 성공, 첨부가 바뀌면 판 보존 실패, 질문 카드가 있는 보고는 본문까지 보류 |
+| `orch::report_tests::low_disk_stop_line_lets_unchanged_last_collect_resolve_and_holds_question_reports` | 정지선 아래라도 바뀐 것 없는 마지막 회수는 성공, 첨부가 바뀌면 판 보존 실패, 질문·기본 검수 카드가 열리는 보고는 본문까지 보류하고 여유가 돌아오면 새 자료와 함께 카드로 열림 |
 | `orch::report_tests::low_disk_stop_line_updates_only_the_body_and_retries_the_copy_after_space_returns` | 정지선 아래 thread 회수는 본문만 갱신하고 사본 「실패」, 여유가 돌아오면 같은 보고로 판 생성 |
 | `library_links::tests::retention_protected_overflow_only_notifies_once` | 보호분만으로 상한을 넘으면 보호 밖 사본을 지우고 경고는 한 번(예전 단언은 「아무것도 안 지움」이었다) |
 
@@ -21,3 +21,21 @@
 두 새 시험이 실패하는 것도 확인했다.
 
 시험 빌드의 host는 디스크 여유를 기준 위(u64 최대값)로 두고 시작한다. 실행 머신의 실제 여유가 경고선·정지선 아래여도 관련 없는 시험이 흔들리지 않는다.
+
+## 격리 host 실행(12-14)
+
+이 브랜치의 verify 바이너리로 격리 host(`AAA_CONFIG_DIR`·`AAA_STATE_DIR`·임시 `HOME`, local agent 없음)를 띄워 CLI로 확인했다.
+50MB 그림 하나와 본문을 가진 보고를 본문만 바꿔 세 번 publish했다.
+
+| 단계 | 결과 |
+| --- | --- |
+| publish 3번 | r-0001~r-0003의 그림이 inode 하나(링크 3), 최신 이름 `week`는 따로. 보관함 실제 점유 약 100MB(판마다 복사했다면 200MB) |
+| 옛 host처럼 r-0002·r-0003 링크를 풀어 복사 | 점유 약 200MB |
+| `aaa library compact --dry-run` / `compact` | 미리 보기 「판 3개 · 하드링크 2개 104857600B」 뒤 같은 결과로 실행, 다시 inode 하나·점유 약 100MB |
+| r-0001·r-0002 폴더를 보관함 밖으로 mv | `aaa library cat r-0001`이 「host 사본이 없다」 |
+| `aaa library restore <폴더> --dry-run` / `restore` | 「판 2개 · 하드링크 2개 · 복사 5B」, 두 판 되돌림. 그림은 이웃 판과 inode 공유, 점유 그대로 약 100MB, 원본 폴더 그대로 |
+| 되돌린 판 읽기 | CLI로 본문 `v1`·`v22`, 그림 바이트가 원본과 같음. r-0001 공유 링크의 `/v/<cap>/index.html`이 HTTP 200·`v1` |
+| restore 다시 실행 | 두 판 모두 「보관함에 이미 있다」로 건너뜀 |
+| `aaa library prune --dry-run` | 합계 104857613B(나눈 그림을 한 번만 셈) |
+
+host는 기록한 PID로 끝냈다.

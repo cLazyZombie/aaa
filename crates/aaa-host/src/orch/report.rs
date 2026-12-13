@@ -477,8 +477,11 @@ impl Host {
                 _ => false,
             };
             if let Some(stop) = stop.filter(|_| !unchanged) {
-                // 보관함 볼륨이 정지선 아래다(t-2923). 질문 카드는 새 자료 없이 열면 옛 그림으로 답하게 되므로 보고 전체를 보류한다.
-                if !aaa_proto::parse_report_questions(&String::from_utf8_lossy(&snap.report.0)).items.is_empty() {
+                // 보관함 볼륨이 정지선 아래다(t-2923). 받을 첨부가 있는 보고의 질문·검수 카드는 새 자료 없이 열면
+                // 옛 그림으로 답하게 되므로 보고 전체를 보류한다.
+                if !snap.files.is_empty()
+                    && !crate::report_mark::questions(&String::from_utf8_lossy(&snap.report.0)).is_empty()
+                {
                     return Err(err(
                         ErrorCode::Unavailable,
                         format!("질문 자료를 받을 공간이 없어 보고를 보류한다: {stop}"),

@@ -70,10 +70,15 @@ fn referenced_versions(host: &Host, project: &str, now: u64) -> Result<HashSet<S
             .map(|l| l.thread),
     );
     // 열린 할 일 본문이 가리키는 판(웹 「할 일에 추가」는 r 판 문서도 링크한다).
-    let tasks = match std::fs::read_to_string(host.project_dir(project)?.join("TASKS.md")) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(internal(format!("TASKS.md 읽기 실패: {e}"))),
+    // 읽지 못하면 할 일 링크만 빼고 판 수 상한은 계속 지킨다(상한이 꺼지면 판이 다시 쌓인다).
+    let tasks = match std::fs::read(host.project_dir(project)?.join("TASKS.md")) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(project=%project, "할 일 링크 보호를 위해 TASKS.md를 읽지 못했다: {e} (OS {:?})", e.raw_os_error());
+            }
+            String::new()
+        }
     };
     for path in crate::task_attach::refs(&tasks) {
         if let Some((name, _)) = path.strip_prefix("library/").and_then(|p| p.split_once('/')) {

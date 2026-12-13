@@ -389,7 +389,7 @@ rotate는 보고서 서명 키를 교체해 **기존 공유 링크를 모두 끝
 host는 보관함 폴더가 있는 볼륨의 남은 공간을 보고 사본(thread 보고 회수·publish·r 판)을 쓰기 전과 6시간 정리 때 본다.
 `library_free_warn_mb`(기본 20GiB) 아래로 내려가면 프로젝트 inbox에 `library-space` 경고를 한 번 남긴다. `library_free_stop_mb`(기본 5GiB)
 아래면 한 번 더 알리고 새 r 판·첨부 사본을 쓰지 않는다. thread 보고는 본문만 갱신하고 사본은 「실패」(판 보존 실패)로 남겨
-여유가 생기면 다음 회수가 다시 받는다. 질문 카드가 있는 보고는 옛 자료로 답하지 않도록 본문도 갱신하지 않고 보류한다.
+여유가 생기면 다음 회수가 다시 받는다. 받을 첨부가 있고 질문·검수 카드가 열리는 보고는 옛 자료로 답하지 않도록 본문도 갱신하지 않고 보류한다.
 본문과 첨부가 이미 받은 판과 같으면 쓸 것이 없어 회수는 성공한다(끝난 thread의 resolve도 막지 않는다). publish는 거부한다. 여유가 경고선 위로 돌아오면 다음에 다시 내려갈 때 다시 알린다.
 여유를 재지 못하면 쓰기를 막지 않고 host 로그에 남긴다.
 
@@ -399,8 +399,7 @@ host는 보관함 폴더가 있는 볼륨의 남은 공간을 보고 사본(thre
 
 ```sh
 aaa library compact --dry-run            # 링크할 파일 수·바이트만 센다
-aaa library compact                      # 모든 프로젝트
-aaa library compact --project P
+aaa library compact
 ```
 
 각 보고의 판을 오래된 것부터 바로 앞 판과 같은 경로끼리 바이트를 대조해, 같으면 임시 이름에 하드링크한 뒤 rename으로 바꾼다.
@@ -410,8 +409,8 @@ aaa library compact --project P
 보관함 밖으로 옮긴 판 폴더는 `aaa library restore`로 되돌린다.
 
 ```sh
-aaa library restore "<옮긴 폴더>" --project P --dry-run
-aaa library restore "<옮긴 폴더>" --project P
+aaa library restore "<옮긴 폴더>" --dry-run
+aaa library restore "<옮긴 폴더>"
 ```
 
 `<옮긴 폴더>/r-NNNN/…`를 번호 차례로 본다. 원장에 살아 있고 `threads/r-NNNN.files.json`이 있으며 보관함에 그 판이 없을 때만,
