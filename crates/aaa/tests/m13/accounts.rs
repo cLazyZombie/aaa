@@ -1249,8 +1249,16 @@ fn account_finish_case(harness: &str, profile: &str) {
             .as_str()
             .unwrap()
             .to_string();
+        let mut events = Events::connect(&w.h);
         Gate::release(ready, b'X');
-        w.wait_show("finish fixture 종료", id, |v| v["agent"]["activity"] == "exited");
+        // 재개는 harness 활동과 별도로 갱신되는 pane 수명을 판정한다.
+        events.wait("finish fixture pane 종료", T, |event| match event {
+            FrontEvent::State { panes, .. } => panes
+                .iter()
+                .any(|p| p.id == pane && matches!(p.state, aaa_proto::SessionState::Exited { .. }))
+                .then_some(()),
+            _ => None,
+        });
         (home, pane)
     };
     let (home, _) = inspect(serde_json::json!({skill: "first", retired: "first", extra: "first"}), false);
