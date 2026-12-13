@@ -761,7 +761,7 @@ impl Host {
             post_link_barrier: Mutex::new(None),
             // 시험은 실행 머신의 디스크 여유와 상관없이 기준 위에서 시작한다(여유 시험만 값을 바꾼다).
             #[cfg(test)]
-            library_free_override: Mutex::new(Some(1 << 50)),
+            library_free_override: Mutex::new(Some(u64::MAX)),
             deployment_gate: std::sync::Mutex::new(()),
             deploy_artifact_gate: tokio::sync::RwLock::new(()),
             rollout_gate: tokio::sync::Mutex::new(()),
