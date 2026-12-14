@@ -3,7 +3,10 @@ use crate::{
     Host, err,
     orch::{ThreadRec, internal},
 };
-use aaa_proto::{ErrorBody, ErrorCode, FrontResponse, QuestionAnswerView, QuestionState, QuestionView, ThreadQuestion};
+use aaa_proto::{
+    ErrorBody, ErrorCode, FrontResponse, QuestionAnswerView, QuestionState, QuestionView, QuestionWrittenAnswer,
+    ThreadQuestion,
+};
 use std::{collections::HashSet, sync::Arc};
 
 pub(crate) struct Target {
@@ -312,6 +315,17 @@ impl Host {
                 && let Some(a) = t.draft
             {
                 q.state = QuestionState::Answered;
+                if q.written_answer.is_none() {
+                    // 개별 답이 목록을 읽는 동안 접수됐어도 선택과 의견 표지를 함께 보인다.
+                    let choice = a
+                        .picks
+                        .first()
+                        .copied()
+                        .flatten()
+                        .and_then(|pick| q.options.get(pick as usize))
+                        .and_then(|option| option.split_once(' ').map(|(letter, _)| letter.to_owned()));
+                    q.written_answer = catalog_written_answer(&a, 0, choice);
+                }
                 q.answer = Some(a.summary);
             }
         }
@@ -504,6 +518,21 @@ impl Host {
     }
 }
 
+fn catalog_written_answer(
+    answer: &QuestionAnswerView,
+    position: usize,
+    choice: Option<String>,
+) -> Option<QuestionWrittenAnswer> {
+    answer
+        .comments
+        .get(position)
+        .and_then(|comment| comment.as_deref())
+        .into_iter()
+        .chain(answer.text.as_deref())
+        .any(|text| !text.trim().is_empty())
+        .then_some(QuestionWrittenAnswer { choice })
+}
+
 fn catalog_item(
     project: &str,
     kind: &str,
@@ -516,6 +545,7 @@ fn catalog_item(
     let pick = answer.and_then(|a| a.picks.get(n)).copied().flatten();
     let comment = answer.and_then(|a| a.comments.get(n)).and_then(|c| c.as_deref());
     let letter = pick.and_then(|p| item.choices.get(p as usize).map(|c| c.letter_at(p as usize)));
+    let written_answer = answer.and_then(|a| catalog_written_answer(a, n, letter.clone()));
     QuestionView {
         short_id: item.id.clone(),
         id: item.id.clone().unwrap_or_default(),
@@ -536,6 +566,7 @@ fn catalog_item(
             (None, Some(text)) => Some(format!("직접: {text}")),
             (letter, None) => letter,
         },
+        written_answer,
         withdrawal: None,
         created_at_ms: at,
         menu: None,

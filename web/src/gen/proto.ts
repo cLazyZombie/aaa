@@ -2833,11 +2833,17 @@ question_kind: string, text: string,
 /**
  * 고를 수 있는 답(예: yes·no)
  */
-options: Array<string>, state: QuestionState, answer: string | null, withdrawal?: QuestionWithdrawal, created_at_ms: number,
+options: Array<string>, state: QuestionState, answer: string | null,
+/**
+ * 보고·확인 필요 카드에 직접 쓴 답이 있으면 일반 목록에 쓸 표지를 담는다.
+ */
+written_answer?: QuestionWrittenAnswer, withdrawal?: QuestionWithdrawal, created_at_ms: number,
 /**
  * 화면에서 읽은 선택 창(못 읽었으면 None: 그때는 `options`의 예·아니오로 답한다)
  */
 menu: QuestionMenu | null, };
+
+export type QuestionWrittenAnswer = { choice: string | null, };
 
 export type QuestionWithdrawal = { by: string, at_ms: number, reason: string, };
 

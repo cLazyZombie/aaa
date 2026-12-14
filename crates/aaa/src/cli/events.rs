@@ -134,14 +134,19 @@ pub(super) fn render_question(s: &mut String, q: &aaa_proto::QuestionView) {
         aaa_proto::QuestionState::Gone if q.withdrawal.is_some() => "거둠",
         aaa_proto::QuestionState::Gone => "사라짐",
     };
+    let answer = match &q.written_answer {
+        Some(written) => written.choice.as_deref(),
+        None => q.answer.as_deref(),
+    };
+    let written = if q.written_answer.is_some() { " · 직접 쓴 답 있음" } else { "" };
     let _ = writeln!(
         s,
-        "{}\t{}\t{}@{}\t{state}{}\t{}\t답: {}",
+        "{}\t{}\t{}@{}\t{state}{}{written}\t{}\t답: {}",
         q.short_id.as_deref().unwrap_or(&q.id),
         q.question_kind,
         at,
         q.machine,
-        q.answer.as_ref().map(|a| format!("({a})")).unwrap_or_default(),
+        answer.map(|a| format!("({a})")).unwrap_or_default(),
         q.text,
         q.options.join("·")
     );
