@@ -11,21 +11,66 @@ struct Lab {
 #[test]
 fn structured_post_comments_are_persisted_and_delivered_per_question() {
     let lab = Lab::new();
-    let (_, request) = lab.post(1, "## Questions\n### 1. 자리\n- A 오른쪽\n- B 왼쪽\n### 2. 색\n- A 단색\n- B 두 색\n");
-    let hash = &request.questions.as_ref().unwrap().report_hash;
-    let comments = vec![Some("간격 유지\n색만 변경".into()), Some("두 색 사용".into())];
-    lab.h.ask_answer("demo", &request.id, hash, vec![Some(0), None], None, comments.clone(), "device:phone").unwrap();
+    let (_, request) = lab.post(
+        1,
+        "## Questions\n### 1. 자리\n- A 오른쪽\n- B 왼쪽\n### 2. 색\n- A 단색\n- B 두 색\n### 3. 모양\n- A 원\n- B 사각형\n",
+    );
+    let questions = request.questions.as_ref().unwrap();
+    let comments = vec![Some("간격 유지\n색만 변경".into()), Some("두 색 사용".into()), None];
+    lab.h
+        .ask_answer(
+            "demo",
+            &request.id,
+            &questions.report_hash,
+            vec![Some(0), None, Some(1)],
+            None,
+            comments.clone(),
+            "device:phone",
+        )
+        .unwrap();
     let records = lab.h.db.ask_list("demo").unwrap();
     assert_eq!(records[0].answer.as_ref().unwrap().comments, comments);
-    assert_eq!(records[0].answer.as_ref().unwrap().summary, "1A+의견 2직접");
+    assert_eq!(records[0].answer.as_ref().unwrap().summary, "1A+의견 2직접 3B");
     let inbox = lab.h.db.inbox_list(Some("demo"), false).unwrap();
     let notice = inbox.iter().find(|i| i.event == "question answered").unwrap();
     assert!(notice.summary.contains("1A + 의견: 간격 유지\n색만 변경"));
     assert!(notice.summary.contains("2 직접: 두 색 사용"));
     assert!(notice.body.contains("1번 직접 쓴 답(의견): 간격 유지\n색만 변경\n2번 직접 쓴 답: 두 색 사용"));
     let catalog = lab.h.question_catalog(true).unwrap();
-    assert!(catalog.iter().any(|q| q.answer.as_deref() == Some("A + 의견: 간격 유지\n색만 변경")));
-    assert!(catalog.iter().any(|q| q.answer.as_deref() == Some("직접: 두 색 사용")));
+    for (item, answer, written) in [
+        (&questions.items[0], "A + 의견: 간격 유지\n색만 변경", Some(Some("A"))),
+        (&questions.items[1], "직접: 두 색 사용", Some(None)),
+        (&questions.items[2], "B", None),
+    ] {
+        let row = catalog.iter().find(|q| Some(&q.id) == item.id.as_ref()).unwrap();
+        assert_eq!(row.answer.as_deref(), Some(answer));
+        assert_eq!(row.written_answer.as_ref().map(|w| w.choice.as_deref()), written);
+    }
+}
+
+#[test]
+fn legacy_shared_text_marks_each_row_with_its_own_choice() {
+    let lab = Lab::new();
+    let (_, request) = lab.post(1, BODY);
+    let questions = request.questions.unwrap();
+    lab.h
+        .ask_answer(
+            "demo",
+            &request.id,
+            &questions.report_hash,
+            vec![Some(1), None],
+            Some("카드 전체 의견".into()),
+            vec![],
+            "device:phone",
+        )
+        .unwrap();
+    let catalog = lab.h.question_catalog(true).unwrap();
+    for (item, choice) in questions.items.iter().zip([Some("B"), None]) {
+        let row = catalog.iter().find(|q| Some(&q.id) == item.id.as_ref()).unwrap();
+        assert_eq!(row.state, QuestionState::Answered);
+        assert_eq!(row.answer.as_deref(), choice);
+        assert_eq!(row.written_answer.as_ref().unwrap().choice.as_deref(), choice);
+    }
 }
 impl Lab {
     fn new() -> Self {

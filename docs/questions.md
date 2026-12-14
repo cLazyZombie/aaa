@@ -112,6 +112,11 @@ thread의 Follow-ups와 coordinator의 `question answered` 본문은 질문 번�
 요약은 `1A+의견 2직접`, 본문은 `1번 직접 쓴 답(의견): …`·`2번 직접 쓴 답: …` 꼴이다.
 inbox 요약에도 `1A + 의견: …`·`2 직접: …` 원문을 붙인다. 기존 300자 상한을 넘는 글은 본문에서 끝까지 읽는다.
 
+`aaa question list --all`의 일반 출력은 질문별로 직접 답이 있으면 `답함(B) · 직접 쓴 답 있음`처럼 표시한다.
+선택 없이 답한 행에는 선택지 글자가 없으며, 옛 카드 전체 공통 답은 그 카드의 모든 질문에 표시한다.
+원문은 해당 q-ID의 `question answered` 또는 `question corrected` inbox 항목에서 읽는다. `--json`은 기존 `answer`를 보존하고,
+직접 답이 있는 행에만 `written_answer`를 싣는다. 그 안의 `choice`는 선택지 글자 또는 `null`이다.
+
 ## thread auto mode와 자동 결정
 
 프로젝트 단위 coordinator auto mode와 옛 「자동 병합」은 없어지고, 할 일·thread별 `auto mode`로 통합되었다.

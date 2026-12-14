@@ -48,6 +48,70 @@ fn code(r: Result<FrontResponse, aaa_proto::ErrorBody>) -> Option<ErrorCode> {
     r.err().map(|e| e.code)
 }
 
+#[test]
+fn question_list_marks_written_answers_without_printing_the_text() {
+    let mut lab = Lab::new();
+    let h = lab.node("h", Some(LOCAL_ONLY));
+    lab.spawn("host", &h, &["host"]);
+    wait_for("host 준비", T, || h.json(&["status"]).ok());
+    h.ok(&["project", "create", "demo"]);
+    let body = lab.root.join("questions.md");
+    std::fs::write(&body, "## Questions\n### 1. 자리\n- A 오른쪽\n- B 왼쪽\n### 2. 색\n- A 단색\n- B 두 색\n").unwrap();
+    h.ok(&[
+        "post",
+        "demo",
+        "user",
+        "--request",
+        "--needs-user",
+        "--topic",
+        "user-action",
+        "--title",
+        "배치 고르기",
+        "--body-file",
+        body.to_str().unwrap(),
+    ]);
+
+    let list = h.ok(&["question", "list"]);
+    let items = list["questions"].as_array().unwrap();
+    let id = |title| items.iter().find(|q| q["text"] == title).unwrap()["id"].as_str().unwrap();
+    let with_comment = id("자리");
+    let choice_only = id("색");
+    let comment = "간격을 넓힌다\n색은 그대로 둔다";
+    h.ok(&["question", "answer", with_comment, "B", "--text", comment]);
+    let partial = h.ok(&["question", "list", "--all"]);
+    let row = partial["questions"].as_array().unwrap().iter().find(|q| q["id"] == with_comment).unwrap();
+    assert_eq!(row["answer"], "B");
+    assert_eq!(row["written_answer"]["choice"], "B");
+    let open = h.ok(&["question", "list"]);
+    assert_eq!(open["questions"].as_array().unwrap().len(), 1);
+    assert_eq!(open["questions"][0]["id"], choice_only);
+
+    h.ok(&["question", "answer", choice_only, "A"]);
+    let result = h.run(&["question", "list", "--all"]);
+    assert!(result.status.success(), "{result:?}");
+    let stdout = String::from_utf8(result.stdout).unwrap();
+    assert_eq!(stdout.lines().count(), 2, "{stdout}");
+    for (id, state) in [(with_comment, "답함(B) · 직접 쓴 답 있음"), (choice_only, "답함(A)")] {
+        let columns: Vec<_> =
+            stdout.lines().find(|line| line.starts_with(&format!("{id}\t"))).unwrap().split('\t').collect();
+        assert_eq!(columns.len(), 6);
+        assert_eq!(columns[3], state);
+    }
+    assert!(!stdout.contains("간격을 넓힌다") && !stdout.contains("색은 그대로 둔다"), "{stdout}");
+
+    let full = h.ok(&["question", "list", "--all"]);
+    let questions = full["questions"].as_array().unwrap();
+    let row = |id| questions.iter().find(|q| q["id"] == id).unwrap();
+    assert_eq!(row(with_comment)["answer"], format!("B + 의견: {comment}"));
+    assert_eq!(row(with_comment)["written_answer"]["choice"], "B");
+    assert_eq!(row(choice_only)["answer"], "A");
+    assert!(row(choice_only).get("written_answer").is_none());
+    let inbox = h.ok(&["inbox", "list", "demo", "--all", "--peek"]);
+    assert!(inbox["items"].as_array().unwrap().iter().any(|i| {
+        i["event"] == "question answered" && i["body"].as_str().is_some_and(|body| body.contains(comment))
+    }));
+}
+
 /// 두 대화형 front(웹 화면 두 개를 흉내 낸 Front 연결)가 같은 pane을 쓴다(§8.33, herdr와 같은 모델).
 /// 거부는 없다: 입력·크기를 보낸 front가 「지금 쓰는 화면」(lease)이 되고, 마지막 입력이 이긴다.
 #[test]

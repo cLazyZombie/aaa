@@ -62,6 +62,10 @@ pub struct QuestionView {
     pub options: Vec<String>,
     pub state: QuestionState,
     pub answer: Option<String>,
+    /// 보고·확인 필요 카드에 직접 쓴 답이 있으면 일반 목록에 쓸 표지를 담는다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub written_answer: Option<QuestionWrittenAnswer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub withdrawal: Option<Box<QuestionWithdrawal>>,
@@ -70,6 +74,12 @@ pub struct QuestionView {
     /// 화면에서 읽은 선택 창(못 읽었으면 None: 그때는 `options`의 예·아니오로 답한다)
     #[serde(default)]
     pub menu: Option<QuestionMenu>,
+}
+
+/// 직접 답과 함께 고른 선택지 글자. 답 원문은 기존 inbox에서 읽는다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct QuestionWrittenAnswer {
+    pub choice: Option<String>,
 }
 
 /// 확인한 질문 철회 이력. 답이나 선택은 담지 않는다.
