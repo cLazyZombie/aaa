@@ -32,7 +32,8 @@ async function badge(page, count, odd) {
     assert.equal(shape.blue.bg, probe, "파란 수는 강조색이다");
   }
   if (shape.dot) {
-    assert.ok(shape.dot.left >= shape.b.left && shape.dot.right <= (shape.b.left + shape.b.right) / 2, `점은 단추 왼쪽 절반이다: ${JSON.stringify(shape)}`);
+    // 고른 단추의 왼쪽 선(2px)과도 겹치지 않는다
+    assert.ok(shape.dot.left >= shape.b.left + 2 && shape.dot.right <= (shape.b.left + shape.b.right) / 2, `점은 단추 왼쪽 절반이다: ${JSON.stringify(shape)}`);
     if (shape.blue) assert.ok(shape.dot.right <= shape.blue.left, `점과 수가 겹치지 않는다: ${JSON.stringify(shape)}`);
     assert.notEqual(shape.dot.bg, shape.blue?.bg, "점은 수와 다른 색(빨강)이다");
   }
@@ -70,17 +71,29 @@ export default async function () {
       for (const t of reserved.slice(1)) aaa("task", "reserve", ids[t], "--after", ids["앞 일"]);
       assert.deepEqual(aaa("task", "queue").entries.map(q => q.state), Array(reserved.length).fill("queued"));
       await all(reserved.length, true, String(reserved.length));
+      // 할 일 화면을 연 고른 단추(왼쪽 선)에서도 점·수가 같다
+      const desk = pages[0].page;
+      await desk.getByTestId("activity-tasks").click();
+      await domIs(desk, "할 일 단추 고름", () => document.querySelector('[data-testid="activity-tasks"]')?.getAttribute("aria-pressed") === "true");
+      await badge(desk, reserved.length, true);
+      await shot(desk, `155-task-reserved-${reserved.length}-selected-1280`);
       // 어긋난 줄만 고친다: 파일을 통째로 다시 쓰면 host가 붙인 task ID 주석이 지워져 예약이 「확인 필요」 고아가 된다
       const file = `${root}/projects/demo/TASKS.md`;
       const text = fs.readFileSync(file, "utf8");
       assert.equal(text.split("어긋난 일 (미할당)").length, 2);
       fs.writeFileSync(file, text.replace("어긋난 일 (미할당)", "바른 일"));
       await all(reserved.length, false);
-      aaa("task", "unreserve", ids["예약 1"]);
+      // 앞 일 조건을 풀어 다시 예약하면 바로 시작한다: 시작한 예약은 세지 않는다
+      const last = reserved.at(-1);
+      aaa("task", "reserve", ids[last]);
       await all(reserved.length - 1, false);
+      const started = aaa("task", "queue").entries.find(q => q.task.title === last);
+      assert.ok(["starting", "running"].includes(started.state), `시작한 예약: ${started.state}`);
+      aaa("task", "unreserve", ids["예약 1"]);
+      await all(reserved.length - 2, false);
       aaa("ticker", "tick");
-      const left = aaa("task", "queue").entries.filter(q => q.state !== "cancelled");
-      assert.deepEqual(left.map(q => [q.task.title, q.state]), reserved.slice(1).map(t => [t, "queued"]), "형식만 고쳐도 예약은 같은 할 일의 자리 대기로 남는다");
+      const waiting = aaa("task", "queue").entries.filter(q => q.state === "queued" || q.state === "check");
+      assert.deepEqual(waiting.map(q => [q.task.title, q.state]), reserved.slice(1, -1).map(t => [t, "queued"]), "형식만 고쳐도 예약은 같은 할 일의 자리 대기로 남는다");
       for (const { errors } of pages) assert.deepEqual(errors, []);
     } finally {
       for (const { page } of pages) await page.context().close();

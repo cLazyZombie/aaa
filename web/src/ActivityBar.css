@@ -130,8 +130,9 @@
   box-sizing: content-box;
 }
 
-/* 살펴볼 할 일(t-2965 1B): 같은 점을 왼쪽 아래(머신 자물쇠 자리)에 둔다. 「99+」 예약 수(폭 약 26px, 왼쪽 끝 약 16px)와도 겹치지 않게 단추 왼쪽 끝 1px */
-.activity-badge.is-dot.is-left { right: auto; left: 1px; }
+/* 살펴볼 할 일(t-2965 1B): 같은 점을 왼쪽 아래(머신 자물쇠 자리)에 둔다. 고른 단추의 왼쪽 선(0~2px)과 「99+」 예약 수(왼쪽 끝 약 16px)
+   사이에 들도록 테두리 없이 3~13px에 둔다(빨간 부분의 높이는 다른 점과 같다) */
+.activity-badge.is-dot.is-left { top: 29px; right: auto; left: 3px; border: 0; }
 
 /* 독점 예약 자물쇠(t-1367 시안 2A): 아이콘 왼쪽 아래(로고의 보기 권한 눈과 같은 쪽), 모니터 안 숫자와 겹치지 않는다 */
 .activity-lock {

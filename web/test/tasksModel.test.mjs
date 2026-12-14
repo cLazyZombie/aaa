@@ -61,7 +61,7 @@ describe("할 일 화면", () => {
     assert.equal(taskMatches(t, "mine", "login", groups), false);
   });
 
-  it("배지는 형식 어긋남 task 수다(진행 중·대기는 세지 않는다)", () => {
+  it("살펴볼 task 수(할 일 단추의 빨간 점)는 형식 어긋남 task 수다(진행 중·대기는 세지 않는다)", () => {
     assert.equal(taskBadge(null), 0);
     const board = { project: "p", sha256: "", lists: [], unlinked_threads: [], notes_files: [], tasks: [task({ problems: [MISREAD] }), task({ problems: ["제목이 김(메모로 옮길 후보)"] }), task({ thread: "t-0001" }), task({})] };
     assert.equal(taskBadge(board), 2);
