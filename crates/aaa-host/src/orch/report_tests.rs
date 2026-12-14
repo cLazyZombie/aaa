@@ -1823,11 +1823,17 @@ async fn stale_landing_dependency_cannot_hide_a_stall() {
                     candidate: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                     base: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
                 };
+                h.db.grant_landing_window(&target, "test").unwrap();
+                let replacement =
+                    crate::db::LandingTarget { candidate: "cccccccccccccccccccccccccccccccccccccccc", ..target };
                 let FrontResponse::LandingWindow { window, .. } =
-                    h.db.grant_landing_window(&target, "test").unwrap().response("p", "t-0002")
+                    h.db.grant_landing_window(&replacement, "test").unwrap().response("p", "t-0002")
                 else {
                     unreachable!();
                 };
+                h.thread_stall_pass_at("p", now + 91_000).await;
+                h.thread_stall_pass_at("p", now + 181_000).await;
+                assert_eq!(landing_wait_alerts(h), 0, "같은 저장소의 새 착지 창으로 교체하면 계속 기다린다");
                 assert!(h.db.close_landing_window("p", "t-0002", &window).unwrap());
             }
             "완료 보고" | "순환" => {
@@ -1840,7 +1846,7 @@ async fn stale_landing_dependency_cannot_hide_a_stall() {
             }
             _ => unreachable!(),
         }
-        assert_landing_wait_resumed(h, now + 100_000).await;
+        assert_landing_wait_resumed(h, now + 200_000).await;
         lab.close().await;
     }
 }
