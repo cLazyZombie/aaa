@@ -75,6 +75,12 @@ harness의 pane 안 질문 창(예: Claude Code AskUserQuestion)으로 묻지 �
   (H.264 MP4, 시안은 5~10초·10 MiB 이하)로 넣는다.
 - 선택지는 질문 끝 줄 머리에 `- A 선택지 (추천) — 까닭` 꼴로 A부터 2~4개 쓴다. 굵게·기울임을 쓰지 않는다
   (`- **A(추천)** 진행` 대신 `- A 진행 (추천)`). 선택지 그림은 그 줄 아래 두 칸 들여 `![A안](library/a.png)`.
+- 고를 안이 둘 이상이면(방식·배치·시안 비교 검수 포함) 그 안들을 선택지로 펼친다. 안마다 장점·단점을 쓰고, 비용·크기·
+  속도 같은 수치는 표에 넣고, 추천 하나에 `(추천)`과 까닭을 단다. 「A 좋음, 진행 / B 고칠 점 있음」 같은 빈 검수 카드로
+  묻거나 비교를 카드 밖 채팅·Report에만 두지 않는다. 결과 하나를 보고 통과 여부만 묻는 단순 확인은 없는 대안·장단점을
+  지어내지 않는다: `## Questions` 없이 `[검수 대기]`로 내면 host가 기본 검수 카드를 연다.
+- 사용자가 이미 고른 방향은 다시 묻지 않는다. 예: 그림자 방식 중 B를 고른 답을 받았으면 「B로 구현할까?」를 묻지 않고
+  구현하며, 고른 것을 기획서·문서에 옮겼다는 이유로 다시 확인하지 않는다.
 
 ```
 ## Questions
@@ -83,14 +89,14 @@ harness의 pane 안 질문 창(예: Claude Code AskUserQuestion)으로 묻지 �
 
 ![지금](library/now.png)
 
-| 안 | 누르기 | 바뀌는 곳 |
-| --- | --- | --- |
-| A | 지금과 같음 | 없음 |
-| B | 휴대폰에서 쉬움 | 로그인 화면 |
+| 안 | 장점 | 단점 | 바뀌는 곳 |
+| --- | --- | --- | --- |
+| A | 지금과 같아 익숙함 | 휴대폰에서 엄지가 멂 | 없음 |
+| B | 휴대폰에서 누르기 쉬움 | 입력칸과 가까워 잘못 누름 | 로그인 화면 |
 
-- A 오른쪽 아래 (추천) — 지금 화면과 같음
+- A 오른쪽 아래 (추천) — 오조작이 없고 바꿀 곳이 없다
   ![A안](library/a.png)
-- B 가운데 큰 단추 — 휴대폰에서 누르기 쉬움
+- B 가운데 큰 단추 — 휴대폰에서 누르기 쉽지만 잘못 누르기 쉽다
   ![B안](library/b.png)
 ```
 
@@ -113,7 +119,8 @@ harness의 pane 안 질문 창(예: Claude Code AskUserQuestion)으로 묻지 �
 - `## Next`(필수): 한 줄에 권하는 행동 하나(명령형, 100자 이하). 사용자가 그 줄을 돌려보내면 네가 직접 한다. 착지 뒤 정리만
   남으면 `정리: worktree와 branch를 지운다`처럼 쓰고, 후속이 없으면 비운다.
 - 시안·연구·조사 일은 `[검수 대기]`로 내고 피드백대로 확정까지 고친다. 확정되면 `## Questions`의 세 선택지 이름은
-  `A 지금 구현`, `B 할 일로 만들기`, `C 폐기`로 쓴다(설명은 이름 뒤 「 — 」로 붙인다).
+  `A 지금 구현`, `B 할 일로 만들기`, `C 폐기`로 쓴다(설명은 이름 뒤 「 — 」로 붙인다). 처음부터 구현까지 맡긴 일이면
+  이 질문 없이 고른 안을 이어 구현한다.
   A는 이 thread가 이어 한다. 답 전에는 구현하거나 끝내지 않는다. B는 제목·메모·근거 r-ID를 Report에,
   `할 일을 만든다: <제목>`을 Next에 쓴다. 웹에서 모델을 골랐으면 같은 사용자 답의 q-ID도 함께 남긴다.
   C는 정리하고 사유를 써서 `[완료]`로 낸다.
@@ -435,13 +442,19 @@ mod tests {
         // 새 inbox 항목을 「봤다」로 바꿀 수 있었다(t-1225)
         assert!(!brief.contains("aaa context") && !brief.contains("aaa question list"), "{brief}");
         assert!(brief.contains("`- **A(추천)** 진행` 대신 `- A 진행 (추천)`"));
+        // 비교할 안은 카드 안에 장단점·추천 까닭과 함께 펼치고, 단순 확인은 기본 검수 카드에 맡긴다(사용자 12-14)
+        assert!(brief.contains("안마다 장점·단점을 쓰고") && brief.contains("「A 좋음, 진행 / B 고칠 점 있음」 같은 빈 검수 카드"));
+        assert!(brief.contains("없는 대안·장단점을\n  지어내지 않는다") && brief.contains("사용자가 이미 고른 방향은 다시 묻지 않는다"));
+        assert!(brief.contains("처음부터 구현까지 맡긴 일이면\n  이 질문 없이 고른 안을 이어 구현한다"));
         // 안내의 꼴 그대로 쓴 보고를 host가 카드로 읽는다(plan §8.329)
         let fence = brief.split("```\n").nth(1).unwrap();
         let qs = aaa_proto::report_questions(fence);
         assert_eq!((qs.len(), qs[0].choices.len(), qs[0].choices[0].recommended), (1, 2, true), "{fence}");
         // 본문(그림·표)과 선택지 그림도 카드로 간다(plan §8.345)
         let body = qs[0].body.as_deref().unwrap_or_default();
-        assert!(body.contains("![지금](library/now.png)") && body.contains("| A |"), "{fence}");
+        assert!(body.contains("![지금](library/now.png)") && body.contains("| 안 | 장점 | 단점 |"), "{fence}");
+        assert_eq!(qs[0].choices[0].body.as_deref(), Some("![A안](library/a.png)"));
+        assert_eq!(qs[0].choices[0].description.as_deref(), Some("오조작이 없고 바꿀 곳이 없다"), "{fence}");
         assert_eq!(qs[0].choices[1].body.as_deref(), Some("![B안](library/b.png)"));
         // 표지는 알림 의도와 실행 자리 단계에 쓴다. thread 상태는 계속 harness·진행률로 정한다.
         assert!(brief.contains("[진행 중]") && brief.contains("[완료]") && brief.contains("사람이 직접"));
