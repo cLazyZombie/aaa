@@ -35,6 +35,7 @@
 - t-2547 [macOS thread 임시 폴더의 디스크 판정 검증](testing-macos-thread-temp-t-2547.md)
 - t-2543 [thread 임시 디스크와 종료 정리 검증](testing-thread-temp-t-2543.md)
 - t-2527 [착지 보고의 미답 질문 검증](testing-landing-questions-t-2527.md)
+- t-2965 [할 일 예약 수 배지 검증](testing-task-reserved-badge-t-2965.md)
 - t-2526 [Claude 빌드 감시 중 멈춤 알림 검증](testing-claude-monitor-stall-t-2526.md)
 - t-2811 [시안 검수 카드에서 지금 구현 모델 선택 검증](testing-implementation-model-t-2811.md)
 - t-2495 [구현 결정 카드의 모델 선택 검증](testing-implementation-model-t-2495.md)

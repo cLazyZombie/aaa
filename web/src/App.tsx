@@ -25,7 +25,7 @@ import { ReportsView, type ReportRef } from "./ReportsView";
 import { TasksView, useSeenMine, useTaskBoard, type TaskAddRequest, type TaskFocusRequest } from "./TasksView";
 import { composerDrafts } from "./herdr/composerDraft.ts";
 import { readTerminalDraft, writeTerminalDraft } from "./herdr/terminalDraft.ts";
-import { reportDoc, reportDocLink, taskBadge, uploadsBase, type TaskAttachment } from "./tasksModel";
+import { reportDoc, reportDocLink, reservedTasks, taskBadge, uploadsBase, type TaskAttachment } from "./tasksModel";
 import { UpdateNotice } from "./UpdateNotice";
 import { ApiError, call, me, onAsksChanged, onSignedOut, pushedSince, pushInfo, signOut, tellAlert, watchEvents, type AnswerTiming } from "./api";
 import { removePushSubscription } from "./push";
@@ -1686,6 +1686,7 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
           onTasks={toggleTasks}
           // 할 일 화면이 보이는 동안 me task는 이미 본 것이다(본 기록은 effect가 그린 뒤에 남겨 그 사이 배지가 튄다)
           taskBadge={taskBadge(taskBoard.board, tasksShown ? null : seenMine.seen)}
+          taskReserved={reservedTasks(taskBoard.board)}
           up={up}
           reader={role === "reader"}
           settings={

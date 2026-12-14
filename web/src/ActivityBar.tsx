@@ -2,7 +2,8 @@
 // 이런 막대가 없어 VS Code activity bar를 따른다: 세로 tablist(`aria-orientation="vertical"`), 고른 패널의 단추에만 왼쪽 선과
 // aria-selected·aria-expanded, 사이드바를 접으면 고른 단추가 없다. ↑↓·Home·End는 단추 사이 focus만 옮기고(roving tabindex) Enter·Space가
 // 고른다. 「답할 것」(plan §8.345)은 패널 단추 끝, 보고서 바로 위이고 배지는 빨강이다. 패널이 아닌 보고서(본문을 바꾼다)는 패널 단추 바로 밑의
-// 보통 단추다(tablist 밖, 사용자 요청 10-19 「보고서는 왼쪽 위로(지금 에이전트 밑으로)」). 보고서 배지는 안 본 보고서 수뿐이다. 그 바로 밑의 「할 일」(TASKS.md, plan §8.306)도 본문을 바꾸는 단추다. 설정(창)만 아래 묶음에 둔다(VS Code 아래 묶음
+// 보통 단추다(tablist 밖, 사용자 요청 10-19 「보고서는 왼쪽 위로(지금 에이전트 밑으로)」). 보고서 배지는 안 본 보고서 수뿐이다. 그 바로 밑의 「할 일」(TASKS.md, plan §8.306)도 본문을 바꾸는 단추다. 할 일의 파란 배지는
+// 아직 시작하지 않은 예약 수이고, 살펴볼 할 일(형식 어긋남·확인 필요·새 me task)은 왼쪽 아래 빨간 점이다(t-2965 1B: 점은 coordinator 점 모양, 자리는 머신 자물쇠 자리). 설정(창)만 아래 묶음에 둔다(VS Code 아래 묶음
 // Accounts·Manage 자리). 맨 위 「coordinator」(사용자 요청 10-21 「왼쪽 제일 위로 (버튼 중에 제일 위)」, t-0621)는 로고 밑, 패널 단추 위의 보통
 // 단추다(tablist 밖): 도는 coordinator pane을 연다. pane이 하나라 배지는 수 대신 점이다(새 답은 강조색, 질문·확인창은 빨강, 사용자 결정 10-21).
 import { useRef, type KeyboardEvent, type ReactNode } from "react";
@@ -19,6 +20,16 @@ const TasksIcon = ACTIVITY_ICONS.tasks;
 /** 맨 위 「coordinator」 단추. `badge`: reply는 안 본 끝난 턴, ask는 확인창·질문 */
 export type CoordinatorButton = { active: boolean; badge: "reply" | "ask" | null; busy: boolean; onOpen: () => void };
 const COORDINATOR_BADGE = { reply: "새 답", ask: "질문" } as const;
+
+/** 단추 오른쪽 아래 수 배지(보고서·패널·할 일 공용). 0이면 없고 99를 넘으면 「99+」다. 읽는 수는 단추 라벨이 맡는다 */
+function CountBadge({ count, ask = false, testId, kind }: { count: number; ask?: boolean; testId: string; kind?: string }) {
+  if (count <= 0) return null;
+  return (
+    <span className={`activity-badge${ask ? " is-ask" : ""}`} aria-hidden="true" data-testid={testId} data-kind={kind}>
+      {count > 99 ? "99+" : count}
+    </span>
+  );
+}
 
 export function ActivityBar({
   coordinator,
@@ -37,6 +48,7 @@ export function ActivityBar({
   tasks,
   onTasks,
   taskBadge,
+  taskReserved = 0,
   up,
   reader,
   settings,
@@ -63,8 +75,10 @@ export function ActivityBar({
   /** 본문이 할 일 화면인가 */
   tasks: boolean;
   onTasks: () => void;
-  /** 사람이 볼 task 수(형식 어긋남, plan §8.306) */
+  /** 사람이 살펴볼 task 수(형식 어긋남·확인 필요·새 me task, plan §8.306): 왼쪽 아래 빨간 점 */
   taskBadge: number;
+  /** 아직 시작하지 않은 예약 수(자리 대기·확인 필요, t-2965): 파란 수 배지 */
+  taskReserved?: number;
   /** host 연결 */
   up: boolean;
   reader: boolean;
@@ -151,11 +165,7 @@ export function ActivityBar({
                   </text>
                 )}
               </Icon>
-              {badge && badge.count > 0 && (
-                <span className={`activity-badge${badge.ask ? " is-ask" : ""}`} aria-hidden="true" data-testid={`activity-badge-${p}`}>
-                  {badge.count > 99 ? "99+" : badge.count}
-                </span>
-              )}
+              {badge && <CountBadge count={badge.count} ask={badge.ask} testId={`activity-badge-${p}`} />}
               {locked && (
                 <span className="activity-lock" aria-hidden="true" data-testid="activity-lock-machines">
                   <Lock />
@@ -175,27 +185,20 @@ export function ActivityBar({
         onClick={onReports}
       >
         <ReportsIcon aria-hidden="true" />
-        {unseenReports > 0 && (
-          <span className="activity-badge" aria-hidden="true" data-testid="activity-badge-reports" data-kind="unseen">
-            {unseenReports > 99 ? "99+" : unseenReports}
-          </span>
-        )}
+        <CountBadge count={unseenReports} testId="activity-badge-reports" kind="unseen" />
       </button>
       <button
         type="button"
         className={`activity-item${tasks ? " is-active" : ""}`}
         aria-pressed={tasks}
-        aria-label={taskBadge > 0 ? `할 일, 형식 어긋남 ${taskBadge}` : "할 일"}
+        aria-label={["할 일", taskReserved > 0 ? `예약 ${taskReserved}` : null, taskBadge > 0 ? `살펴볼 것 ${taskBadge}` : null].filter(Boolean).join(", ")}
         title="할 일"
         data-testid="activity-tasks"
         onClick={onTasks}
       >
         <TasksIcon aria-hidden="true" />
-        {taskBadge > 0 && (
-          <span className="activity-badge" aria-hidden="true" data-testid="activity-badge-tasks">
-            {taskBadge > 99 ? "99+" : taskBadge}
-          </span>
-        )}
+        <CountBadge count={taskReserved} testId="activity-badge-tasks" kind="reserved" />
+        {taskBadge > 0 && <span className="activity-badge is-dot is-ask is-left" aria-hidden="true" data-testid="activity-dot-tasks" />}
       </button>
       {onSearch && <button type="button" className={`activity-item${search ? " is-active" : ""}`} aria-pressed={search} aria-label="기록 검색" title="기록 검색" data-testid="activity-search" onClick={onSearch}><Search aria-hidden="true"/></button>}
       <div className="activity-group activity-bottom">{settings}</div>
