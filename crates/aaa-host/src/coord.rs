@@ -30,8 +30,6 @@ struct TaskWriteResult {
     warnings: Vec<String>,
 }
 
-// 작은 JSON 조각으로 먼저 끊고, 바깥 JSON의 따옴표·역슬래시 이스케이프와 frame 포장 자리를 남긴다.
-const BOARD_PAGE_BYTES: usize = aaa_proto::MAX_FRAME / 3;
 const EDIT_DETAIL_BYTES: usize = aaa_proto::MAX_FRAME / 4;
 
 fn bound_edit_details<T: serde::Serialize>(entries: &mut Vec<T>) -> bool {
@@ -46,38 +44,6 @@ fn bound_edit_details<T: serde::Serialize>(entries: &mut Vec<T>) -> bool {
     let omitted = keep < entries.len();
     entries.truncate(keep);
     omitted
-}
-
-fn char_boundary_at_or_before(text: &str, mut end: usize) -> usize {
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    end
-}
-
-fn task_board_page(board: TaskBoard, cursor: Option<&str>) -> Result<FrontResponse, ErrorBody> {
-    // 페이지를 자르기 전에 필드 전체를 가린다. 원문 한 줄이나 비밀 문자열도 페이지 경계를 넘을 수 있다.
-    let board =
-        aaa_common::redact::to_value(&board).map_err(|_| err(ErrorCode::Unavailable, "할 일 보드 가림 실패"))?;
-    let json = serde_json::to_string(&board).map_err(internal)?;
-    let revision = tasks::sha256(&json);
-    let start = if let Some(cursor) = cursor {
-        let (expected, offset) = cursor.split_once(':').ok_or_else(|| bad("할 일 보드 커서 형식이 다르다"))?;
-        if expected != revision {
-            return Err(err(ErrorCode::Conflict, "할 일 보드가 바뀌었다. 첫 페이지부터 읽는다"));
-        }
-        offset.parse::<usize>().map_err(|_| bad("할 일 보드 커서의 위치가 올바르지 않다"))?
-    } else {
-        0
-    };
-    if start >= json.len() || !json.is_char_boundary(start) {
-        return Err(bad("할 일 보드 커서의 위치가 범위를 벗어났다"));
-    }
-    let end = char_boundary_at_or_before(&json, (start + BOARD_PAGE_BYTES).min(json.len()));
-    Ok(FrontResponse::TaskBoardPage {
-        json: json[start..end].into(),
-        next: (end < json.len()).then(|| format!("{revision}:{end}")),
-    })
 }
 
 fn bad(m: impl Into<String>) -> ErrorBody {
@@ -503,6 +469,7 @@ impl Host {
         project: &str,
         from_task: &str,
         block: Option<&str>,
+        omit_task: bool,
     ) -> Result<FrontResponse, ErrorBody> {
         let mut a = StartArgs {
             automatic_workspace: None,
@@ -541,7 +508,7 @@ impl Host {
             profile_revision,
             title: a.title,
             task_block: t.block_sha256,
-            task: a.task,
+            task: if omit_task { String::new() } else { a.task },
             profile: a.profile,
             machine: a.machine,
             repos: set.repos.into_iter().map(|r| aaa_proto::RepoChoice { path: r.path, machine: r.machine }).collect(),
@@ -633,11 +600,14 @@ impl Host {
     pub(crate) fn task_board_response(
         &self,
         project: &str,
-        page: Option<aaa_proto::TaskBoardQuery>,
+        page: Option<aaa_proto::JsonPageQuery>,
     ) -> Result<FrontResponse, ErrorBody> {
         let board = self.task_board(project)?;
         match page {
-            Some(page) => task_board_page(board, page.cursor.as_deref()),
+            Some(page) => {
+                let (json, next) = front::json_page(&board, page.cursor.as_deref(), "할 일 보드")?;
+                Ok(FrontResponse::TaskBoardPage { json, next })
+            }
             None => Ok(FrontResponse::TaskBoard(board)),
         }
     }
@@ -833,7 +803,7 @@ impl Host {
                 t => (t.cloned().map(Box::new), None),
             };
             if reason.len() > 2048 {
-                reason.truncate(char_boundary_at_or_before(&reason, 2048));
+                reason.truncate(front::char_boundary_at_or_before(&reason, 2048));
                 reason.push('…');
             }
             TaskConflict { op: op as u32, reason, latest, latest_id }

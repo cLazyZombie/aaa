@@ -210,26 +210,37 @@ pub(super) fn task_at_block(title: &str, block: Option<String>) -> aaa_proto::Ta
 
 /// 명령 출력은 기존 보드 모양을 유지한다. 모두 같은 판의 페이지를 받은 뒤 한 번에 출력한다.
 pub(super) fn task_list_cmd(json: bool, project: String) -> Result<ExitCode> {
+    paged_front(json, "할 일 보드", |page| FrontRequest::Tasks { project: project.clone(), page })
+}
+
+pub(super) fn paged_front(
+    json: bool,
+    label: &str,
+    request: impl Fn(Option<aaa_proto::JsonPageQuery>) -> FrontRequest,
+) -> Result<ExitCode> {
     let mut text = String::new();
     let mut cursor = None;
     let mut restarted = false;
     loop {
-        let response = front_call(FrontRequest::Tasks {
-            project: project.clone(),
-            page: Some(aaa_proto::TaskBoardQuery { cursor: cursor.clone() }),
-        })?;
+        let response = front_call(request(Some(aaa_proto::JsonPageQuery { cursor: cursor.clone() })))?;
+        let board = matches!(&response, Ok(FrontResponse::TaskBoardPage { .. }));
         match response {
-            Ok(FrontResponse::TaskBoardPage { json: chunk, next }) => {
+            Ok(FrontResponse::TaskBoardPage { json: chunk, next } | FrontResponse::JsonPage { json: chunk, next }) => {
                 text.push_str(&chunk);
                 if let Some(next) = next {
                     anyhow::ensure!(
                         !chunk.is_empty() && Some(&next) != cursor.as_ref(),
-                        "할 일 보드 페이지가 나아가지 않았다"
+                        "{label} 페이지가 나아가지 않았다"
                     );
                     cursor = Some(next);
                 } else {
-                    let board = serde_json::from_str(&text).context("할 일 보드 페이지를 읽지 못했다")?;
-                    return front_print(json, Ok(FrontResponse::TaskBoard(board)));
+                    let response = if board {
+                        serde_json::from_str(&text).map(FrontResponse::TaskBoard)
+                    } else {
+                        serde_json::from_str(&text)
+                    }
+                    .with_context(|| format!("{label} 페이지를 읽지 못했다"))?;
+                    return front_print(json, Ok(response));
                 }
             }
             Err(e) if e.code == aaa_proto::ErrorCode::Conflict && cursor.is_some() && !restarted => {

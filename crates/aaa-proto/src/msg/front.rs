@@ -871,6 +871,10 @@ pub enum FrontRequest {
         #[serde(default)]
         #[ts(optional, as = "Option<String>")]
         task_block: Option<String>,
+        /// 예약 확인에 이미 보이는 할 일 본문을 다시 보내지 않는다.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(optional, as = "Option<bool>")]
+        omit_task: bool,
     },
     /// 사람이 이미 띄운 agent pane(Claude·Codex)을 이 프로젝트의 thread로 기록하고 brief를 안내한다(herdr-projects
     /// `thread adopt`). pane은 그대로 두고 그 폴더에 작업 폴더를 만든다
@@ -910,6 +914,9 @@ pub enum FrontRequest {
         project: String,
         #[serde(default)]
         peek: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        page: Option<crate::JsonPageQuery>,
     },
     /// thread를 맡길 수 있는 owner 목록. `check`를 주면 그 owner를 TASKS.md에 써도 되는지 본다.
     Assignable {
@@ -925,7 +932,7 @@ pub enum FrontRequest {
         project: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
-        page: Option<crate::TaskBoardQuery>,
+        page: Option<crate::JsonPageQuery>,
     },
     /// 예약 읽기·등록/내용 갱신·취소·순서 변경. 등록은 해당 내용의 실행 승인이다.
     TaskQueue {
@@ -933,6 +940,10 @@ pub enum FrontRequest {
         #[ts(optional, as = "Option<String>")]
         project: String,
         action: crate::QueueOp,
+        /// 목록을 같은 판의 JSON 페이지로 받는다. 예약 변경에는 쓰지 않는다.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        page: Option<crate::JsonPageQuery>,
     },
     TaskArchive {
         #[serde(default)]
@@ -2453,6 +2464,11 @@ pub enum FrontResponse {
         json: String,
         next: Option<String>,
     },
+    /// FRONT_API 1.209: 조각을 순서대로 이어 붙이면 kind가 있는 전체 응답이 된다.
+    JsonPage {
+        json: String,
+        next: Option<String>,
+    },
     /// `design_tree`의 답(FRONT_API 1.170)
     DesignTree {
         repos: Vec<crate::DesignRepoView>,
@@ -2502,6 +2518,7 @@ pub enum FrontResponse {
     DesignHandoff {
         handoff: crate::DesignHandoffView,
     },
+    /// 조회는 대기열 전체, 변경은 요청한 예약 한 건의 요약.
     TaskQueue {
         entries: Vec<crate::TaskReservation>,
     },

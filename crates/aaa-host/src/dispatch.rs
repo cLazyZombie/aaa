@@ -673,8 +673,8 @@ impl Host {
                 })
                 .await
             }
-            FrontRequest::ThreadStartPreview { project, from_task, task_block } => {
-                self.thread_start_preview(&project, &from_task, task_block.as_deref()).await
+            FrontRequest::ThreadStartPreview { project, from_task, task_block, omit_task } => {
+                self.thread_start_preview(&project, &from_task, task_block.as_deref(), omit_task).await
             }
             FrontRequest::ThreadAdopt { project, pane, title, task } => {
                 self.thread_adopt(&project, &pane, &title, &task, actor).await.map(Box::new).map(FrontResponse::Thread)
@@ -686,14 +686,32 @@ impl Host {
             FrontRequest::ThreadNext { project, thread, line, add } => {
                 self.thread_next(&project, &thread, line, add, actor).await
             }
-            FrontRequest::Context { project, peek } => {
-                let peek = peek || !self.inbox_seen_by(&project, actor);
-                self.context(&project, peek).await.map(|mut c| {
-                    if role.can_control() {
-                        self.library_notice_links(&mut c.inbox);
+            FrontRequest::Context { project, peek, page } => {
+                let mark_seen = !peek && self.inbox_seen_by(&project, actor);
+                let mut context = self.context(&project, page.is_some() || !mark_seen).await?;
+                if role.can_control() {
+                    self.library_notice_links(&mut context.inbox);
+                }
+                let Some(page) = page else {
+                    return Ok(FrontResponse::Context(context));
+                };
+                // 중간 페이지가 끊기거나 판이 바뀌면 CLI가 요약을 내보내지 않는다.
+                // 성공 시 보일 상태로 페이지 판을 만들고 마지막 페이지에서만 「봤다」로 기록한다.
+                let mut unseen = Vec::new();
+                if mark_seen {
+                    for item in context.inbox.iter_mut().filter(|item| !item.done && !item.seen) {
+                        unseen.push(item.id.clone());
+                        item.seen = true;
                     }
-                    FrontResponse::Context(c)
-                })
+                }
+                let response = FrontResponse::Context(context);
+                let (json, next) = crate::front::json_page(&response, page.cursor.as_deref(), "프로젝트 요약")?;
+                if next.is_none() {
+                    for id in unseen {
+                        self.db.inbox_mark_seen(&project, &id).map_err(orch::internal)?;
+                    }
+                }
+                Ok(FrontResponse::JsonPage { json, next })
             }
             FrontRequest::WorkspaceDashboard { query } => {
                 self.workspace_dashboard(query).map(FrontResponse::WorkspaceDashboard)
@@ -713,7 +731,17 @@ impl Host {
                 self.task_attention_answer(&project, at, report_hash, action, actor).await?;
                 if compact { Ok(FrontResponse::Done) } else { self.task_board_response(&project, None) }
             }
-            FrontRequest::TaskQueue { project, action } => self.task_queue(&project, action, actor).await,
+            FrontRequest::TaskQueue { project, action, page } => {
+                if let Some(page) = page {
+                    if !matches!(action, aaa_proto::QueueOp::List) {
+                        return Err(crate::err(ErrorCode::BadRequest, "대기열 페이지는 조회에서만 쓴다"));
+                    }
+                    let response = self.task_queue(&project, action, actor).await?;
+                    let (json, next) = crate::front::json_page(&response, page.cursor.as_deref(), "예약 대기열")?;
+                    return Ok(FrontResponse::JsonPage { json, next });
+                }
+                self.task_queue(&project, action, actor).await
+            }
             FrontRequest::TaskArchive { project, restore, view } => {
                 self.task_archive(&project, restore.as_deref(), view, actor).await
             }

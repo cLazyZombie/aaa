@@ -829,7 +829,7 @@ mod tests {
         cfg.notify.web_push = false;
         let h = Arc::new(Host::open(cfg, state.clone()).unwrap());
         let omitted: FrontRequest = serde_json::from_str(r#"{"op":"context"}"#).unwrap();
-        assert_eq!(omitted, FrontRequest::Context { project: String::new(), peek: false });
+        assert_eq!(omitted, FrontRequest::Context { project: String::new(), peek: false, page: None });
         let e = h.call(DeviceRole::Local, "test", omitted.clone()).await.unwrap_err();
         assert!(e.code == ErrorCode::NotFound && e.message.contains("아직 프로젝트가 없다"), "{e:?}");
         assert_eq!(
@@ -846,7 +846,7 @@ mod tests {
         };
         assert_eq!((p.name.as_str(), p.status), ("demo", ProjectStatus::Active));
         // 이름을 주면 그대로 쓴다(보관한 프로젝트·옛 front)
-        let named = FrontRequest::Context { project: "other".into(), peek: true };
+        let named = FrontRequest::Context { project: "other".into(), peek: true, page: None };
         assert_eq!(h.call(DeviceRole::Local, "test", named).await.unwrap_err().code, ErrorCode::NotFound);
         drop(h);
         std::fs::remove_dir_all(&state).unwrap();

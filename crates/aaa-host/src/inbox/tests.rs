@@ -391,15 +391,34 @@ async fn reading_from_a_thread_pane_keeps_the_coordinator_nudge() {
     h.inbox_add("demo", "thread-state", "t-0001", "new report", "보고");
     let unseen = |h: &Host| h.db.inbox_list(Some("demo"), false).unwrap().iter().filter(|i| !i.seen).count();
     for actor in ["local:cli@p-thread", "worker:s1"] {
-        let context = FrontRequest::Context { project: "demo".into(), peek: false };
+        let context = FrontRequest::Context { project: "demo".into(), peek: false, page: None };
         h.call(DeviceRole::Local, actor, context).await.unwrap();
         let list = FrontRequest::Inbox { project: "demo".into(), all: false, peek: false };
         h.call(DeviceRole::Local, actor, list).await.unwrap();
         assert_eq!(unseen(&h), 1, "{actor}");
     }
-    h.call(DeviceRole::Local, "local:cli", FrontRequest::Context { project: "demo".into(), peek: false })
-        .await
+    let notes = "가나다라마바사 ".repeat(20_000);
+    std::fs::write(h.project_dir("demo").unwrap().join("TASKS.md"), format!("## Backlog\n- [ ] 긴 할 일\n  {notes}\n"))
         .unwrap();
+    let mut cursor = None;
+    let mut pages = 0;
+    loop {
+        let request = FrontRequest::Context {
+            project: "demo".into(),
+            peek: false,
+            page: Some(aaa_proto::JsonPageQuery { cursor }),
+        };
+        let aaa_proto::FrontResponse::JsonPage { next, .. } =
+            h.call(DeviceRole::Local, "local:cli", request).await.unwrap()
+        else {
+            panic!("요약 페이지");
+        };
+        pages += 1;
+        let Some(next) = next else { break };
+        assert_eq!(unseen(&h), 1, "요약을 모두 읽을 수 있을 때만 알림을 읽음으로 처리한다");
+        cursor = Some(next);
+    }
+    assert!(pages > 1);
     assert_eq!(unseen(&h), 0, "세션 밖의 사람이 본 항목은 다시 알리지 않는다");
     drop(h);
     aaa_common::diagnostic::ignored(std::fs::remove_dir_all(&state), "시험 폴더 정리");

@@ -1071,7 +1071,7 @@ default_profile?: string,
  */
 review_profiles?: { [key in string]: string }, };
 
-export type TaskBoardQuery = { cursor: string | null, };
+export type JsonPageQuery = { cursor: string | null, };
 
 export type TaskSuggestion = { title: string, owner: string | null, thread: string | null,
 /**
@@ -1743,11 +1743,19 @@ link_task?: boolean,
 /**
  * 화면이 본 `from_task`의 블록 hash(FRONT_API 1.63). 지금 파일의 블록과 다르면 시작하지 않는다(본 것과 다른 일을 맡기지 않게)
  */
-task_block?: string, } | { "op": "thread_start_preview", project?: string, from_task: string, task_block?: string, } | { "op": "thread_adopt", project?: string, pane: string, title: string,
+task_block?: string, } | { "op": "thread_start_preview", project?: string, from_task: string, task_block?: string,
+/**
+ * 예약 확인에 이미 보이는 할 일 본문을 다시 보내지 않는다.
+ */
+omit_task?: boolean, } | { "op": "thread_adopt", project?: string, pane: string, title: string,
 /**
  * 할 일. 비면 「하던 일을 이어 하되 이제 이 프로젝트 thread다」
  */
-task: string, } | { "op": "thread_next", project?: string, thread: string, line: number | null, add: string | null, } | { "op": "thread_followup", project?: string, thread: string, id: string, task: string | null, reason: string | null, } | { "op": "context", project?: string, peek: boolean, } | { "op": "assignable", project?: string, check: string | null, } | { "op": "tasks", project?: string, page?: TaskBoardQuery, } | { "op": "task_queue", project?: string, action: QueueOp, } | { "op": "task_archive", project?: string,
+task: string, } | { "op": "thread_next", project?: string, thread: string, line: number | null, add: string | null, } | { "op": "thread_followup", project?: string, thread: string, id: string, task: string | null, reason: string | null, } | { "op": "context", project?: string, peek: boolean, page?: JsonPageQuery, } | { "op": "assignable", project?: string, check: string | null, } | { "op": "tasks", project?: string, page?: JsonPageQuery, } | { "op": "task_queue", project?: string, action: QueueOp,
+/**
+ * 목록을 같은 판의 JSON 페이지로 받는다. 예약 변경에는 쓰지 않는다.
+ */
+page?: JsonPageQuery, } | { "op": "task_archive", project?: string,
 /**
  * 비면 보기, 있으면 같은 ID로 활성 목록에 복원(예약은 복원하지 않는다).
  */
@@ -2034,7 +2042,7 @@ message: MessageView | null, } | { "kind": "context" } & ProjectContext | { "kin
 /**
  * `check`가 통과했을 때 설명
  */
-valid: string | null, } | { "kind": "task_board" } & TaskBoard | { "kind": "task_board_page", json: string, next: string | null, } | { "kind": "design_tree", repos: Array<DesignRepoView>, } | { "kind": "idea_links", links: { [key in string]: string }, } | { "kind": "design_doc", doc: DesignDoc, } | { "kind": "design_branch", branch: DesignBranchView, } | { "kind": "design_saved", path: string, commit: string, blob: string, } | { "kind": "design_detached", path: string, commit: string, warnings: Array<string>, } | { "kind": "design_log", entries: Array<DesignLogEntry>, } | { "kind": "design_ids", ids: Array<DesignIdView>, } | { "kind": "design_ids_marked", branch: string, marked: number,
+valid: string | null, } | { "kind": "task_board" } & TaskBoard | { "kind": "task_board_page", json: string, next: string | null, } | { "kind": "json_page", json: string, next: string | null, } | { "kind": "design_tree", repos: Array<DesignRepoView>, } | { "kind": "idea_links", links: { [key in string]: string }, } | { "kind": "design_doc", doc: DesignDoc, } | { "kind": "design_branch", branch: DesignBranchView, } | { "kind": "design_saved", path: string, commit: string, blob: string, } | { "kind": "design_detached", path: string, commit: string, warnings: Array<string>, } | { "kind": "design_log", entries: Array<DesignLogEntry>, } | { "kind": "design_ids", ids: Array<DesignIdView>, } | { "kind": "design_ids_marked", branch: string, marked: number,
 /**
  * 고른 문서 중 넣지 않은 수: 그 사이 옮겼거나 지웠거나 이미 표지가 있다
  */

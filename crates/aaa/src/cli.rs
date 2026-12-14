@@ -337,7 +337,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
         ),
         Cmd::Guide { topic, all } => guide(json, topic.as_deref(), all),
         Cmd::Context { project, peek } => {
-            front(json, FrontRequest::Context { project: project_or_here(project)?, peek })
+            let project = project_or_here(project)?;
+            paged_front(json, "프로젝트 요약", |page| FrontRequest::Context {
+                project: project.clone(),
+                peek,
+                page,
+            })
         }
         Cmd::Plan { cmd: PlanCmd::Check { path, base, head, media, command_json } } => {
             let command: Vec<String> = serde_json::from_str(&command_json).context("design_check 인자 배열")?;
@@ -379,7 +384,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
         }
         Cmd::Task { cmd: TaskCmd::Queue } => {
-            front(json, FrontRequest::TaskQueue { project: project_or_here(None)?, action: aaa_proto::QueueOp::List })
+            let project = project_or_here(None)?;
+            paged_front(json, "예약 대기열", |page| FrontRequest::TaskQueue {
+                project: project.clone(),
+                action: aaa_proto::QueueOp::List,
+                page,
+            })
         }
         Cmd::Task { cmd: TaskCmd::Reserve { task, block, profile, account, after, auto_mode, user_request } } => {
             let project = project_or_here(None)?;
@@ -388,6 +398,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 project: project.clone(),
                 from_task: task.clone(),
                 task_block: block,
+                omit_task: true,
             })?
             .map_err(|e| anyhow::anyhow!(e.message))?;
             let FrontResponse::ThreadStartPreview(p) = response else {
@@ -397,6 +408,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 json,
                 FrontRequest::TaskQueue {
                     project,
+                    page: None,
                     action: aaa_proto::QueueOp::Reserve {
                         task,
                         block: p.task_block,
@@ -411,13 +423,18 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Cmd::Task { cmd: TaskCmd::Unreserve { task_id } } => front(
             json,
-            FrontRequest::TaskQueue { project: project_or_here(None)?, action: aaa_proto::QueueOp::Cancel { task_id } },
+            FrontRequest::TaskQueue {
+                project: project_or_here(None)?,
+                action: aaa_proto::QueueOp::Cancel { task_id },
+                page: None,
+            },
         ),
         Cmd::Task { cmd: TaskCmd::QueueMove { task_id, position } } => front(
             json,
             FrontRequest::TaskQueue {
                 project: project_or_here(None)?,
                 action: aaa_proto::QueueOp::Move { task_id, position },
+                page: None,
             },
         ),
         Cmd::Task { cmd: TaskCmd::Archive { restore } } => task_archive_cli(json, project_or_here(None)?, restore),

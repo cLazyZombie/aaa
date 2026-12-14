@@ -208,7 +208,7 @@ pub fn typescript_bindings() -> String {
         DesignLogEntry::decl(&cfg),
         DesignSaveFile::decl(&cfg),
         TaskBoard::decl(&cfg),
-        TaskBoardQuery::decl(&cfg),
+        JsonPageQuery::decl(&cfg),
         TaskSuggestion::decl(&cfg),
         TaskAnchor::decl(&cfg),
         TaskOp::decl(&cfg),

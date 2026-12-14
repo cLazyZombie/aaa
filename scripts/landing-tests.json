@@ -55,6 +55,7 @@
       "task_attachments_reject_unverified_uploads_without_changing_them",
       "task_dependencies::multiple_predecessors_start_once_after_all_archives_and_capacity_across_restart",
       "task_edit_keeps_bytes_conflicts_and_logs",
+      "task_queue_and_context_read_across_front_frames",
       "thread_read::remote_thread_reads_host_reports_library_and_search_without_write_access",
       "thread_scope_survives_env_and_detach_bypass",
       "web_pair_requires_a_person_outside_aaa_panes",

@@ -33,21 +33,36 @@ impl Db {
             queue_rows(&c, project)?
         };
         for r in &mut rows {
-            r.task.short_id = Some(self.task_short_id(project, &r.task_id)?);
-            r.after_short_id = r.after.as_deref().map(|id| self.task_short_id(project, id)).transpose()?;
-            r.after_all_short_ids =
-                r.predecessors().iter().map(|id| self.task_short_id(project, id)).collect::<Result<_>>()?;
-            r.stage = r
-                .thread
-                .as_deref()
-                .map(|id| self.thread_get(project, id))
-                .transpose()?
-                .flatten()
-                .map(|text| serde_json::from_str::<crate::orch::ThreadRec>(&text))
-                .transpose()?
-                .and_then(|thread| thread.execution_stage());
+            self.fill_queue_view(project, r)?;
         }
         Ok(rows)
+    }
+
+    pub(crate) fn queue_get(&self, project: &str, task_id: &str) -> Result<Option<TaskReservation>> {
+        let c = self.conn.lock().unwrap();
+        let json: Option<String> = c
+            .query_row("SELECT data FROM task_queue WHERE project=?1 AND task_id=?2", params![project, task_id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(json.as_deref().map(serde_json::from_str).transpose()?)
+    }
+
+    pub(crate) fn fill_queue_view(&self, project: &str, r: &mut TaskReservation) -> Result<()> {
+        r.task.short_id = Some(self.task_short_id(project, &r.task_id)?);
+        r.after_short_id = r.after.as_deref().map(|id| self.task_short_id(project, id)).transpose()?;
+        r.after_all_short_ids =
+            r.predecessors().iter().map(|id| self.task_short_id(project, id)).collect::<Result<_>>()?;
+        r.stage = r
+            .thread
+            .as_deref()
+            .map(|id| self.thread_get(project, id))
+            .transpose()?
+            .flatten()
+            .map(|text| serde_json::from_str::<crate::orch::ThreadRec>(&text))
+            .transpose()?
+            .and_then(|thread| thread.execution_stage());
+        Ok(())
     }
 
     pub(crate) fn queue_change<T>(
