@@ -82,10 +82,13 @@ export default async function () {
       const text = fs.readFileSync(file, "utf8");
       assert.equal(text.split("어긋난 일 (미할당)").length, 2);
       fs.writeFileSync(file, text.replace("어긋난 일 (미할당)", "바른 일"));
+      // 파일 직접 편집은 host의 정기 tick(크기·수정 시각 확인)이 알아챈다: 그 tick을 바로 돌린다
+      aaa("ticker", "tick");
       await all(reserved.length, false);
       // 앞 일 조건을 풀어 다시 예약하면 바로 시작한다: 시작한 예약은 세지 않는다
       const last = reserved.at(-1);
       aaa("task", "reserve", ids[last]);
+      aaa("ticker", "tick");
       await all(reserved.length - 1, false);
       const started = aaa("task", "queue").entries.find(q => q.task.title === last);
       assert.ok(["starting", "running"].includes(started.state), `시작한 예약: ${started.state}`);
