@@ -601,6 +601,16 @@ impl Host {
         if matches!(activity, Some(AgentActivity::Idle | AgentActivity::Started)) {
             self.wake_nudge();
         }
+        if ev.kind == "prompt_submit"
+            && running
+            && let Some(r) = self.thread_of_pane(&ev.session)
+            && r.role == aaa_proto::Role::Worker
+            && r.status == aaa_proto::ThreadStatus::Open
+            && r.report_hash.is_some()
+        {
+            self.flow(&r, "thread_prompt_submit", None, "");
+            self.tick_wake.notify_one();
+        }
         self.bump();
         // harness 상태·진행 보고는 thread 묶음과 nudge를 바꿀 수 있다(transitions.rs, inbox.rs). 참고는 15초마다 보지만
         // aaa는 사건마다 다시 세어, 짧은 턴도 전이로 남는다. thread는 보고를 먼저 다시 본다(orch.rs `refresh_report`).

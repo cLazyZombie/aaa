@@ -1735,6 +1735,220 @@ async fn landing_success_defers_stall_until_window_or_work_changes() {
 }
 
 #[tokio::test]
+async fn landing_dependency_main_push_restarts_stall_watch_for_its_waiter() {
+    let lab = landing_wait_lab(LANDING_WAIT).await;
+    let h = &lab.h;
+    let now = h.started_ms;
+    let push = |thread: &str, repo: &str, branch: &str| {
+        h.publish_watch_event(
+            "p",
+            crate::watch_event::Event {
+                id: &format!("{thread}-{repo}-{branch}"),
+                kind: "git_pushed",
+                at_ms: now + 100_000,
+                owners: &[thread.into()],
+                repo: Some(repo),
+                detail: serde_json::json!({ "branch": branch }).to_string(),
+            },
+        )
+        .unwrap();
+    };
+    push("t-0003", "/source/app", "main");
+    push("t-0002", "/source/other", "main");
+    push("t-0002", "/source/app", "dev");
+    h.thread_stall_pass_at("p", now).await;
+    h.inner.lock().unwrap().panes.get_mut("s").unwrap().agent.as_mut().unwrap().progress_since_ms = Some(now + 1);
+    h.thread_stall_pass_at("p", now + 90_000).await;
+    assert_eq!(landing_wait_alerts(h), 0, "선행 작업의 main push만 대기를 끝낸다");
+
+    push("t-0002", "/source/app", "main");
+    assert_landing_wait_resumed(h, now + 100_000).await;
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn stale_landing_dependency_cannot_hide_a_stall() {
+    for change in [
+        "원본 삭제",
+        "사본 불일치",
+        "원본 조회 실패",
+        "선행 연결 끊김",
+        "새 메시지 수락",
+        "새 직접 입력",
+        "착지 창 닫힘",
+        "완료 보고",
+        "순환",
+    ] {
+        let lab = landing_wait_lab(LANDING_WAIT).await;
+        let h = &lab.h;
+        let now = h.started_ms;
+        h.thread_stall_pass_at("p", now).await;
+        h.thread_stall_pass_at("p", now + 90_000).await;
+        assert_eq!(landing_wait_alerts(h), 0, "{change} 전에는 알림 보류");
+
+        match change {
+            "원본 삭제" => h.on_report_changed("m", "p/t-0001", None),
+            "사본 불일치" => {
+                let path = h.project_dir("p").unwrap().join("threads/t-0001.md");
+                std::fs::write(path, "[진행 중] 원본과 다른 사본\n").unwrap();
+            }
+            "원본 조회 실패" => {
+                *lab.report_error.lock().unwrap() = Some(err(ErrorCode::NotFound, "report.md가 없다"));
+                h.collect_if_changed("p", "t-0001").await;
+            }
+            "선행 연결 끊김" => {
+                h.update_rec("p", "t-0002", |r| r.machine_id = "offline".into()).unwrap();
+            }
+            "새 메시지 수락" => {
+                let rec = h.load("p", "t-0001").unwrap();
+                h.flow(&rec, "message_queued", None, "m-queued");
+                h.thread_stall_pass_at("p", now + 90_001).await;
+                assert_eq!(landing_wait_alerts(h), 0, "아직 받지 않은 말은 대기를 유지한다");
+                h.flow(&rec, "message_accepted", None, "m-queued");
+            }
+            "새 직접 입력" => {
+                h.on_harness(
+                    "m",
+                    serde_json::from_value(serde_json::json!({
+                        "session":"s", "harness":"codex", "kind":"prompt_submit", "at_ms":now + 90_001
+                    }))
+                    .unwrap(),
+                );
+            }
+            "착지 창 닫힘" => {
+                let target = crate::db::LandingTarget {
+                    project: "p",
+                    thread: "t-0002",
+                    repo: "app",
+                    candidate: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    base: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                };
+                h.db.grant_landing_window(&target, "test").unwrap();
+                let replacement =
+                    crate::db::LandingTarget { candidate: "cccccccccccccccccccccccccccccccccccccccc", ..target };
+                let FrontResponse::LandingWindow { window, .. } =
+                    h.db.grant_landing_window(&replacement, "test").unwrap().response("p", "t-0002")
+                else {
+                    unreachable!();
+                };
+                h.thread_stall_pass_at("p", now + 91_000).await;
+                h.thread_stall_pass_at("p", now + 181_000).await;
+                assert_eq!(landing_wait_alerts(h), 0, "같은 저장소의 새 착지 창으로 교체하면 계속 기다린다");
+                assert!(h.db.close_landing_window("p", "t-0002", &window).unwrap());
+            }
+            "완료 보고" | "순환" => {
+                *lab.report.lock().unwrap() = if change == "순환" {
+                    "[진행 중] 선행 대기\n\n대기: t-0001 main 착지\n"
+                } else {
+                    "[완료] 착지 완료\n착지: main abc1234d · push함 · 실패 없음\n"
+                };
+                h.collect_snapshot("p", "t-0002", false).await.unwrap();
+            }
+            _ => unreachable!(),
+        }
+        assert_landing_wait_resumed(h, now + 200_000).await;
+        lab.close().await;
+    }
+}
+
+#[tokio::test]
+async fn unverifiable_landing_dependencies_never_defer_stall() {
+    for report in [
+        "[진행 중] t-0002가 착지하기를 기다린다\n",
+        "[진행 중] 선행 대기\n\n대기: t-0001 main 착지\n",
+        "[진행 중] 선행 대기\n\n대기: t-0123 main 착지\n",
+    ] {
+        let lab = landing_wait_lab(report).await;
+        assert_landing_wait_resumed(&lab.h, lab.h.started_ms).await;
+        lab.close().await;
+    }
+}
+
+const LANDING_WAIT: &str = "[진행 중] 합본 검증 대기\n\n대기: t-0002 main 착지\n";
+
+async fn landing_wait_lab(report: &'static str) -> Lab {
+    let lab = Lab::with_report(0, b"", "unused", b"", report);
+    let h = &lab.h;
+    h.update_rec("p", "t-0001", |r| {
+        r.pane = Some("s".into());
+        r.branch = Some("work/waiter".into());
+        r.repo = Some("/source/app".into());
+    })
+    .unwrap();
+    let mut other = ThreadRec::starting("p", "선행 작업", "m", "codex", Role::Worker, ThreadKind::Worktree, 0);
+    other.id = "t-0002".into();
+    other.status = ThreadStatus::Open;
+    other.brief = BriefState::Delivered;
+    other.pane = Some("prerequisite".into());
+    other.repo = Some("/source/app".into());
+    other.branch = Some("work/prerequisite".into());
+    other.work_dir = Some("/work/.aaa/p-t-0002".into());
+    h.db.thread_import("p", &other.id, "open", &serde_json::to_string(&other).unwrap()).unwrap();
+    for pane in ["s", "prerequisite"] {
+        h.on_session(
+            "m",
+            aaa_proto::SessionInfo {
+                responsibility: None,
+                id: pane.into(),
+                name: "codex".into(),
+                argv: vec!["codex".into()],
+                cwd: None,
+                pid: None,
+                started_at_ms: 0,
+                boot_id: "b".into(),
+                cols: 80,
+                rows: 24,
+                state: aaa_proto::SessionState::Running,
+                role: None,
+                label: None,
+                harness: Some("codex".into()),
+            },
+            false,
+        );
+    }
+    h.on_subscribed(
+        "s",
+        Some(aaa_proto::Snapshot {
+            compression: None,
+            session: "s".into(),
+            offset: 0,
+            cols: 80,
+            rows: 24,
+            replay: B64("› ".as_bytes().to_vec()),
+            history_more: false,
+        }),
+        0,
+    );
+    h.collect_snapshot("p", "t-0001", false).await.unwrap();
+    h.update_rec("p", "t-0001", |r| r.report_changed_ms = Some(h.started_ms - 1)).unwrap();
+    h.inner.lock().unwrap().panes.get_mut("s").unwrap().agent = Some(
+        serde_json::from_value(serde_json::json!({
+            "activity":"idle", "since_ms":h.started_ms, "harness":"codex",
+            "percent":50, "progress":"합본 검증", "progress_at_ms":h.started_ms - 2
+        }))
+        .unwrap(),
+    );
+    lab
+}
+
+fn landing_wait_alerts(h: &Host) -> usize {
+    h.db.inbox_list(Some("p"), false)
+        .unwrap()
+        .iter()
+        .filter(|item| item.subject == "t-0001" && item.event == "thread stalled")
+        .count()
+}
+
+async fn assert_landing_wait_resumed(h: &Arc<Host>, now: u64) {
+    h.thread_stall_pass_at("p", now).await;
+    h.thread_stall_pass_at("p", now + 89_999).await;
+    assert_eq!(landing_wait_alerts(h), 0, "대기가 풀린 시점부터 다시 잰다");
+    h.thread_stall_pass_at("p", now + 90_000).await;
+    h.thread_stall_pass_at("p", now + 180_000).await;
+    assert_eq!(landing_wait_alerts(h), 1, "같은 idle은 한 번만 알린다");
+}
+
+#[tokio::test]
 async fn identical_landing_text_rejects_answers_for_a_previous_set_of_cards() {
     const LANDING: &str =
         "[착지] 검사 중\n## Questions\n### 1. 자리\n- A 아래\n- B 위\n### 2. 색\n- A 파랑\n- B 회색\n";

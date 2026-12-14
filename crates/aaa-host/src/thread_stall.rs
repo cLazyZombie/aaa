@@ -1,13 +1,16 @@
 //! 작업 의도가 남은 idle 감시. ticker가 판정하며 같은 idle의 알림·재개와 10분 내 재개 예산을 DB에 보존한다.
 //! 화면 무출력만으로 멈춤이라 하지 않는다. 보고·질문·배경 작업과 현재 입력창 앞의 마지막 결과를 함께 본다.
 
-use std::sync::{Arc, LazyLock};
+use std::{
+    collections::HashSet,
+    sync::{Arc, LazyLock},
+};
 
 use aaa_proto::{AgentActivity, AgentStatus, BriefState, ReadFormat, ReadSource, Role, ThreadGroup};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-use crate::{Host, orch::ThreadRec};
+use crate::{Host, orch::ThreadRec, report_mark};
 
 const WINDOW_MS: u64 = 600_000;
 const MAX_RESUMES: usize = 3;
@@ -198,10 +201,80 @@ impl Host {
         }
     }
 
+    fn waiting_for_dependency(&self, r: &ThreadRec, a: &AgentStatus, report: &str) -> anyhow::Result<bool> {
+        let (Some(mut dependency), Some(received)) = (report_mark::landing_dependency(report), r.report_changed_ms)
+        else {
+            return Ok(false);
+        };
+        if r.report_source_missing
+            || r.pending_report_hash.is_some()
+            || a.provider_turn.as_ref().is_some_and(|turn| turn.started_ms > received)
+            || self.db.work_input_since(&r.project, &r.id, received)?
+        {
+            return Ok(false);
+        }
+
+        let mut seen = HashSet::from([r.id.clone()]);
+        let mut report;
+        let mut declared = received;
+        loop {
+            if !seen.insert(dependency.to_owned()) {
+                return Ok(false);
+            }
+            let prerequisite = match self.load(&r.project, dependency) {
+                Ok(rec) => rec,
+                Err(e) if e.code == aaa_proto::ErrorCode::NotFound => return Ok(false),
+                Err(e) => anyhow::bail!("{}", e.message),
+            };
+            let Some(repo) = prerequisite.repo.as_deref().filter(|repo| !repo.is_empty()) else {
+                return Ok(false);
+            };
+            let repo_name = crate::brief_text::repo_leaf(repo);
+            if prerequisite.status != aaa_proto::ThreadStatus::Open
+                || prerequisite.role != Role::Worker
+                || prerequisite.resolve_pending.is_some()
+                || prerequisite.park.is_some()
+                || prerequisite.branch.as_deref().is_none_or(str::is_empty)
+                || repo_name.is_empty()
+                || prerequisite.report_source_missing
+                || prerequisite.pending_report_hash.is_some()
+                || self.live_conn(&prerequisite.machine_id).is_err()
+                || self.restoring.lock().unwrap().contains(&prerequisite.machine_id)
+                || !self.thread_live(&prerequisite).0
+                || self.db.main_push_observed(&r.project, dependency, repo, prerequisite.created_at_ms)?
+                || self.db.landing_window_closed_since(&r.project, dependency, repo_name, declared)?
+            {
+                return Ok(false);
+            }
+            if prerequisite.report_hash.is_none() {
+                return Ok(true);
+            }
+            let Some(text) = self.verified_report(&prerequisite) else {
+                return Ok(false);
+            };
+            if report_mark::done(report_mark::marker(&text)) || report_mark::landing_success(&text, repo_name) {
+                return Ok(false);
+            }
+            report = text;
+            let Some(next) = report_mark::landing_dependency(&report) else {
+                return Ok(true);
+            };
+            dependency = next;
+            declared = prerequisite.report_changed_ms.unwrap_or(declared);
+        }
+    }
+
     fn stall_candidate(&self, r: &ThreadRec, a: &AgentStatus, group: ThreadGroup) -> bool {
         let report = self.verified_report(r);
-        let attention = report.as_deref().and_then(crate::report_mark::attention).is_some();
-        eligible(r, a, group, attention) && !report.is_some_and(|text| self.waiting_for_landing_close(r, a, &text))
+        let attention = report.as_deref().and_then(report_mark::attention).is_some();
+        eligible(r, a, group, attention)
+            && !report.is_some_and(|text| {
+                self.waiting_for_landing_close(r, a, &text)
+                    || self
+                        .waiting_for_dependency(r, a, &text)
+                        .inspect_err(|error| tracing::warn!(thread = %r.id, %error, "선행 착지 대기를 확인하지 못했다"))
+                        .unwrap_or(false)
+            })
     }
 
     async fn resume_stalled(self: &Arc<Self>, expected: &ThreadRec, idle: &AgentStatus) -> Result<bool, String> {

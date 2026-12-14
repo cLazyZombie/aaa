@@ -56,6 +56,27 @@ impl Db {
         open_window(&self.conn.lock().unwrap(), project, thread)
     }
 
+    /// 후보 교체는 닫기와 새 발급을 한 transaction에서 한다. 새 창이 열려 있으면 대기는 이어진다.
+    pub(crate) fn landing_window_closed_since(
+        &self,
+        project: &str,
+        thread: &str,
+        repo: &str,
+        received: u64,
+    ) -> Result<bool> {
+        let c = self.conn.lock().unwrap();
+        let mut st = c.prepare_cached(
+            "SELECT 1 FROM landing_windows
+             WHERE project=?1 AND thread=?2 AND repo=?3 AND closed_ms>=?4
+               AND NOT EXISTS (
+                 SELECT 1 FROM landing_windows
+                 WHERE project=?1 AND thread=?2 AND repo=?3 AND closed_ms IS NULL
+               )
+             LIMIT 1",
+        )?;
+        Ok(st.exists(params![project, thread, repo, received])?)
+    }
+
     pub(crate) fn grant_landing_window(&self, target: &LandingTarget<'_>, actor: &str) -> Result<LandingWindow> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;

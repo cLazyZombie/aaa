@@ -182,6 +182,7 @@ pub fn aaa_group(f: &Facts, now_s: i64) -> ThreadGroup {
         report_hash: (!f.report_hash.is_empty()).then(|| f.report_hash.clone()),
         report_copy_hash: None,
         pending_report_hash: None,
+        report_source_missing: false,
         rejected_question_report_hash: None,
         acked_hash: (!f.acked_hash.is_empty()).then(|| f.acked_hash.clone()),
         next: Vec::new(),

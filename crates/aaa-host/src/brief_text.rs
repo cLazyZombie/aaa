@@ -137,6 +137,9 @@ aaa post coordinator --notice --topic landing --title '착지 결과' --body-fil
 착지 뒤에는 마지막 보고를 쓰고 worktree·branch 정리를 resolve에 맡긴다. 마지막 사본을 회수할 때까지 작업 폴더와
 그 안의 `.aaa`를 보존한다. 정리만 남았으면 Next에 `정리: worktree와 branch를 지운다`를 쓴다.
 
+- 같은 프로젝트의 다른 thread가 main에 착지해야 일을 이을 수 있을 때는 `[진행 중]` 보고에
+  `대기: t-0001 main 착지`를 빈 줄로 감싼 문단 하나로 쓴다. 실제 선행 t-ID를 쓰고, 대기가 끝나면 그 줄을 지운다.
+
 ## aaa에서
 
 - 이 세션의 `aaa` CLI는 보기만 된다. 요청은 `aaa post coordinator --request --topic <이름> --title <제목> --body-file <파일>`로,

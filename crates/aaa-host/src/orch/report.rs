@@ -100,7 +100,6 @@ impl Host {
     /// agent가 report.md hash 변화를 알렸다
     pub(crate) fn on_report_changed(self: &Arc<Self>, mid: &str, key: &str, hash: Option<String>) {
         let Some((project, id)) = key.split_once('/') else { return };
-        let Some(hash) = hash else { return };
         let Ok(rec) = self
             .load(project, id)
             .inspect_err(|error| aaa_common::diagnostic::observe(error, "선택 자료 실패 뒤 기존 복구·거부를 따른다"))
@@ -110,16 +109,21 @@ impl Host {
         if rec.machine_id != mid || rec.status != ThreadStatus::Open {
             return;
         }
-        let pending = (rec.report_hash.as_ref() != Some(&hash)).then_some(&hash);
-        if pending != rec.pending_report_hash.as_ref() {
+        let missing = hash.is_none() && rec.report_hash.is_some();
+        let pending = hash.as_ref().filter(|h| Some(*h) != rec.report_hash.as_ref());
+        if missing != rec.report_source_missing || (hash.is_some() && pending != rec.pending_report_hash.as_ref()) {
             aaa_common::diagnostic::ignored(
                 self.update_rec(project, id, |r| {
                     if r.machine_id == mid && r.status == ThreadStatus::Open {
-                        r.pending_report_hash = (r.report_hash.as_ref() != Some(&hash)).then(|| hash.clone());
+                        r.report_source_missing = hash.is_none() && r.report_hash.is_some();
+                        if let Some(hash) = &hash {
+                            r.pending_report_hash = (r.report_hash.as_ref() != Some(hash)).then(|| hash.clone());
+                        }
                     }
                 }),
                 "agent가 알린 보고 판을 저장하지 못했다",
             );
+            self.tick_wake.notify_one();
         }
         if pending.is_none() {
             return;
@@ -213,18 +217,28 @@ impl Host {
         self.warn_question_format(&rec).await;
         Box::pin(self.deliver_withdrawal_notices(&rec, work, &conn)).await;
         let probe = self.current_report_hash(&rec, &conn).await;
-        if let Ok(hash) = &probe {
-            let pending = (rec.report_hash.as_ref() != Some(hash)).then_some(hash);
-            if pending != rec.pending_report_hash.as_ref() {
-                aaa_common::diagnostic::ignored(
-                    self.update_rec(project, id, |r| {
-                        if r.pending_report_hash == rec.pending_report_hash {
-                            r.pending_report_hash = pending.cloned();
-                        }
-                    }),
-                    "조회한 보고 판을 저장하지 못했다",
-                );
+        let source = match &probe {
+            Ok(hash) => Some((false, (rec.report_hash.as_ref() != Some(hash)).then_some(hash))),
+            Err(e) if matches!(e.code, ErrorCode::NotFound | ErrorCode::Conflict) && rec.report_hash.is_some() => {
+                Some((true, rec.pending_report_hash.as_ref()))
             }
+            _ => None,
+        };
+        if let Some((missing, pending)) = source
+            && (missing != rec.report_source_missing || pending != rec.pending_report_hash.as_ref())
+        {
+            aaa_common::diagnostic::ignored(
+                self.update_rec(project, id, |r| {
+                    if r.report_hash == rec.report_hash
+                        && r.pending_report_hash == rec.pending_report_hash
+                        && r.report_source_missing == rec.report_source_missing
+                    {
+                        r.pending_report_hash = pending.cloned();
+                        r.report_source_missing = missing;
+                    }
+                }),
+                "조회한 보고 판을 저장하지 못했다",
+            );
         }
         if rec.copy.as_deref() != Some("failed")
             && !matches!(&probe, Ok(hash) if Some(hash) != rec.report_hash.as_ref())
@@ -930,6 +944,9 @@ impl Host {
 
 fn accept_report_hash(current: &mut ThreadRec, before: &ThreadRec, hash: &str) {
     current.rejected_question_report_hash = None;
+    if current.report_source_missing == before.report_source_missing {
+        current.report_source_missing = false;
+    }
     if current.pending_report_hash == before.pending_report_hash || current.pending_report_hash.as_deref() == Some(hash)
     {
         current.pending_report_hash = None;

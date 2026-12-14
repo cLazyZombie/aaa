@@ -155,6 +155,12 @@ impl Db {
         if !conn.prepare("SELECT 1 FROM pragma_table_info('flow_events') WHERE name='actor'")?.exists([])? {
             conn.execute("ALTER TABLE flow_events ADD COLUMN actor TEXT", [])?;
         }
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS flow_stall_inputs ON flow_events(project,thread,at_ms)
+             WHERE kind IN ('message_accepted','message_accepted_late','thread_prompt_submit');
+             CREATE INDEX IF NOT EXISTS flow_stall_pushes ON flow_events(project,thread,at_ms)
+             WHERE kind='git_pushed';",
+        )?;
         // post 한도는 본문 정리 뒤에도 출처별로 남는다. 옛 행은 기존 한도로 유지한다.
         if !conn.prepare("SELECT 1 FROM pragma_table_info('posts') WHERE name='quota'")?.exists([])? {
             conn.execute("ALTER TABLE posts ADD COLUMN quota TEXT NOT NULL DEFAULT 'standard'", [])?;
