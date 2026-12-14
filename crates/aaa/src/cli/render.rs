@@ -1765,7 +1765,7 @@ pub(super) fn render_front(r: &FrontResponse) -> String {
             }
             let _ = writeln!(s, "\n{}", p.task.trim_end());
         }
-        FrontResponse::TaskBoardPage { json, .. } => s.push_str(json),
+        FrontResponse::TaskBoardPage { json, .. } | FrontResponse::JsonPage { json, .. } => s.push_str(json),
         FrontResponse::TaskEdited { board, receipt, log_ids, warnings, .. } => {
             for warning in warnings {
                 let _ = writeln!(s, "경고: {warning}");

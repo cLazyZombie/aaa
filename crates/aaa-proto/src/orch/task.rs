@@ -15,7 +15,7 @@ pub struct TaskReview {
 }
 
 /// TASKS.md의 task 한 줄. 내용은 Markdown, 표시 번호는 host DB가 정본이다.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct TaskView {
     /// 프로젝트별 영구 표시 ID(`d-0001`). 내부 연결은 기존 ULID를 유지한다.
     #[serde(default)]
@@ -439,9 +439,9 @@ pub struct TaskBoard {
     pub review_profiles: Option<std::collections::BTreeMap<String, String>>,
 }
 
-/// TASKS.md 원문과 개별 항목을 손실 없이 읽기 위한 보드 JSON 페이지의 계속 위치.
+/// 같은 판의 큰 JSON 응답을 이어 읽는 위치.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-pub struct TaskBoardQuery {
+pub struct JsonPageQuery {
     pub cursor: Option<String>,
 }
 

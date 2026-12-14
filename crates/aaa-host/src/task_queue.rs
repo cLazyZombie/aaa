@@ -425,7 +425,7 @@ impl Host {
         };
         self.check_active(project)?;
         let _gate = self.queue_gate.lock().await;
-        match action {
+        let row = match action {
             QueueOp::List => unreachable!(),
             QueueOp::Reserve {
                 task,
@@ -451,21 +451,13 @@ impl Host {
                 if let Some(id) = &old.id {
                     self.check_after_cycle(project, id, &dependencies)?;
                 }
-                if old.id.as_ref().is_some_and(|id| {
-                    self.db
-                        .queue_list(project)
-                        .inspect_err(|error| {
-                            aaa_common::diagnostic::observe(error, "성공 여부만 쓰는 분기의 하위 오류")
-                        })
-                        .is_ok_and(|rows| {
-                            rows.iter().any(|r| {
-                                &r.task_id == id
-                                    && r.approved_block == block
-                                    && matches!(r.state, S::Starting | S::Running)
-                            })
-                        })
-                }) {
-                    return Ok(FrontResponse::TaskQueue { entries: self.db.queue_list(project).map_err(internal)? });
+                let previous =
+                    old.id.as_deref().map(|id| self.db.queue_get(project, id)).transpose().map_err(internal)?.flatten();
+                if let Some(row) = &previous
+                    && row.approved_block == block
+                    && matches!(row.state, S::Starting | S::Running)
+                {
+                    return self.queue_change_response(project, row.clone());
                 }
                 if old.block_sha256 != block {
                     return Err(err(ErrorCode::Conflict, "예약할 task가 바뀌었다. 내용을 다시 확인한다"));
@@ -489,12 +481,6 @@ impl Host {
                 {
                     return Err(err(ErrorCode::Conflict, format!("이미 {tid}가 맡고 있다")));
                 }
-                let previous = self
-                    .db
-                    .queue_list(project)
-                    .map_err(internal)?
-                    .into_iter()
-                    .find(|q| old.id.as_ref() == Some(&q.task_id));
                 if !explicit_all && previous.as_ref().is_some_and(|q| q.predecessors().len() > 1) {
                     return Err(err(
                         ErrorCode::Conflict,
@@ -581,7 +567,7 @@ impl Host {
                         if let Some(i) = existing
                             && matches!(rows[i].state, S::Starting | S::Running)
                         {
-                            return Ok(());
+                            return Ok(rows[i].clone());
                         }
                         let updating = existing.filter(|i| matches!(rows[*i].state, S::Queued | S::Check));
                         let selection = if by.starts_with("coordinator:") {
@@ -624,13 +610,13 @@ impl Host {
                             updated_ms: now,
                         };
                         if let Some(i) = existing {
-                            rows[i] = row;
+                            rows[i] = row.clone();
                         } else {
-                            rows.push(row);
+                            rows.push(row.clone());
                         }
-                        Ok(())
+                        Ok(row)
                     })
-                    .map_err(internal)?;
+                    .map_err(internal)?
             }
             QueueOp::Cancel { task_id } => self
                 .db
@@ -642,7 +628,7 @@ impl Host {
                         row.reason = "예약 취소".into();
                         row.updated_ms = aaa_common::util::now_ms();
                     }
-                    Ok(())
+                    Ok(row.clone())
                 })
                 .map_err(internal)?,
             QueueOp::Move { task_id, position } => self
@@ -664,13 +650,54 @@ impl Host {
                         row.position = i as u32 + 1;
                         row.updated_ms = aaa_common::util::now_ms();
                     }
-                    Ok(())
+                    Ok(rows.iter().find(|row| row.task_id == task_id).unwrap().clone())
                 })
                 .map_err(internal)?,
-        }
+        };
         self.queue_changed(project);
         self.tick_wake.notify_one();
-        Ok(FrontResponse::TaskQueue { entries: self.db.queue_list(project).map_err(internal)? })
+        self.queue_change_response(project, row)
+    }
+
+    fn queue_change_response(&self, project: &str, mut row: TaskReservation) -> Result<FrontResponse, ErrorBody> {
+        self.db.fill_queue_view(project, &mut row).map_err(internal)?;
+        row.task.notes.clear();
+        // 선행 조건도 아주 길 수 있다. 이 경우에도 성공한 예약의 ID·차례·상태를 돌려준다.
+        let view = aaa_common::redact::to_value(&row).map_err(internal)?;
+        if serde_json::to_vec(&view).map_err(internal)?.len() > aaa_proto::MAX_FRAME / 2 {
+            row = TaskReservation {
+                selection: aaa_proto::TaskChoicePin {
+                    owner: None,
+                    profile: String::new(),
+                    machine: None,
+                    review: None,
+                    actor: String::new(),
+                    at_ms: row.selection.at_ms,
+                },
+                task: TaskView {
+                    id: Some(row.task_id.clone()),
+                    short_id: row.task.short_id,
+                    title: row.task.title.chars().take(120).collect(),
+                    block_sha256: row.task.block_sha256,
+                    ..Default::default()
+                },
+                profile: String::new(),
+                model: String::new(),
+                effort: String::new(),
+                profile_revision: String::new(),
+                machine: None,
+                account: None,
+                reason: "나머지 예약 정보는 aaa task queue에서 읽는다".into(),
+                launch_id: None,
+                after: None,
+                after_short_id: None,
+                after_all: vec![],
+                after_all_short_ids: vec![],
+                actor: String::new(),
+                ..row
+            };
+        }
+        Ok(FrontResponse::TaskQueue { entries: vec![row] })
     }
 
     /// 앞 할 일을 ULID로 정한다. 활성 목록이 먼저이고, 이미 완료 보관된 할 일도 받는다(바로 차례에 든다).

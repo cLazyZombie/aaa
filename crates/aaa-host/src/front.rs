@@ -18,6 +18,42 @@ use super::Host;
 use crate::caller::Caller;
 use aaa_common::conn::{FrameRx, FrameTx, Incoming, spawn_writer};
 
+pub(crate) fn char_boundary_at_or_before(text: &str, mut end: usize) -> usize {
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    end
+}
+
+/// 자르기 전에 가려 원문의 비밀 문자열이 페이지 경계를 넘더라도 노출하지 않는다.
+pub(crate) fn json_page(
+    response: &impl serde::Serialize,
+    cursor: Option<&str>,
+    label: &str,
+) -> Result<(String, Option<String>), ErrorBody> {
+    // 바깥 JSON의 따옴표·역슬래시 이스케이프와 frame 포장 자리를 남긴다.
+    const PAGE_BYTES: usize = MAX_FRAME / 3;
+    let bad = |text: &str| ErrorBody::new(ErrorCode::BadRequest, format!("{label} {text}"));
+    let value = aaa_common::redact::to_value(response)
+        .map_err(|_| ErrorBody::new(ErrorCode::Unavailable, format!("{label} 응답 가림 실패")))?;
+    let json = serde_json::to_string(&value).map_err(crate::orch::internal)?;
+    let revision = crate::tasks::sha256(&json);
+    let start = if let Some(cursor) = cursor {
+        let (expected, offset) = cursor.split_once(':').ok_or_else(|| bad("커서 형식이 다르다"))?;
+        if expected != revision {
+            return Err(ErrorBody::new(ErrorCode::Conflict, format!("{label} 판이 바뀌었다. 첫 페이지부터 읽는다")));
+        }
+        offset.parse::<usize>().map_err(|_| bad("커서의 위치가 올바르지 않다"))?
+    } else {
+        0
+    };
+    if start >= json.len() || !json.is_char_boundary(start) {
+        return Err(bad("커서의 위치가 범위를 벗어났다"));
+    }
+    let end = char_boundary_at_or_before(&json, (start + PAGE_BYTES).min(json.len()));
+    Ok((json[start..end].into(), (end < json.len()).then(|| format!("{revision}:{end}"))))
+}
+
 /// 응답 frame(JSON). frame 상한(`MAX_FRAME`)을 넘는 응답은 `too_large` 오류로 바꾼다. 그대로 보내면 쓰기 task가
 /// 연결을 닫아 front는 까닭 없이 끊긴다(t-0334 pilot 결함 2: 끝낸 inbox가 많을 때 `inbox list --all`).
 pub(crate) fn res_frame(id: String, result: Result<FrontResponse, ErrorBody>) -> Vec<u8> {
@@ -37,11 +73,12 @@ fn response_for_version(
 
 /// frame 길이는 종류 byte까지 센다(`write_frame`: payload + 1 > max면 거부). payload가 `max`와 같으면 이미 넘는다(t-0340 감사 D2).
 pub(crate) fn res_frame_within(id: String, result: Result<FrontResponse, ErrorBody>, max: usize) -> Vec<u8> {
-    // library는 저장 bytes를, 보드 페이지는 이미 가린 JSON의 조각을 그대로 보낸다.
+    // library는 저장 bytes를, JSON 페이지는 이미 가린 조각을 그대로 보낸다.
     let clean = match result {
         Ok(
             exact @ (FrontResponse::LibraryChunk { .. }
             | FrontResponse::TaskBoardPage { .. }
+            | FrontResponse::JsonPage { .. }
             | FrontResponse::AgyLogin { .. }),
         ) => Ok(exact),
         other => aaa_common::redact::json(other)

@@ -3981,6 +3981,56 @@ int main(int argc, char **argv) {
     assert_eq!(output, "pty-output-before-close\x1b[31msecret-prefix-tail\x1b[0m");
 }
 
+/// 실제 CLI에서 예약 미리보기와 조회가 1 MiB보다 큰 메모도 처리한다.
+#[test]
+fn task_queue_and_context_read_across_front_frames() {
+    let (mut w, _) = world_files("", None, false, |_| Vec::new());
+    w.spawn_host("host");
+    wait_for("host 준비", T, || w.h.json(&["status"]).ok());
+    w.h.ok(&["project", "create", "demo"]);
+    w.h.ok(&["project", "set", "demo", "thread_profile", "fake"]);
+    let note = "한글 \"메모\" \\ 이어짐 ".repeat(55_000);
+    assert!(note.len() > 1_048_576);
+    std::fs::write(
+        w.projects.join("demo/TASKS.md"),
+        format!(
+            "## Backlog\n- [ ] 기다릴 조건\n- [ ] 큰 예약 [작업 폴더]\n  {note}끝\n- [ ] 작은 예약 [작업 폴더]\n  메모\n"
+        ),
+    )
+    .unwrap();
+
+    let large = w.h.ok(&["task", "reserve", "큰 예약", "--after", "기다릴 조건"]);
+    let large = large["entries"].as_array().unwrap();
+    assert_eq!(large.len(), 1);
+    assert_eq!(large[0]["task"]["notes"], serde_json::json!([]));
+    let small = w.h.ok(&["task", "reserve", "작은 예약", "--after", "기다릴 조건"]);
+    let small = small["entries"].as_array().unwrap();
+    assert_eq!(small.len(), 1);
+    assert_eq!(small[0]["task"]["title"], "작은 예약");
+    let small_id = small[0]["task_id"].as_str().unwrap();
+    let large_id = large[0]["task_id"].as_str().unwrap();
+
+    let moved = w.h.ok(&["task", "queue-move", small_id, "1"]);
+    assert_eq!(moved["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(moved["entries"][0]["task_id"], small_id);
+    w.h.ok(&["ticker", "tick"]);
+    let queue = w.h.ok(&["task", "queue"]);
+    let entries = queue["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["task_id"], small_id);
+    assert_eq!(entries[1]["task_id"], large_id);
+    assert!(entries[1]["task"]["notes"][0] == format!("{note}끝"));
+    assert_eq!(entries[1]["approved_block"], large[0]["approved_block"]);
+    let ctx = w.h.ok(&["context", "demo", "--peek"]);
+    assert_eq!(ctx["tasks"].as_array().unwrap().len(), 3);
+    assert_eq!(ctx["tasks"][1]["notes"], entries[1]["task"]["notes"]);
+    let board = w.h.ok(&["task", "list"]);
+    assert_eq!(board["queue"], queue["entries"]);
+    let cancelled = w.h.ok(&["task", "unreserve", large_id]);
+    assert_eq!(cancelled["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(cancelled["entries"][0]["state"], "cancelled");
+}
+
 /// coordinator·브라우저 없이 이동한 차례로 기동하고, 막힌 앞 예약은 보존하며 가능한 뒤 예약을 기동한다.
 #[test]
 fn task_queue_runs_possible_fifo_after_resolve_without_coordinator() {

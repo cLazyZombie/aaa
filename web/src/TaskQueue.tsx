@@ -81,7 +81,7 @@ export function useQueue({ task, board, canEdit, afterApi, afterAllApi, accountA
     setPosition(at);
     setBusy(true); setError("");
     try {
-      const [r, list] = await Promise.all([call({ op: "thread_start_preview", project: board.project, from_task: task.short_id ?? task.title, task_block: task.block_sha256 }), accountApi ? call({ op: "account_list" }) : Promise.resolve(null)]);
+      const [r, list] = await Promise.all([call({ op: "thread_start_preview", project: board.project, from_task: task.short_id ?? task.title, task_block: task.block_sha256, omit_task: true }), accountApi ? call({ op: "account_list" }) : Promise.resolve(null)]);
       if (r.kind === "thread_start_preview" && accountApi) {
         const resolved = await call({ op: "profile_resolve", name: r.profile });
         if (resolved.kind !== "profile_resolved" || list?.kind !== "accounts") throw new Error("예약 계정 목록을 읽지 못했다");

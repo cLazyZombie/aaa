@@ -59,7 +59,7 @@ export function DesignEditRequest({ doc, machine, block, restore, onClose }: {
       if (!task?.short_id) throw new Error("만든 할 일의 번호를 찾지 못했습니다.");
       setCreated({ ...receipt, task });
       const id = task.short_id;
-      const preview = await call({ op: "thread_start_preview", project: doc.project, from_task: id, task_block: task.block_sha256 });
+      const preview = await call({ op: "thread_start_preview", project: doc.project, from_task: id, task_block: task.block_sha256, omit_task: true });
       if (preview.kind !== "thread_start_preview") throw new Error("작업 시작 정보를 읽지 못했습니다.");
       await call({ op: "task_queue", project: doc.project, action: {
         op: "reserve", task: id, block: preview.task_block, profile: preview.profile, profile_revision: preview.profile_revision,

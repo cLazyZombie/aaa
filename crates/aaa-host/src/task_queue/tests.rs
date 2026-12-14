@@ -34,7 +34,7 @@ impl Drop for Lab {
 
 #[tokio::test]
 async fn task_edit_receipt_and_board_pages_fit_frames_with_a_large_task() {
-    use aaa_proto::{DeviceRole, FrontMsg, FrontRequest, MAX_FRAME, TaskBoard, TaskBoardQuery};
+    use aaa_proto::{DeviceRole, FrontMsg, FrontRequest, JsonPageQuery, MAX_FRAME, TaskBoard};
     let lab = Lab::new();
     let large_note = "가나다 \"원문\" \\이어 붙임".repeat(31_000);
     lab.write(&format!("## Backlog\n- [ ] 큰 메모\n  {large_note}\n- [ ] 바꿀 일\n  이전 메모\n"));
@@ -48,7 +48,7 @@ async fn task_edit_receipt_and_board_pages_fit_frames_with_a_large_task() {
         result.into_result()
     };
     assert_eq!(from_frame(Ok(FrontResponse::TaskBoard(before.clone()))).unwrap_err().code, ErrorCode::TooLarge);
-    let read = |cursor| FrontRequest::Tasks { project: "demo".into(), page: Some(TaskBoardQuery { cursor }) };
+    let read = |cursor| FrontRequest::Tasks { project: "demo".into(), page: Some(JsonPageQuery { cursor }) };
     let FrontResponse::TaskBoardPage { next: Some(stale), .. } =
         from_frame(lab.h.call(DeviceRole::Reader, "device:reader", read(None)).await).unwrap()
     else {
@@ -674,7 +674,7 @@ async fn queue_query_preserves_approval_order_reason_and_history() {
             .call(
                 aaa_proto::DeviceRole::Reader,
                 "device:reader",
-                aaa_proto::FrontRequest::TaskQueue { project: "demo".into(), action: QueueOp::List },
+                aaa_proto::FrontRequest::TaskQueue { project: "demo".into(), action: QueueOp::List, page: None },
             )
             .await
             .unwrap()
@@ -686,6 +686,53 @@ async fn queue_query_preserves_approval_order_reason_and_history() {
     assert_eq!(history(), count, "조회는 예약 변경 이력을 만들지 않는다");
     assert_eq!(lab.h.db.queue_list("demo").unwrap(), before);
     assert_eq!(lab.text(), text);
+}
+
+#[tokio::test]
+async fn queue_pages_reject_a_changed_revision_and_mutation_receipt_fits() {
+    use aaa_proto::{DeviceRole, FrontMsg, FrontRequest, JsonPageQuery, MAX_FRAME};
+    let lab = Lab::new();
+    let row = one_reservation(&lab).await;
+    // 오래된 저장 자료의 다른 문자열도 클 수 있다. 메모만 비우는 응답으로는 부족하다.
+    let reason = "기존 기록 \"\\\"\n".repeat(90_000);
+    lab.h
+        .db
+        .queue_change("demo", "host", |rows| {
+            rows[0].reason.clone_from(&reason);
+            Ok(())
+        })
+        .unwrap();
+    let read = |page| FrontRequest::TaskQueue { project: "demo".into(), action: QueueOp::List, page };
+    let legacy = lab.h.call(DeviceRole::Reader, "device:reader", read(None)).await;
+    let from_frame = |response| {
+        let raw = crate::front::res_frame("test".into(), response);
+        assert!(raw.len() < MAX_FRAME);
+        let FrontMsg::Res { result, .. } = serde_json::from_slice(&raw).unwrap() else { panic!("응답 frame") };
+        result.into_result()
+    };
+    assert_eq!(from_frame(legacy).unwrap_err().code, ErrorCode::TooLarge);
+    let first = read(Some(JsonPageQuery { cursor: None }));
+    let FrontResponse::JsonPage { next: Some(cursor), .. } =
+        from_frame(lab.h.call(DeviceRole::Reader, "device:reader", first).await).unwrap()
+    else {
+        panic!("예약 첫 페이지");
+    };
+    let action = QueueOp::Move { task_id: row.task_id.clone(), position: 1 };
+    let write = FrontRequest::TaskQueue { project: "demo".into(), action, page: None };
+    let FrontResponse::TaskQueue { entries } =
+        from_frame(lab.h.call(DeviceRole::Controller, "device:user", write).await).unwrap()
+    else {
+        panic!("예약 변경 응답");
+    };
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].task_id, row.task_id);
+    assert_eq!(entries[0].task.short_id, row.task.short_id);
+    assert_eq!(entries[0].position, 1);
+
+    // 순번이 원래대로여도 취소로 상태가 달라진 판에는 이전 커서를 쓸 수 없다.
+    lab.h.task_queue("demo", QueueOp::Cancel { task_id: row.task_id }, "device:user").await.unwrap();
+    let next = read(Some(JsonPageQuery { cursor: Some(cursor) }));
+    assert_eq!(lab.h.call(DeviceRole::Reader, "device:reader", next).await.unwrap_err().code, ErrorCode::Conflict);
 }
 
 #[tokio::test]

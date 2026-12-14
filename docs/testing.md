@@ -1,3 +1,4 @@
+- t-2958 [큰 예약 대기열과 프로젝트 요약 검증](testing-task-queue-frames-t-2958.md)
 - t-2923 [보고 판 하드링크·판 수 상한·디스크 여유 검증](testing-library-dedup-t-2923.md)
 - t-2880 [기본 검수 카드의 대표 자료 검증](testing-review-media-t-2880.md)
 - t-2845 [SSH 설치와 CI 러너의 자원 의존성](testing-runner-resources-t-2845.md)
