@@ -109,6 +109,11 @@ export function taskBadge(board: TaskBoard | null, seenMine: ReadonlySet<string>
   return board.tasks.filter((t) => t.problems.length > 0 || t.attention || (seenMine !== null && t.owner === "me" && !seenMine.has(mineKey(t)))).length;
 }
 
+/** 활동 막대 할 일 단추의 파란 배지(t-2965 1B): 아직 시작하지 않은 예약 수. 할 일 화면 맨 위 예약 목록(`pendingQueue`)과 같은 기준이다 */
+export function reservedTasks(board: TaskBoard | null): number {
+  return pendingQueue(board).length;
+}
+
 /** 본 me task를 가리키는 열쇠(제목은 파일 안에서 하나다) */
 export function mineKey(t: TaskView): string {
   return t.title.toLowerCase();

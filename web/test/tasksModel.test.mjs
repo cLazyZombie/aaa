@@ -1,7 +1,7 @@
 // 할 일 화면의 행 상태·거르기·검색·배지 셈(src/tasksModel.ts, 할 일 보기 T1, plan §8.306).
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { agentOwner, agentParts, anchorOf, canonicalLine, defaultMachine, descendants, draftOf, draftOps, REPO_DIR, repoMachines, repoName, dropOp, emptyDraft, findTask, moveOp, ownerKindOf, ownerLabel, parentAnchor, taskBadge, handOffText, ownerFixes, startable, linkCandidates, newAutoCleans, lastLogId, mineKeys, taskDepth, taskMatches, taskList, taskState, unassigned, pendingQueue, queueDropPosition, queueStep, queueWhy, repoChoices, unreserveHome } from "../src/tasksModel.ts";
+import { agentOwner, agentParts, anchorOf, canonicalLine, defaultMachine, descendants, draftOf, draftOps, REPO_DIR, repoMachines, repoName, dropOp, emptyDraft, findTask, moveOp, ownerKindOf, ownerLabel, parentAnchor, taskBadge, handOffText, ownerFixes, startable, linkCandidates, newAutoCleans, lastLogId, mineKeys, taskDepth, taskMatches, taskList, taskState, unassigned, pendingQueue, reservedTasks, queueDropPosition, queueStep, queueWhy, repoChoices, unreserveHome } from "../src/tasksModel.ts";
 
 const task = (over) => ({ list: "Backlog", title: "일", owner: null, thread: null, notes: [], done: false, line: 1, raw: "- [ ] 일", block_sha256: "", parent: null, problems: [], ...over });
 const MISREAD = "owner 칸이 owner 꼴이 아님: t-0001 S4 뒤";
@@ -61,7 +61,7 @@ describe("할 일 화면", () => {
     assert.equal(taskMatches(t, "mine", "login", groups), false);
   });
 
-  it("배지는 형식 어긋남 task 수다(진행 중·대기는 세지 않는다)", () => {
+  it("살펴볼 task 수(할 일 단추의 빨간 점)는 형식 어긋남 task 수다(진행 중·대기는 세지 않는다)", () => {
     assert.equal(taskBadge(null), 0);
     const board = { project: "p", sha256: "", lists: [], unlinked_threads: [], notes_files: [], tasks: [task({ problems: [MISREAD] }), task({ problems: ["제목이 김(메모로 옮길 후보)"] }), task({ thread: "t-0001" }), task({})] };
     assert.equal(taskBadge(board), 2);
@@ -320,6 +320,9 @@ describe("할 일 한 목록과 예약", () => {
     assert.deepEqual(rows(m.top), ["reserved:상위", "under:하위 하나@1", "under:하위 둘@1", "reserved:rc 일", "reserved:정하지 않음"]);
     assert.deepEqual(rows(m.rest), ["task:진행 일", "task:둘째 목록"]);
     assert.equal(m.counts.reserved, 3);
+    assert.equal(reservedTasks(b), 3, "활동 막대 예약 배지는 시작 전 예약(자리 대기·확인 필요)만 센다");
+    assert.equal(reservedTasks(board([q(5, 1, { state: "starting" }), q(6, 2, { state: "finished" })])), 0);
+    assert.equal(reservedTasks(null), 0);
     assert.equal(queueWhy(pendingQueue(b)[0]), null, "그냥 자리 대기는 행에도 상세에도 까닭이 없다");
     assert.equal(queueWhy(pendingQueue(b)[2]), "알려지지 않은 모델");
     assert.equal(queueWhy({ ...pendingQueue(b)[0], reason: "지정 조건의 머신 연결·모델 가용성 대기" }), "지정 조건의 머신 연결·모델 가용성 대기");
