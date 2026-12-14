@@ -302,7 +302,8 @@ const QUESTIONS: &str = r#"# 질문·확인 필요 post
 카드는 `### N.` 질문 칸 안의 글·그림만 싣는다. `## Questions` 위나 첫 질문 앞에 그림·영상·보고서·library 링크가 있는데
 어느 질문 칸에도 근거(그림·영상·링크·r-ID·표·code)가 없으면 host가 post를 거절한다. 그 자료를 쓰는 질문의 `### N.` 아래로 옮겨 다시 보낸다.
 본문의 그림·링크가 가리키는 `library/…` 파일이 프로젝트 library에 없어도 빠진 경로와 함께 거절한다. 먼저 publish하고 그 경로를 쓴다.
-coordinator가 직접 묻는 선택 질문도 본문에 thread 보고와 같은 문법으로 쓴다. 웹 「답할 것」에서 같은 카드로 고른다:
+coordinator가 직접 묻는 선택 질문도 본문에 thread 보고와 같은 문법으로 쓴다. 웹 「답할 것」에서 같은 카드로 고른다.
+아래는 비교할 안이 하나뿐인 단순 확인의 꼴이다:
 
 ```markdown
 ## Questions
@@ -318,6 +319,26 @@ coordinator가 직접 묻는 선택 질문도 본문에 thread 보고와 같은 
 
 선택지는 A부터 순서대로 쓴다. 추천은 순서를 바꾸지 않고 `(추천)`으로만 표시한다.
 선택지는 질문 끝 줄 머리에 `- A 글 (추천) — 까닭` 꼴로 2~4개 쓰고, 선택지 글자에 굵게·기울임을 쓰지 않는다.
+고를 안이 둘 이상이면(방식·배치·시안 비교 검수 포함) 「A 진행 / B 고칠 점 있음」으로 묻지 않고 그 안들을 선택지로 펼친다.
+안마다 장점·단점을 쓰고 비용·크기·속도 같은 수치는 표에 넣으며, 추천 하나에 `(추천)`과 까닭을 단다.
+비교·추천을 채팅이나 카드 밖에만 쓰지 않는다. 사용자는 카드만 보고 고른다:
+
+```markdown
+## Questions
+### 1. 그림자 방식
+| 안 | 장점 | 단점 | 프레임 비용 |
+| --- | --- | --- | --- |
+| A 지금 원반 | 바꿀 것 없음 | 몸 모양과 다름 | 0.1ms |
+| B 메시 투영 | 몸 모양을 따름 | 바닥이 평평할 때만 맞음 | 0.4ms |
+| C 섀도우맵 | 경사·겹침도 맞음 | 구현이 크고 가장 무거움 | 1.2ms |
+
+- A 지금 원반 유지 — 일이 없지만 지적한 어색함이 남는다
+- B 메시 투영 (추천) — 평지 위주 장면에서 비용 대비 가장 낫다
+- C 섀도우맵 — 가장 정확하지만 비용이 세 배다
+```
+
+결과 하나의 통과 여부만 묻는 단순 확인은 위 단순 확인 꼴을 쓰고 없는 대안·장단점을 지어내지 않는다(선택지는 그래도 2개 이상).
+사용자가 이미 고른 방향은 다시 묻지 않는다. B를 고른 뒤 「B로 구현할까?」, 고른 것을 문서에 옮긴 뒤 「옮긴 것이 맞나?」를 새 카드로 만들지 않는다.
 그림·파일은 먼저 `aaa library publish <폴더> --name <이름>`으로 올리고 본문에서 `library/<이름>/<파일>`로 가리킨다.
 예: `![시안](library/preview/a.png)`, `![시안 영상](library/preview/a.mp4)`, `r-0001`, `[음원](library/preview/theme.wav)`. 카드 머리에서 보고서를 열어 본 뒤 같은 카드에서 답한다. 특정 판을 묻는다면 r-NNNN과 `library/r-NNNN/<파일>`을 써서 자료도 그 판에 묶는다. post 본문에는 로컬 절대 경로나 외부 그림 주소를 쓰지 않는다.
 그림·영상은 `![시안](library/preview/a.png)`·`![시안 영상](library/preview/a.mp4)`처럼 설명이 있는 alt를 권장한다. 빈 alt인 `![](library/preview/a.png)`·`![](library/preview/a.mp4)`도 그림·영상으로 표시한다.
@@ -853,10 +874,27 @@ mod tests {
             text.contains("## Questions\n### 1. 진행할 안")
                 && text.contains("- A 진행한다 (추천) — 검증한 안을 적용한다")
         );
-        let fence = text.split("```markdown\n").nth(1).and_then(|rest| rest.split("```").next()).unwrap();
-        let qs = aaa_proto::report_questions(fence);
-        assert_eq!((qs.len(), qs[0].choices.len(), qs[0].choices[0].recommended), (1, 2, true), "{fence}");
-        assert!(qs[0].body.as_deref().unwrap_or_default().contains("![시안 영상](library/preview/a.mp4)"), "{fence}");
+        let fence = |n: usize| text.split("```markdown\n").nth(n).and_then(|rest| rest.split("```").next()).unwrap();
+        let qs = aaa_proto::report_questions(fence(1));
+        assert_eq!((qs.len(), qs[0].choices.len(), qs[0].choices[0].recommended), (1, 2, true), "{}", fence(1));
+        assert!(
+            qs[0].body.as_deref().unwrap_or_default().contains("![시안 영상](library/preview/a.mp4)"),
+            "{}",
+            fence(1)
+        );
+        // 비교 검수는 안마다 장단점·수치와 추천 까닭을 카드 안에 둔다(사용자 12-14)
+        let qs = aaa_proto::report_questions(fence(2));
+        let recommended: Vec<_> = qs[0].choices.iter().map(|c| c.recommended).collect();
+        assert_eq!((qs.len(), recommended), (1, vec![false, true, false]), "{}", fence(2));
+        assert!(
+            qs[0].body.as_deref().unwrap_or_default().contains("| 안 | 장점 | 단점 | 프레임 비용 |"),
+            "{}",
+            fence(2)
+        );
+        assert!(qs[0].choices.iter().all(|c| c.description.is_some()), "{}", fence(2));
+        assert!(
+            text.contains("없는 대안·장단점을 지어내지 않는다") && text.contains("이미 고른 방향은 다시 묻지 않는다")
+        );
     }
 
     #[test]
