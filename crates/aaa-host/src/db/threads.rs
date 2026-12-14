@@ -249,6 +249,28 @@ impl Db {
         Ok(rows)
     }
 
+    pub(crate) fn work_input_since(&self, project: &str, thread: &str, received: u64) -> Result<bool> {
+        let c = self.conn.lock().unwrap();
+        let mut st = c.prepare_cached(
+            "SELECT 1 FROM flow_events
+             WHERE project=?1 AND thread=?2 AND at_ms>=?3
+               AND kind IN ('message_accepted','message_accepted_late','thread_prompt_submit') LIMIT 1",
+        )?;
+        Ok(st.exists(params![project, thread, received])?)
+    }
+
+    /// Git 감시가 병합 제목에서 확인한 소유 thread에 남긴 main push만 본다.
+    pub(crate) fn main_push_observed(&self, project: &str, thread: &str, repo: &str, created: u64) -> Result<bool> {
+        let c = self.conn.lock().unwrap();
+        let mut st = c.prepare_cached(
+            "SELECT 1 FROM flow_events
+             WHERE project=?1 AND thread=?2 AND at_ms>=?3 AND repo=?4 AND kind='git_pushed'
+               AND CASE WHEN json_valid(detail) THEN json_extract(detail,'$.branch')='main' ELSE 0 END
+             LIMIT 1",
+        )?;
+        Ok(st.exists(params![project, thread, created, repo])?)
+    }
+
     pub(super) fn flow_from(r: &rusqlite::Row) -> rusqlite::Result<aaa_proto::FlowEvent> {
         Ok(aaa_proto::FlowEvent {
             project: r.get(0)?,

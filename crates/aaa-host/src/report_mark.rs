@@ -84,6 +84,35 @@ pub(crate) fn landing_success(report: &str, repo: &str) -> bool {
     (7..=64).contains(&sha.len()) && sha.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// 진행 보고의 독립 문단 하나만 선행 착지 조건으로 읽는다.
+pub(crate) fn landing_dependency(report: &str) -> Option<&str> {
+    if marker(report) != Some("[진행 중]") || !report.contains("대기: ") {
+        return None;
+    }
+    let mut dependency = None;
+    let mut depth = 0;
+    for (event, span) in Parser::new(report).into_offset_iter() {
+        match event {
+            Event::Start(tag) => {
+                if depth == 0
+                    && matches!(tag, Tag::Paragraph)
+                    && let Some(condition) = report[span].trim_end().strip_prefix("대기: ")
+                {
+                    let id = condition.strip_suffix(" main 착지")?;
+                    if dependency.is_some() || !aaa_proto::valid_thread(id) {
+                        return None;
+                    }
+                    dependency = Some(id);
+                }
+                depth += 1;
+            }
+            Event::End(_) => depth -= 1,
+            _ => {}
+        }
+    }
+    dependency
+}
+
 /// 착지 보고의 Questions는 앞 보고의 미답 카드를 이어 갈 후보로만 읽는다.
 pub(crate) fn carries_questions(report: &str) -> bool {
     stage(report) == Some(aaa_proto::ThreadStage::Landing)
@@ -509,6 +538,26 @@ mod tests {
             ("```text\n착지: repo main 1a2b3c4d · push함 · 실패 없음\n```", false),
         ] {
             assert_eq!(landing_success(report, "repo"), expected, "{report}");
+        }
+    }
+
+    #[test]
+    fn landing_dependency_requires_one_standalone_paragraph_in_a_progress_report() {
+        let report = |body: &str| landing_dependency(body).map(str::to_owned);
+        for (body, expected) in [
+            ("[진행 중] 합본 대기\n\n대기: t-01234 main 착지\n\n## Next\n", Some("t-01234")),
+            ("[진행 중] 대기\r\n\r\n대기: t-0001 main 착지\r\n", Some("t-0001")),
+            ("[진행 중] 대기\n\n대기: t-001 main 착지\n", None),
+            ("[진행 중] 대기\n\n대기: t-0001 dev 착지\n", None),
+            ("[진행 중] 대기\n\n대기: t-0001 main 착지\n\n대기: t-0002 main 착지\n", None),
+            ("[진행 중] 대기\n대기: t-0001 main 착지\n", None),
+            ("[진행 중] 대기\n\n```md\n대기: t-0001 main 착지\n```\n", None),
+            ("[진행 중] 대기\n\n> 대기: t-0001 main 착지\n", None),
+            ("[진행 중] 대기\n\n- 대기: t-0001 main 착지\n", None),
+            ("[진행 중] 대기\n\nt-0001이 main에 착지하길 기다린다.\n", None),
+            ("[완료] 대기\n\n대기: t-0001 main 착지\n", None),
+        ] {
+            assert_eq!(report(body).as_deref(), expected, "{body}");
         }
     }
 
