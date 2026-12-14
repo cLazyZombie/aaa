@@ -875,14 +875,24 @@ mod tests {
         let fence = |n: usize| text.split("```markdown\n").nth(n).and_then(|rest| rest.split("```").next()).unwrap();
         let qs = aaa_proto::report_questions(fence(1));
         assert_eq!((qs.len(), qs[0].choices.len(), qs[0].choices[0].recommended), (1, 2, true), "{}", fence(1));
-        assert!(qs[0].body.as_deref().unwrap_or_default().contains("![시안 영상](library/preview/a.mp4)"), "{}", fence(1));
+        assert!(
+            qs[0].body.as_deref().unwrap_or_default().contains("![시안 영상](library/preview/a.mp4)"),
+            "{}",
+            fence(1)
+        );
         // 비교 검수는 안마다 장단점·수치와 추천 까닭을 카드 안에 둔다(사용자 12-14)
         let qs = aaa_proto::report_questions(fence(2));
         let recommended: Vec<_> = qs[0].choices.iter().map(|c| c.recommended).collect();
         assert_eq!((qs.len(), recommended), (1, vec![false, true, false]), "{}", fence(2));
-        assert!(qs[0].body.as_deref().unwrap_or_default().contains("| 안 | 장점 | 단점 | 프레임 비용 |"), "{}", fence(2));
+        assert!(
+            qs[0].body.as_deref().unwrap_or_default().contains("| 안 | 장점 | 단점 | 프레임 비용 |"),
+            "{}",
+            fence(2)
+        );
         assert!(qs[0].choices.iter().all(|c| c.description.is_some()), "{}", fence(2));
-        assert!(text.contains("없는 대안·장단점을 지어내지 않는다") && text.contains("이미 고른 방향은 다시 묻지 않는다"));
+        assert!(
+            text.contains("없는 대안·장단점을 지어내지 않는다") && text.contains("이미 고른 방향은 다시 묻지 않는다")
+        );
     }
 
     #[test]

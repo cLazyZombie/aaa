@@ -443,8 +443,14 @@ mod tests {
         assert!(!brief.contains("aaa context") && !brief.contains("aaa question list"), "{brief}");
         assert!(brief.contains("`- **A(추천)** 진행` 대신 `- A 진행 (추천)`"));
         // 비교할 안은 카드 안에 장단점·추천 까닭과 함께 펼치고, 단순 확인은 기본 검수 카드에 맡긴다(사용자 12-14)
-        assert!(brief.contains("안마다 장점·단점을 쓰고") && brief.contains("「A 좋음, 진행 / B 고칠 점 있음」 같은 빈 검수 카드"));
-        assert!(brief.contains("없는 대안·장단점을\n  지어내지 않는다") && brief.contains("사용자가 이미 고른 방향은 다시 묻지 않는다"));
+        assert!(
+            brief.contains("안마다 장점·단점을 쓰고")
+                && brief.contains("「A 좋음, 진행 / B 고칠 점 있음」 같은 빈 검수 카드")
+        );
+        assert!(
+            brief.contains("없는 대안·장단점을\n  지어내지 않는다")
+                && brief.contains("사용자가 이미 고른 방향은 다시 묻지 않는다")
+        );
         assert!(brief.contains("처음부터 구현까지 맡긴 일이면\n  이 질문 없이 고른 안을 이어 구현한다"));
         // 안내의 꼴 그대로 쓴 보고를 host가 카드로 읽는다(plan §8.329)
         let fence = brief.split("```\n").nth(1).unwrap();
