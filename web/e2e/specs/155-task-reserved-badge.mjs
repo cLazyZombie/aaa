@@ -4,8 +4,7 @@ import fs from "node:fs";
 import { aaa, step, browser, pairPage, domIs, drawerSettled, root, shot } from "../lib/harness.mjs";
 
 const reserved = Array.from({ length: 10 }, (_, i) => `예약 ${i + 1}`);
-const tasksFile = (odd) => `## Backlog\n- [ ] 앞 일\n${reserved.map(t => `- [ ] ${t} (fake@labA) [작업 폴더]\n  ${t} 범위\n`).join("")}`
-  + (odd ? "- [ ] 어긋난 일 (미할당)\n" : "- [ ] 바른 일\n");
+const tasksFile = `## Backlog\n- [ ] 앞 일\n${reserved.map(t => `- [ ] ${t} (fake@labA) [작업 폴더]\n  ${t} 범위\n`).join("")}- [ ] 어긋난 일 (미할당)\n`;
 
 async function badge(page, count, odd) {
   const label = ["할 일", count ? `예약 ${count}` : null, odd ? "살펴볼 것 1" : null].filter(Boolean).join(", ");
@@ -46,7 +45,7 @@ export default async function () {
     aaa("machine", "workspaces", "labA", "--allow", "작업 폴더");
   }, { always: true });
   await step("할 일 예약 수 배지 실시간 갱신 chromium 1280·390", async () => {
-    fs.writeFileSync(`${root}/projects/demo/TASKS.md`, tasksFile(true));
+    fs.writeFileSync(`${root}/projects/demo/TASKS.md`, tasksFile);
     const ids = Object.fromEntries(aaa("task", "list").tasks.map(t => [t.title, t.short_id]));
     const pages = [];
     try {
@@ -71,10 +70,17 @@ export default async function () {
       for (const t of reserved.slice(1)) aaa("task", "reserve", ids[t], "--after", ids["앞 일"]);
       assert.deepEqual(aaa("task", "queue").entries.map(q => q.state), Array(reserved.length).fill("queued"));
       await all(reserved.length, true, String(reserved.length));
-      fs.writeFileSync(`${root}/projects/demo/TASKS.md`, tasksFile(false));
+      // 어긋난 줄만 고친다: 파일을 통째로 다시 쓰면 host가 붙인 task ID 주석이 지워져 예약이 「확인 필요」 고아가 된다
+      const file = `${root}/projects/demo/TASKS.md`;
+      const text = fs.readFileSync(file, "utf8");
+      assert.equal(text.split("어긋난 일 (미할당)").length, 2);
+      fs.writeFileSync(file, text.replace("어긋난 일 (미할당)", "바른 일"));
       await all(reserved.length, false);
       aaa("task", "unreserve", ids["예약 1"]);
       await all(reserved.length - 1, false);
+      aaa("ticker", "tick");
+      const left = aaa("task", "queue").entries.filter(q => q.state !== "cancelled");
+      assert.deepEqual(left.map(q => [q.task.title, q.state]), reserved.slice(1).map(t => [t, "queued"]), "형식만 고쳐도 예약은 같은 할 일의 자리 대기로 남는다");
       for (const { errors } of pages) assert.deepEqual(errors, []);
     } finally {
       for (const { page } of pages) await page.context().close();
