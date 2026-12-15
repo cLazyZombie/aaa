@@ -73,7 +73,10 @@ import socket
 with socket.create_connection(("127.0.0.1", @PORT@)) as gate:
     assert gate.recv(1) == b"i"
     task = "● [15:19:26] 1h 6m timer running"
-    draw(rule, ">", task, rule, "? for shortcuts · 1 task    Gemini 4 Neon · high")
+    width = os.get_terminal_size().columns
+    top = "─" * width
+    bottom = "─" * (width - 10) + " ctx 0% ──"
+    draw(top, ">", task, bottom, "? for shortcuts · 1 task    Gemini 4 Neon · high")
     status("idle")
     expected = b"\x1b[200~KEEP-THIS\x1b[201~"
     paste = b""
@@ -85,7 +88,7 @@ with socket.create_connection(("127.0.0.1", @PORT@)) as gate:
     # 이미 첫 글이 PTY에 들어왔지만 입력창은 시험이 풀 때까지 그리지 않는다.
     gate.sendall(b"p")
     assert gate.recv(1) == b"c"
-    draw(rule, "> KEEP-THIS", task, rule, "     Gemini 4 Neon · high")
+    draw(top, "> KEEP-THIS", task, bottom, "     Gemini 4 Neon · high")
     assert os.read(0, 1024) == b"\r"
     hook("agy-pre-invocation", {"conversationId": conversation, "lastUserInput": "KEEP-THIS"})
     status("working")

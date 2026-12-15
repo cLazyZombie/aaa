@@ -2428,6 +2428,46 @@ async fn agy_waits_for_the_complete_draft_and_sends_at_most_one_enter() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn agy_logs_why_an_idle_screen_blocks_input_without_logging_the_screen() {
+    use aaa_proto::{AgentResponse, LinkMsg, Outcome};
+    use futures_util::FutureExt as _;
+
+    for (footer, reason, blocked) in [
+        ("비공개 메뉴", "unrecognized_footer", "unreadable"),
+        ("↑/↓ Navigate · tab Amend", "unrecognized_footer", "modal"),
+    ] {
+        let (h, _lab) = host_with_pane();
+        agy_test_pane(&h, "idle");
+        let (outgoing, mut frames) = aaa_common::conn::frame_channel();
+        let conn = crate::AgentConn::new(outgoing, 1);
+        submission_machine(&h, conn.clone(), "macos", vec![]);
+        let fake = tokio::spawn(async move {
+            let rule = "─".repeat(200);
+            let bottom = format!("{} ctx 0% ──", "─".repeat(190));
+            let mut vt = aaa_vt::Vt::new(66, 200);
+            vt.feed(format!("{rule}\r\n> 비공개 화면\r\n{bottom}\r\n{footer}").as_bytes());
+            let (_, bytes) = frames.recv().await.unwrap();
+            let LinkMsg::Req { id, body: AgentRequest::Screen { .. }, .. } = serde_json::from_slice(&bytes).unwrap()
+            else {
+                panic!("화면 조회 요청이 아니다");
+            };
+            let result = Outcome::Ok(AgentResponse::Screen(vt.text("s")));
+            conn.pending.lock().unwrap().remove(&id).unwrap().send(result).unwrap();
+            frames
+        });
+        let err = h.submit_checked("m", "s", Some("비공개 메시지"), None).await.unwrap_err();
+        assert!(!err.typed);
+        assert!(fake.await.unwrap().recv().now_or_never().flatten().is_none(), "거부한 화면에 입력을 보냈다");
+        let events = h.db.input_events(Some("s"), None, 0).unwrap();
+        assert!(events.iter().any(|e| e.event == "agy_prompt_check"
+            && e.detail == format!("result=initial cols=200 screen_rows=66 prompt=unreadable reason={reason}")));
+        assert!(events.iter().any(|e| e.event == "agy_prompt_blocked"
+            && e.detail.split_whitespace().next() == Some(&format!("result={blocked}"))));
+        assert!(events.iter().all(|e| !e.detail.contains("비공개")));
+    }
+}
+
 fn agy_test_pane(h: &Arc<Host>, activity: &str) {
     let mut info = h.inner.lock().unwrap().panes["s"].info.clone();
     info.harness = Some("agy".into());
