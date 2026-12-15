@@ -675,6 +675,61 @@ async fn task_link_resolves_report_urls_and_reads_live_docs() {
 }
 
 #[tokio::test]
+async fn changed_task_report_requires_explicit_reselection() {
+    let lab = Lab::new();
+    let source = lab.state.join("review");
+    std::fs::create_dir(&source).unwrap();
+    let doc = source.join("index.html");
+    std::fs::write(&doc, b"<h1>original</h1>").unwrap();
+    let original = publish(&lab, "review", &source, false).await.report_id.unwrap();
+    let pick = |report: &str| {
+        let mut note = format!("[검수 문서](library/{report}/index.html)");
+        let (files, warnings) = lab.h.task_attachments("demo", &mut note);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let [file]: [crate::task_attach::TaskFile; 1] = files.try_into().expect("첨부 문서 하나");
+        file
+    };
+    let reserved = pick("review");
+    let mut rec = crate::orch::ThreadRec::starting("demo", "검수", "m", "fake", Role::Worker, ThreadKind::Dir, 1);
+    rec.work_dir = Some("review-work".into());
+    rec.attachments = vec![reserved.clone()];
+
+    // 원본 불일치는 agent에 전송하기 전에 판정한다.
+    let conn = crate::AgentConn::new(aaa_common::conn::spawn_writer(tokio::io::sink(), aaa_proto::MAX_FRAME), 1);
+    conn.fail_all();
+    lab.h.agent_connected(
+        &aaa_proto::AgentHello {
+            proto: aaa_proto::AGENT_LINK,
+            machine_id: "m".into(),
+            machine_name: "mac-a".into(),
+            boot_id: "boot".into(),
+            os: "test".into(),
+            arch: "test".into(),
+            software: "test".into(),
+            features: vec![crate::task_attach::FEATURE.into()],
+            dev_mode: false,
+            sha256: None,
+            selfcheck: None,
+            sessions: vec![],
+            identity: None,
+            harness: vec![],
+        },
+        false,
+        conn,
+    );
+    std::fs::write(&doc, b"<h1>latest</h1>").unwrap();
+    publish(&lab, "review", &source, false).await;
+    let error = lab.h.task_attach_transfer(&rec).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::BadRequest, "{error:?}");
+    for phrase in ["같은 첨부로 다시 시작해도 해결되지 않는다", "library/r-NNNN/<경로>", "변경분을 확인"]
+    {
+        assert!(error.message.contains(phrase), "{error:?}");
+    }
+    assert_eq!(pick(&original).name, reserved.name, "r-ID는 고른 판을 유지한다");
+    assert_ne!(pick("review").name, reserved.name, "최신 문서를 다시 고르면 새 내용을 선택한다");
+}
+
+#[tokio::test]
 async fn import_reports_every_skip_and_does_not_overwrite() {
     let lab = Lab::new();
     let input = lab.state.join("import");

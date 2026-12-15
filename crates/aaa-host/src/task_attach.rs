@@ -272,7 +272,12 @@ impl Host {
                             f.name
                         )
                     } else {
-                        format!("원본이 바뀌어 이름({})과 내용이 다르다", f.name)
+                        format!(
+                            "원본이 바뀌어 이름({})과 내용이 다르다. 같은 첨부로 다시 시작해도 해결되지 않는다. \
+                             검수 기준을 고정하려면 할 일에 보존 판의 문서(library/r-NNNN/<경로>)를 지정한다. \
+                             최신 내용으로 검수하려면 변경분을 확인하고 할 일에 문서를 다시 첨부한다. 첨부를 바꾼 뒤 예약을 갱신한다.",
+                            f.name
+                        )
                     };
                     return Err(err(ErrorCode::BadRequest, message));
                 }
