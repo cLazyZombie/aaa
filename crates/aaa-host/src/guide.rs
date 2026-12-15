@@ -689,6 +689,9 @@ const TASKS: &str = r#"# TASKS.md(coordinator와 사용자가 고친다)
   `--note`는 메모 전체 교체, `--clear-notes`는 전체 삭제다(서로 함께 쓰지 않는다). 교체할 때 첨부 줄도 함께 남긴다.
   기존 줄이 빠지거나 바뀌면 저장 결과의 「메모 N줄→M줄」과 기록 번호를 확인한다. `aaa --json task log`의 `before`에 변경 전 원문이 있다.
   `--from-task`가 첨부 파일을 thread에 넘긴다. 시작 결과의 첨부 경고를 살피고, 그 머신 작업 폴더의 `attachments/`에서 그림 사본을 확인한다.
+  검수 기준을 고정하려면 메모에 보존 판의 r-ID를 써서 `[제목](library/r-NNNN/<경로>)`로 문서를 지정한다.
+  첫 전송 전에 원본 내용이 바뀌면 시작을 막는다. 같은 첨부로 다시 시작해도 해결되지 않는다.
+  최신 내용으로 검수하려면 변경분을 확인한 뒤 할 일에서 문서를 다시 골라 첨부를 바꾸고 `aaa task reserve <task ID>`로 예약을 갱신한다.
 - 제목 속 thread 번호·긴 제목 등 목록의 형식 어긋남은 add·edit와 웹 저장에서 미리 거부한다. thread 번호는 `--thread` 연결 칸,
   상태·긴 글은 `--add-note` 메모로 옮긴다. 기존 형식 어긋남은 `aaa task list`의 ▲ 표시를 유지한다. 고칠지는 사용자에게 묻는다.
 - task를 thread에 맡길 때는 `aaa thread start --from-task <task ID> --link-task …`로 시작한다. host가 줄 끝에 ` · <thread id>`를
