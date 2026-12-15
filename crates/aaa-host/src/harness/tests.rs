@@ -2206,6 +2206,10 @@ async fn agy_waits_for_the_complete_draft_and_sends_at_most_one_enter() {
         AlreadySent,
         BeforePasteConfirm,
         NoOverlap,
+        Reflow,
+        ReflowMismatch,
+        ReflowConfirm,
+        ReflowManual,
     }
     let short = "첫 줄\n둘째 줄\n셋째 줄\n    끝";
     let long = "첫 줄\n둘째 줄\n셋째 줄\n\n다섯째 줄\n여섯째 줄\n일곱째 줄\n    여덟째 줄\n아홉째 줄\n끝";
@@ -2218,9 +2222,14 @@ async fn agy_waits_for_the_complete_draft_and_sends_at_most_one_enter() {
         Case::AlreadySent,
         Case::BeforePasteConfirm,
         Case::NoOverlap,
+        Case::Reflow,
+        Case::ReflowMismatch,
+        Case::ReflowConfirm,
+        Case::ReflowManual,
     ] {
         let message = if matches!(case, Case::Segmented | Case::Collapsed) { long } else { short };
-        let submit = matches!(case, Case::Scroll | Case::Segmented);
+        let submit = matches!(case, Case::Scroll | Case::Segmented | Case::Reflow);
+        let reflow = matches!(case, Case::Reflow | Case::ReflowMismatch | Case::ReflowConfirm | Case::ReflowManual);
         let (h, _lab) = host_with_pane();
         agy_test_pane(&h, "idle");
         let (outgoing, mut frames) = aaa_common::conn::frame_channel();
@@ -2231,6 +2240,8 @@ async fn agy_waits_for_the_complete_draft_and_sends_at_most_one_enter() {
             let mut writes = vec![];
             let mut redraws = 0;
             let mut before_paste = 0;
+            let mut tail_pending = true;
+            let reflowed_head = || agy_test_screen("첫 줄\n  둘째\n  줄\n  셋째 줄\n  ↓ 1 more line", true);
             while let Some((_, bytes)) = frames.recv().await {
                 let LinkMsg::Req { id, body, .. } = serde_json::from_slice(&bytes).unwrap() else { panic!("요청") };
                 let reply = match body {
@@ -2249,6 +2260,7 @@ async fn agy_waits_for_the_complete_draft_and_sends_at_most_one_enter() {
                             }
                             [_] if case == Case::Collapsed => agy_test_screen("[Pasted text #1 +10 lines]", true),
                             [_] if case == Case::Segmented => agy_test_screen(&message.replace('\n', "\n  "), true),
+                            [_] if reflow => agy_test_screen("↑ 1 more line\n  둘째 줄\n  셋째 줄\n      끝", true),
                             [_] if case == Case::NoOverlap => {
                                 agy_test_screen("↑ 2 more lines\n  셋째 줄\n      끝", true)
                             }
@@ -2277,6 +2289,50 @@ async fn agy_waits_for_the_complete_draft_and_sends_at_most_one_enter() {
                                 agy_test_screen("↑ 1 more line\n  둘째 줄\n  셋째 줄\n      끝", true)
                             }
                             [_] => agy_test_screen("↑ 1 more line\n  둘째 줄\n  셋째 줄\n      끝", true),
+                            [_, _] if reflow => reflowed_head(),
+                            [_, _, _] if case == Case::ReflowConfirm => {
+                                "명령을 승인할까요?\n↑/↓ Navigate · enter Confirm".into()
+                            }
+                            [_, _, _] if reflow && tail_pending => {
+                                // 이동 키 수신과 화면 갱신은 별개다. 이전 화면을 한 번 더 돌려준다.
+                                tail_pending = false;
+                                reflowed_head()
+                            }
+                            [_, _, _] if reflow => {
+                                let end = if case == Case::ReflowMismatch { "다른 끝" } else { "끝" };
+                                agy_test_screen(&format!("↑ 2 more lines\n  줄\n  셋째 줄\n      {end}"), true)
+                            }
+                            [_, _, _, _] if reflow => {
+                                if case == Case::ReflowManual {
+                                    // 새 앞부분을 읽는 동안 사용자의 입력을 먼저 등록한다.
+                                    let other = conn.clone();
+                                    let manual = tokio::spawn(async move {
+                                        other
+                                            .request(AgentRequest::Input {
+                                                session: "s".into(),
+                                                data: B64(b"x".to_vec()),
+                                            })
+                                            .await
+                                            .unwrap()
+                                    });
+                                    let (_, bytes) = frames.recv().await.unwrap();
+                                    let LinkMsg::Req { id, body: AgentRequest::Input { data, .. }, .. } =
+                                        serde_json::from_slice(&bytes).unwrap()
+                                    else {
+                                        panic!("직접 입력 요청이 아니다");
+                                    };
+                                    assert_eq!(data.0, b"x");
+                                    conn.pending
+                                        .lock()
+                                        .unwrap()
+                                        .remove(&id)
+                                        .unwrap()
+                                        .send(Outcome::Ok(AgentResponse::Done))
+                                        .unwrap();
+                                    manual.await.unwrap();
+                                }
+                                reflowed_head()
+                            }
                             [_, key] if case == Case::NoOverlap && key == b"\x1b[1;5H" => {
                                 agy_test_screen("첫 줄\n  둘째 줄\n  ↓ 2 more lines", true)
                             }
@@ -2289,6 +2345,15 @@ async fn agy_waits_for_the_complete_draft_and_sends_at_most_one_enter() {
                     }
                     AgentRequest::Input { data, .. } => {
                         assert_ne!(case, Case::BeforePasteConfirm, "확인창에 입력했다");
+                        if reflow {
+                            let paste = format!("\x1b[200~{message}\x1b[201~");
+                            let expected: &[&[u8]] = if submit {
+                                &[paste.as_bytes(), b"\x1b[1;5H", b"\x1b[1;5F", b"\x1b[1;5H", b"\r"]
+                            } else {
+                                &[paste.as_bytes(), b"\x1b[1;5H", b"\x1b[1;5F", b"\x1b[1;5H"]
+                            };
+                            assert_eq!(Some(data.0.as_slice()), expected.get(writes.len()).copied(), "{case:?}");
+                        }
                         if case == Case::Segmented && writes.is_empty() {
                             let paste = std::str::from_utf8(&data.0).unwrap();
                             let paste = paste.strip_prefix("\x1b[200~").unwrap().strip_suffix("\x1b[201~").unwrap();
@@ -2336,6 +2401,10 @@ async fn agy_waits_for_the_complete_draft_and_sends_at_most_one_enter() {
             Case::AlreadySent => &["empty_editor"],
             Case::BeforePasteConfirm => &["before_paste"],
             Case::NoOverlap => &["no_overlap"],
+            Case::Reflow => &["range_changed", "joined_match"],
+            Case::ReflowMismatch => &["range_changed", "body_mismatch"],
+            Case::ReflowConfirm => &["range_changed", "modal"],
+            Case::ReflowManual => &["range_changed", "joined_match"],
         };
         for reason in reasons {
             assert!(
