@@ -183,7 +183,7 @@ fn input_box(kind: &str, lines: &[Line]) -> Option<(usize, Vec<Line>)> {
             Some((at, rows))
         }
         "codex" => last(&|_, l| trimmed_starts(l, "›")).and_then(|at| Some((at, vec![after(&lines[at], '›')?]))),
-        "agy" => agy_box(lines).map(|(at, rows, _)| (at, rows)),
+        "agy" => agy_box(lines).ok().map(|(at, rows, _)| (at, rows)),
         "cursor" => last(&|_, l| trimmed_starts(l, "→")).and_then(|at| Some((at, vec![after(&lines[at], '→')?]))),
         // `│ > ` (or `!` shell mode, `*` yolo mode) in a bordered box.
         "gemini" => {
@@ -236,42 +236,92 @@ fn input_box(kind: &str, lines: &[Line]) -> Option<(usize, Vec<Line>)> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AgyPromptError {
+    NoVisibleRows,
+    MissingFooter,
+    MissingBottomBorder,
+    UnrecognizedFooter,
+    MissingPrompt,
+    BlankWithoutShortcuts,
+}
+
+impl AgyPromptError {
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::NoVisibleRows => "no_visible_rows",
+            Self::MissingFooter => "missing_footer",
+            Self::MissingBottomBorder => "missing_bottom_border",
+            Self::UnrecognizedFooter => "unrecognized_footer",
+            Self::MissingPrompt => "missing_prompt",
+            Self::BlankWithoutShortcuts => "blank_without_shortcuts",
+        }
+    }
+}
+
+fn agy_bottom_rule(line: &[Cell]) -> bool {
+    if is_rule(line) {
+        return true;
+    }
+    // agy 1.5.30부터 컨텍스트 사용률을 편집기 아래 테두리에 그린다.
+    let row = text(line);
+    let row = row.trim_end();
+    let label = row.trim_matches('─');
+    row.starts_with('─')
+        && row.ends_with('─')
+        && row.chars().count() - label.chars().count() >= 10
+        && label
+            .strip_prefix(" ctx ")
+            .and_then(|s| s.strip_suffix("% "))
+            .is_some_and(|percent| (1..=3).contains(&percent.len()) && percent.bytes().all(|b| b.is_ascii_digit()))
+}
+
 // 슬래시 목록·사용량 창은 상자 아래에 별도 줄을 그린다. 글이 있으면 단축키 대신 모델을 표시한다.
-fn agy_box(lines: &[Line]) -> Option<(usize, Vec<Line>, bool)> {
+fn agy_box(lines: &[Line]) -> Result<(usize, Vec<Line>, bool), AgyPromptError> {
+    use AgyPromptError::*;
     let filled = || {
         (0..lines.len()).rev().filter(|&i| {
             let row = text(&lines[i]);
             !row.trim().is_empty() && !agy_task_row(row.trim_start())
         })
     };
-    let footer = filled().next()?;
+    let mut filled = filled();
+    let footer = filled.next().ok_or(NoVisibleRows)?;
+    if agy_bottom_rule(&lines[footer]) {
+        return Err(MissingFooter);
+    }
     let model_hint = |hint: &str| hint.starts_with("  ") && hint.contains(" · ") && !hint.contains("esc");
     let hint = text(&lines[footer]);
-    let before_footer = filled().find(|&i| i < footer)?;
-    let (bottom, shortcuts) = if is_rule(&lines[before_footer]) {
+    let before_footer = filled.next().ok_or(MissingBottomBorder)?;
+    let (bottom, shortcuts) = if agy_bottom_rule(&lines[before_footer]) {
         (before_footer, hint.trim_start().starts_with("? for shortcuts"))
     } else {
         // agy 1.5.25는 다시 그리는 동안 우측 모델을 끝 칸에서 다음 줄로 감기도 한다.
         // 상자 바로 뒤에서 실제 너비를 채운 두 줄만 한 상태줄로 읽는다.
-        let bottom = before_footer.checked_sub(1)?;
+        let bottom = before_footer.checked_sub(1).ok_or(MissingBottomBorder)?;
         let first = text(&lines[before_footer]);
         if footer != before_footer + 1
-            || !is_rule(&lines[bottom])
+            || !agy_bottom_rule(&lines[bottom])
             || first.chars().count() != lines[bottom].len()
-            || !model_hint(&format!("{first}{hint}"))
         {
-            return None;
+            return Err(MissingBottomBorder);
+        }
+        if !model_hint(&format!("{first}{hint}")) {
+            return Err(UnrecognizedFooter);
         }
         (bottom, false)
     };
     if bottom == before_footer && !shortcuts && !model_hint(&hint) {
-        return None;
+        return Err(UnrecognizedFooter);
     }
     // 본문 안의 가로줄을 윗 테두리로 읽지 않는다.
-    let at = (1..bottom).rev().find(|&i| {
-        is_rule(&lines[i - 1])
-            && matches!(text(&lines[i]).strip_prefix('>'), Some(rest) if rest.is_empty() || rest.starts_with(' '))
-    })?;
+    let at = (1..bottom)
+        .rev()
+        .find(|&i| {
+            is_rule(&lines[i - 1])
+                && matches!(text(&lines[i]).strip_prefix('>'), Some(rest) if rest.is_empty() || rest.starts_with(' '))
+        })
+        .ok_or(MissingPrompt)?;
     // 작업 패널이 별도 테두리를 쓰면, 작업 줄 위의 가로줄이 실제 편집기 아래 테두리다.
     let footer_rule = text(&lines[bottom]);
     let mut end = bottom;
@@ -285,12 +335,16 @@ fn agy_box(lines: &[Line]) -> Option<(usize, Vec<Line>, bool)> {
             has_tasks = true;
             continue;
         }
-        if has_tasks && row.trim_end() == footer_rule.trim_end() && row.starts_with('─') {
+        if has_tasks
+            && row.starts_with('─')
+            && row.trim_end().chars().count() == footer_rule.trim_end().chars().count()
+            && agy_bottom_rule(&lines[i])
+        {
             end = i;
         }
         break;
     }
-    let mut rows = vec![after(&lines[at], '>')?];
+    let mut rows = vec![lines[at][1..].to_vec()];
     // 편집기의 이어지는 행은 두 칸 들여쓴다. 왼쪽 끝에 그린 작업 패널만 분리한다.
     let editor_bottom = end;
     for i in (at + 1..editor_bottom).rev() {
@@ -303,9 +357,9 @@ fn agy_box(lines: &[Line]) -> Option<(usize, Vec<Line>, bool)> {
     }
     rows.extend(lines[at + 1..end].iter().cloned());
     if !shortcuts && rows.iter().all(|row| typed(row).trim().is_empty()) {
-        return None;
+        return Err(BlankWithoutShortcuts);
     }
-    Some((at, rows, shortcuts))
+    Ok((at, rows, shortcuts))
 }
 
 fn agy_task_row(row: &str) -> bool {
@@ -361,6 +415,10 @@ pub(crate) struct AgyDraft {
 
 impl AgyDraft {
     pub(crate) fn read(screen: &aaa_proto::ScreenText) -> Option<Self> {
+        Self::inspect(screen).ok()
+    }
+
+    pub(crate) fn inspect(screen: &aaa_proto::ScreenText) -> Result<Self, AgyPromptError> {
         // ANSI 사본은 빈 칸을 커서 이동으로 인코딩한다. 화면 사본의 줄에는 편집기 들여쓰기와 칸 위치가 남는다.
         let lines = screen.lines.join("\n");
         let (screen_start, rows, shortcuts) = agy_box(&parse(&lines))?;
@@ -385,7 +443,7 @@ impl AgyDraft {
         // 같은 글을 직접 붙여넣으면 단축키 대신 모델 상태줄이 표시된다.
         let mode_hint =
             shortcuts && above == 0 && below == 0 && rows.len() == 1 && AGY_MODE_HINTS.contains(&rows[0].as_str());
-        Some(Self { screen_start, mode_hint, above, below, rows })
+        Ok(Self { screen_start, mode_hint, above, below, rows })
     }
 
     pub(crate) fn empty(&self) -> bool {
@@ -529,6 +587,40 @@ mod tests {
             Draft::Unknown
         );
         assert_eq!(check("agy", &screen("").replace("? for shortcuts", "esc to cancel")), Draft::Unknown);
+    }
+
+    #[test]
+    fn agy_reads_the_context_divider_in_a_200_by_66_screen() {
+        let top = "─".repeat(200);
+        let bottom = format!("{}\x1b[2m ctx 0% \x1b[m──", "─".repeat(190));
+        let screen = |input: &str, divider: &str, footer: &str| {
+            let mut vt = aaa_vt::Vt::new(66, 200);
+            vt.feed(format!("{top}\r\n>{input}\r\n{divider}\r\n{footer}").as_bytes());
+            vt.text("s")
+        };
+        let shortcuts = format!("? for shortcuts{}Sample Model · high", " ".repeat(166));
+        let idle = screen("", &bottom, &shortcuts);
+        assert!(AgyDraft::read(&idle).unwrap().empty());
+        assert_eq!(check("agy", &idle.ansi), Draft::Empty);
+        let draft = screen(" 사람이 쓰던 글\r\n  둘째 줄", &bottom, "    Sample Model · high");
+        assert_eq!(AgyDraft::read(&draft).unwrap().rows, ["사람이 쓰던 글", "둘째 줄"]);
+        let invalid = bottom.replace("ctx 0%", "unknown");
+        assert_eq!(AgyDraft::inspect(&screen("", &invalid, &shortcuts)), Err(AgyPromptError::MissingBottomBorder));
+        let modal = screen("", &bottom, "↑/↓ Navigate · tab Amend · f full diff");
+        assert_eq!(AgyDraft::inspect(&modal), Err(AgyPromptError::UnrecognizedFooter));
+    }
+
+    #[test]
+    fn agy_distinguishes_unreadable_screen_shapes() {
+        let rule = "─".repeat(20);
+        for (screen, error) in [
+            ("\n".into(), AgyPromptError::NoVisibleRows),
+            (format!("{rule}\n>\n{rule}"), AgyPromptError::MissingFooter),
+            (format!("{rule}\n다른 창\n{rule}\n? for shortcuts"), AgyPromptError::MissingPrompt),
+            (format!("{rule}\n>\n{rule}\n  Sample Model · high"), AgyPromptError::BlankWithoutShortcuts),
+        ] {
+            assert_eq!(agy_box(&parse(&screen)), Err(error));
+        }
     }
 
     #[test]

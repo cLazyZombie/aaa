@@ -65,6 +65,25 @@ fn agy_segmented_paste(modes: &aaa_vt::KeyModes, text: &str) -> Option<Vec<u8>> 
 impl Host {
     // ───────────── 입력(brief 안내·메시지) ─────────────
 
+    fn log_agy_prompt(
+        &self,
+        pane: &str,
+        trace: &str,
+        event: &str,
+        phase: &str,
+        screen: Option<&aaa_proto::ScreenText>,
+    ) -> Option<AgyDraft> {
+        let inspected = screen.map(AgyDraft::inspect);
+        let draft = inspected.as_ref().and_then(|result| result.as_ref().ok());
+        let mut detail = agy_frame(screen, draft, phase);
+        if let Some(Err(reason)) = inspected {
+            use std::fmt::Write as _;
+            let _ = write!(detail, " reason={}", reason.code());
+        }
+        self.input_event(pane, trace, event, &detail);
+        inspected.and_then(Result::ok)
+    }
+
     /// 글을 입력하고 Enter. harness가 받았다고 알리면 true. 프로그램이 bracketed paste를 켰으면 글을 감싼다.
     pub(crate) async fn send_prompt(self: &Arc<Self>, mid: &str, pane: &str, text: &str) -> Result<bool, String> {
         self.submit(mid, pane, Some(text), None).await
@@ -183,13 +202,8 @@ impl Host {
             }
         };
         let screen = self.screen(mid, pane).await;
-        let agy_draft = if agy {
-            let draft = screen.as_ref().and_then(AgyDraft::read);
-            self.input_event(pane, trace, "agy_prompt_check", &agy_frame(screen.as_ref(), draft.as_ref(), "initial"));
-            draft
-        } else {
-            None
-        };
+        let agy_draft =
+            if agy { self.log_agy_prompt(pane, trace, "agy_prompt_check", "initial", screen.as_ref()) } else { None };
         if submission.nudge {
             let agent = self.pane_agent(pane);
             let empty = screen.as_ref().is_some_and(|s| crate::inbox::nudge_prompt_empty(s, agent.as_ref()));
@@ -226,12 +240,21 @@ impl Host {
                 submission.agy_busy = Some(pending);
                 return Err(before("agy가 작업 중이라 입력을 시작하지 않았다".into()));
             }
-            if text.is_none()
-                || activity != Some(AgentActivity::Idle)
-                || generating
-                || !agy_draft.is_some_and(|d| d.empty())
-            {
-                self.input_event(pane, trace, "agy_prompt_blocked", &format!("activity={activity:?}"));
+            let blocked = if text.is_none() {
+                Some("enter_only")
+            } else if activity != Some(AgentActivity::Idle) {
+                Some("activity")
+            } else if generating {
+                Some("generating")
+            } else {
+                match agy_draft {
+                    None => Some("unreadable"),
+                    Some(draft) if !draft.empty() => Some("draft"),
+                    Some(_) => None,
+                }
+            };
+            if let Some(reason) = blocked {
+                self.input_event(pane, trace, "agy_prompt_blocked", &format!("result={reason} activity={activity:?}"));
                 return Err(before("agy의 빈 입력창을 확인하지 못했다".into()));
             }
         }
@@ -334,14 +357,8 @@ impl Host {
         if agy && submission.card.is_none() {
             let latest = tokio::time::timeout_at(deadline, self.screen(mid, pane)).await.ok().flatten();
             if !latest.as_ref().is_some_and(|s| self.delivery_screen_ready(pane, s)) {
-                let draft = latest.as_ref().and_then(AgyDraft::read);
+                let draft = self.log_agy_prompt(pane, trace, "agy_prompt_blocked", "before_paste", latest.as_ref());
                 submission.agy_busy = latest.as_ref().and_then(|s| agy_wait(s, draft.as_ref(), watch.as_ref()));
-                self.input_event(
-                    pane,
-                    trace,
-                    "agy_prompt_blocked",
-                    &agy_frame(latest.as_ref(), draft.as_ref(), "before_paste"),
-                );
                 return Err(before("입력하기 전에 agy의 빈 입력창이 바뀌었다".into()));
             }
         }
@@ -363,14 +380,8 @@ impl Host {
                 return Err(before("카드 답을 보내기 전에 확인창이 열렸다".into()));
             }
             if agy && !self.delivery_screen_ready(pane, &screen) {
-                let draft = AgyDraft::read(&screen);
+                let draft = self.log_agy_prompt(pane, trace, "agy_prompt_blocked", "before_card_paste", Some(&screen));
                 submission.agy_busy = agy_wait(&screen, draft.as_ref(), watch.as_ref());
-                self.input_event(
-                    pane,
-                    trace,
-                    "agy_prompt_blocked",
-                    &agy_frame(Some(&screen), draft.as_ref(), "before_card_paste"),
-                );
                 return Err(before("카드 답을 보내기 전에 agy의 빈 입력창이 바뀌었다".into()));
             }
             if !self.card_submission_current(card, mid, pane) {
