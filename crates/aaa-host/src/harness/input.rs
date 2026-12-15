@@ -710,10 +710,10 @@ impl Host {
                     } else if draft.above == 0 && draft.below == 0 {
                         if AgyDraft::matches_rows(&draft.rows, text) { "full_match" } else { "body_mismatch" }
                     } else if let Some((cols, end)) = &tail {
-                        if draft.above != 0 {
-                            "awaiting_head"
-                        } else if screen.cols != *cols || draft.end() + draft.below != end.end() {
+                        if screen.cols != *cols || draft.end() + draft.below != end.end() {
                             "range_changed"
+                        } else if draft.above != 0 {
+                            "awaiting_head"
                         } else if draft.end() <= end.above {
                             "no_overlap"
                         } else {
@@ -743,10 +743,13 @@ impl Host {
                     self.input_event(pane, trace, "agy_draft_verified", &detail);
                     return Ok(screen.lines);
                 }
-                if reason == "reading_head" {
-                    // Ctrl+Home은 agy 편집기의 첫 행으로 이동하며 본문을 고치지 않는다.
+                if matches!(reason, "reading_head" | "range_changed") {
+                    let draft = draft.expect("읽은 편집기에서만 이동한다");
+                    let at_tail = draft.below == 0;
+                    // Ctrl+Home/End로 같은 초안의 양끝을 읽는다. 행 배치가 바뀌면 이전 끝부분은 버린다.
+                    let key = if at_tail { b"\x1b[1;5H" } else { b"\x1b[1;5F" };
                     conn.request_watched(
-                        AgentRequest::Input { session: pane.into(), data: B64(b"\x1b[1;5H".to_vec()) },
+                        AgentRequest::Input { session: pane.into(), data: B64(key.to_vec()) },
                         deadline.saturating_duration_since(tokio::time::Instant::now()),
                         Some(watch),
                         true,
@@ -754,7 +757,7 @@ impl Host {
                     .await
                     .map_err(|e| e.message)?
                     .ok_or("다른 입력이 와 agy 초안 확인을 멈췄다")?;
-                    tail = draft.map(|draft| (screen.cols, draft));
+                    tail = at_tail.then_some((screen.cols, draft));
                 }
                 (reason, detail)
             } else {

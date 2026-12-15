@@ -21,6 +21,7 @@
 - t-2591 [웹 Gemini 재로그인과 로그인 필요 알림 검증](testing-gemini-relogin-t-2591.md)
 - t-2587 [Gemini 계정과 모델 목록 검증](testing-gemini-accounts-t-2587.md)
 - t-2624 [agy 긴 메시지와 전달 대기 검증](testing-agy-delivery-t-2624.md)
+- t-3034 [agy 긴 초안의 줄 수 변경 검증](testing-agy-draft-reflow-t-3034.md)
 - t-2675 [agy 실행 모드 안내와 접힌 붙여넣기 검증](testing-agy-delivery-t-2675.md)
 - t-2686 [agy 작업 폴더 신뢰 자동화와 알림 검증](testing-agy-workspace-trust-t-2686.md)
 - t-2693 [agy 예약 작업의 폴더 신뢰 회귀 검증](testing-agy-reserved-trust-t-2693.md)
