@@ -398,6 +398,18 @@ pub(crate) fn agy_generating(screen: &aaa_proto::ScreenText, draft: Option<&AgyD
     }
 }
 
+/// 맨 아래 상태줄이 빈 편집기의 단축키 안내다. agy는 편집기에 글이 있으면 이 안내 대신 모델을 표시한다.
+/// 편집기 상자를 읽지 못할 때 화면 다시 그리기를 요청해도 되는지만 가린다. 빈 편집기의 증거로 쓰지 않는다.
+pub(crate) fn agy_idle_footer(screen: &aaa_proto::ScreenText) -> bool {
+    screen
+        .lines
+        .iter()
+        .rev()
+        .map(|row| row.trim())
+        .find(|row| !row.is_empty() && !agy_task_row(row))
+        .is_some_and(|row| row.starts_with("? for shortcuts"))
+}
+
 const AGY_MODE_HINTS: &[&str] = &[
     "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
     "Plan mode: research & plan only (shift+tab to cycle)",
@@ -469,6 +481,13 @@ impl AgyDraft {
 
     pub(crate) fn end(&self) -> usize {
         self.above + self.rows.len()
+    }
+
+    /// 편집기 안 커서의 절대 행 번호(가려진 위쪽 행 포함). 커서가 보이는 본문 행 밖이면 없다.
+    pub(crate) fn cursor(&self, screen: &aaa_proto::ScreenText) -> Option<usize> {
+        let first = self.screen_start + usize::from(self.above > 0);
+        let at = usize::from(screen.cursor_row).checked_sub(first)?;
+        (at < self.rows.len()).then_some(self.above + at)
     }
 
     /// 줄 끝 공백과 화면 줄바꿈은 터미널이 숨긴다. 각 행 내부의 공백과 모든 문자는 그대로 대조한다.
