@@ -947,10 +947,10 @@ impl Host {
         }
         // herdr-projects threads.rs `prompt`: 신뢰 창은 Enter가 받아들이고, 사람이 입력창에 쓰던 글은 보낸 글과 섞여
         // 보내진다. 둘 다 입력하지 않고 기록하기 전에 거부한다. 읽을 수 없는 입력창(모르는 harness)은 전처럼 보낸다.
-        let kind = rec.launch.map(|l| l.harness).unwrap_or_default();
+        let kind = rec.launch.as_ref().map(|l| l.harness.as_str()).unwrap_or_default();
         let screen = if card.is_some() { card_screen } else { self.screen(&mid, &pid).await };
         if let Some(screen) = screen.filter(|_| !limit_wait) {
-            if let Some(phrase) = crate::trust_screen::detect(&kind, &screen.ansi) {
+            if let Some(phrase) = crate::trust_screen::detect(kind, &screen.ansi) {
                 let by_user = self.trust_screens(project) == crate::trust_screen::USER;
                 return Err(err(
                     ErrorCode::BadRequest,
@@ -960,7 +960,7 @@ impl Host {
             let typed = if kind == "agy" {
                 crate::prompt_box::AgyDraft::read(&screen).is_some_and(|d| !d.empty())
             } else {
-                crate::prompt_box::check(&kind, &screen.ansi) == crate::prompt_box::Draft::Typed
+                crate::prompt_box::check(kind, &screen.ansi) == crate::prompt_box::Draft::Typed
             };
             if typed {
                 return Err(err(
@@ -972,26 +972,8 @@ impl Host {
                 ));
             }
         }
-        let mut m = MessageView {
-            id: short_id("m"),
-            project: project.to_string(),
-            thread: id.to_string(),
-            mode,
-            state: DeliveryState::Queued,
-            input: Some(MessageInput::NotWritten),
-            text,
-            created_at_ms: aaa_common::util::now_ms(),
-        };
         let coordinator_instruction = matches!(origin, MessageOrigin::Coordinator) && mode == MessageMode::Queue;
-        self.db.insert_queued_message(&m, coordinator_instruction).map_err(crate::orch::internal)?;
-        self.db.audit(actor, "thread_message", &format!("{project}/{id} {} {} bytes", m.id, m.text.len()));
-        let r = self.load(project, id)?;
-        self.flow(
-            &r,
-            "message_queued",
-            None,
-            format!("{} {}", m.id, if mode == MessageMode::Interrupt { "interrupt" } else { "queue" }),
-        );
+        let mut m = self.queue_thread_message(&rec, text, mode, actor, coordinator_instruction)?;
         // 보내기는 host 전체에서 하나씩 한다(같은 pane에 두 글이 섞이지 않게). 머신 몇 대 규모에서는 충분하다.
         let _guard = self.deliver_lock.lock().await;
         let activity = self.pane_agent(&pid).map(|a| a.activity);
@@ -1001,7 +983,7 @@ impl Host {
                 m.state = DeliveryState::Unknown;
                 self.save_message(&m);
                 self.flow(
-                    &r,
+                    &rec,
                     "message_unknown",
                     Some(m.id.clone()),
                     format!("{} 입력 안 함 · 확인창이 떠 입력하지 않았다", m.id),
@@ -1016,6 +998,36 @@ impl Host {
             }
             _ => self.deliver(&mut m, &mid, &pid, card, None, restart_input).await?,
         }
+        Ok(m)
+    }
+
+    pub(crate) fn queue_thread_message(
+        &self,
+        rec: &ThreadRec,
+        text: String,
+        mode: MessageMode,
+        actor: &str,
+        coordinator_instruction: bool,
+    ) -> Result<MessageView, ErrorBody> {
+        let (project, id) = (&rec.project, &rec.id);
+        let m = MessageView {
+            id: short_id("m"),
+            project: project.to_string(),
+            thread: id.to_string(),
+            mode,
+            state: DeliveryState::Queued,
+            input: Some(MessageInput::NotWritten),
+            text,
+            created_at_ms: aaa_common::util::now_ms(),
+        };
+        self.db.insert_queued_message(&m, coordinator_instruction).map_err(crate::orch::internal)?;
+        self.db.audit(actor, "thread_message", &format!("{project}/{id} {} {} bytes", m.id, m.text.len()));
+        self.flow(
+            rec,
+            "message_queued",
+            None,
+            format!("{} {}", m.id, if mode == MessageMode::Interrupt { "interrupt" } else { "queue" }),
+        );
         Ok(m)
     }
 

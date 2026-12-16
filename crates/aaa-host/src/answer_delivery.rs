@@ -13,6 +13,8 @@ use crate::orch::{ThreadRec, internal};
 use crate::{Host, err};
 
 const WAITING: &str = "answer_waiting";
+// 구판 host의 일반 답 배달 루프도 전환 전 pane에 이 답을 쓰면 안 된다.
+const RESTART: &str = "answer_restart";
 pub(crate) const WAITING_EVENT: &str = "question answer waiting";
 pub(crate) const MESSAGE_WAITING_EVENT: &str = "message waiting";
 
@@ -124,12 +126,27 @@ impl AnswerTarget {
             || self.same_report(rec) && rec.question_answer.as_ref().is_some_and(|a| a.at_ms == self.answer_at_ms)
     }
 
-    fn thread_matches(&self, rec: &ThreadRec) -> bool {
+    pub(crate) fn thread_matches(&self, rec: &ThreadRec) -> bool {
         self.same_answer(rec) && self.thread_pane_matches(rec)
     }
 
     fn thread_pane_matches(&self, rec: &ThreadRec) -> bool {
         self.delivery_pane.thread_matches(rec)
+    }
+}
+
+/// 즉시 전환은 미답 카드, 대기 뒤 전환은 이미 접수한 그 답에만 허용한다.
+pub(crate) enum CardRestart {
+    Initial(String),
+    Pending(Box<AnswerTarget>),
+}
+
+impl CardRestart {
+    pub(crate) fn report(&self) -> &str {
+        match self {
+            Self::Initial(report) => report,
+            Self::Pending(target) => &target.report,
+        }
     }
 }
 
@@ -140,6 +157,8 @@ pub(crate) struct PendingAnswer {
     pub(crate) answer_target: AnswerTarget,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) input_stamp: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    restart_actor: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -292,7 +311,7 @@ impl Host {
 
     /// 같은 메시지 ID를 유지한다. 재개 전 이 행을 옮겨야 host 재시작 때 이미 시작한 입력을 다시 보내지 않는다.
     pub(crate) fn claim_pending_answer(&self, pending: &PendingAnswer) -> Result<bool, ErrorBody> {
-        self.db.advance_waiting_answer(&pending.message.id, "queued").map_err(internal)
+        self.db.advance_waiting_answer(&pending.message.id, WAITING, "queued").map_err(internal)
     }
 
     pub(crate) fn defer_card_answer(
@@ -302,9 +321,41 @@ impl Host {
         inbox_body: &str,
         input_stamp: Option<String>,
     ) -> Result<(), ErrorBody> {
-        let pending = PendingAnswer { message: m.clone(), answer_target: target.clone(), input_stamp };
-        self.save_pending_answer(&pending, WAITING)?;
-        self.set_answer_delivery(&pending, Some(AnswerDelivery::Waiting));
+        let pending =
+            PendingAnswer { message: m.clone(), answer_target: target.clone(), input_stamp, restart_actor: None };
+        self.wait_for_card(&pending, inbox_body)
+    }
+
+    pub(crate) fn defer_implementation_restart(
+        &self,
+        rec: &ThreadRec,
+        target: &AnswerTarget,
+        text: String,
+        inbox_body: &str,
+        actor: &str,
+    ) -> Result<MessageView, ErrorBody> {
+        if !self.card_submission_current(
+            CardSend::Initial(target, inbox_body),
+            &rec.machine_id,
+            &target.delivery_pane.pane,
+        ) {
+            return Err(err(ErrorCode::Conflict, "질문이나 세션이 바뀌었다. 카드를 다시 연다"));
+        }
+        let message = self.queue_thread_message(rec, text, aaa_proto::MessageMode::Queue, actor, false)?;
+        let pending = PendingAnswer {
+            message,
+            answer_target: target.clone(),
+            input_stamp: None,
+            restart_actor: Some(actor.into()),
+        };
+        self.wait_for_card(&pending, inbox_body)?;
+        Ok(pending.message)
+    }
+
+    fn wait_for_card(&self, pending: &PendingAnswer, inbox_body: &str) -> Result<(), ErrorBody> {
+        let m = &pending.message;
+        self.save_pending_answer(pending, if pending.restart_actor.is_some() { RESTART } else { WAITING })?;
+        self.set_answer_delivery(pending, Some(AnswerDelivery::Waiting));
         self.inbox_add_body(
             &m.project,
             "thread-state",
@@ -348,7 +399,8 @@ impl Host {
     }
 
     fn hold_pending_answer(&self, pending: &PendingAnswer, reason: &str) -> Result<(), ErrorBody> {
-        if !self.db.advance_waiting_answer(&pending.message.id, "answer_held").map_err(internal)? {
+        let state = if pending.restart_actor.is_some() { RESTART } else { WAITING };
+        if !self.db.advance_waiting_answer(&pending.message.id, state, "answer_held").map_err(internal)? {
             return Ok(());
         }
         self.set_answer_delivery(pending, Some(AnswerDelivery::Held));
@@ -376,9 +428,15 @@ impl Host {
             }
         };
         for (state, row) in rows {
-            let result = if state == WAITING {
-                match serde_json::from_str(&row) {
-                    Ok(pending) => self.resume_pending_answer(&pending).await,
+            let result = if state == WAITING || state == RESTART {
+                match serde_json::from_str::<PendingAnswer>(&row) {
+                    Ok(pending) if state == RESTART && pending.restart_actor.is_some() => {
+                        Box::pin(self.resume_implementation_restart(pending)).await
+                    }
+                    Ok(pending) if state == WAITING && pending.restart_actor.is_none() => {
+                        self.resume_pending_answer(&pending).await
+                    }
+                    Ok(_) => Err(internal("모델 전환 대기 기록과 상태가 다르다")),
                     Err(e) => Err(internal(e)),
                 }
             } else {
@@ -391,6 +449,68 @@ impl Host {
                 tracing::warn!(project, "대기 중인 입력을 확인하지 못했다: {}", e.message);
             }
         }
+    }
+
+    async fn resume_implementation_restart(self: &Arc<Self>, mut pending: PendingAnswer) -> Result<(), ErrorBody> {
+        let m = &pending.message;
+        let target = &pending.answer_target;
+        let pane = &target.delivery_pane;
+        let Ok(_guard) = self.claim_thread(&m.project, &m.thread) else { return Ok(()) };
+        let rec = match self.load(&m.project, &m.thread) {
+            Ok(rec) => rec,
+            Err(e) if e.code == ErrorCode::NotFound => return self.hold_pending_answer(&pending, "thread가 사라졌다"),
+            Err(e) => return Err(e),
+        };
+        let same_pane = self.delivery_pane_matches(pane);
+        if !target.thread_matches(&rec) || same_pane == Some(false) {
+            return self.hold_pending_answer(&pending, "질문이나 실행 중인 pane이 바뀌었다");
+        }
+        if same_pane.is_none()
+            || self.pane_agent(&pane.pane).is_none_or(|a| a.activity != AgentActivity::Idle)
+            || !self.pending_report_current(&pending).await?
+        {
+            return Ok(());
+        }
+        // 보고가 진행 상황만 갱신했으면 접수한 원래 질문과 선택을 쓴다.
+        let asked = target.receipt(&rec).map_or_else(|| rec.clone(), |receipt| receipt.original(&rec));
+        let Some(answer) = &asked.question_answer else {
+            return self.hold_pending_answer(&pending, "접수한 답이 없다");
+        };
+        let Some(model) = &answer.implementation_model else {
+            return self.hold_pending_answer(&pending, "선택한 모델이 없다");
+        };
+        let actor = pending.restart_actor.as_deref().unwrap();
+        let restart = async {
+            if !self
+                .check_implementation_model(&asked, model, &answer.picks, answer.text.as_deref(), &answer.comments)
+                .await?
+            {
+                return Err(err(ErrorCode::Conflict, "모델을 바꿀 답이 아니다"));
+            }
+            self.restart_for_implementation_answer(&rec, model, actor, CardRestart::Pending(Box::new(target.clone())))
+                .await
+        }
+        .await;
+        match restart {
+            Ok(false) => return Ok(()),
+            Err(e) => return self.hold_pending_answer(&pending, &e.message),
+            Ok(true) => {}
+        }
+        let resumed = self.load(&m.project, &m.thread)?;
+        if resumed.profile != model.profile || !target.same_answer(&resumed) || resumed.pane == rec.pane {
+            return self.hold_pending_answer(&pending, "재시작 뒤 모델이나 질문이 달라졌다");
+        }
+        // 같은 메시지와 알림을 유지한다. 새 실행의 입력창과 대화 기록은 기존 배달 루프에서 확인한다.
+        let pane = resumed.pane.as_deref().ok_or_else(|| internal("재시작한 pane이 없다"))?;
+        let delivery = self.thread_delivery_pane(&resumed, pane)?;
+        pending.input_stamp = Some(self.live_conn(&delivery.machine)?.input_stamp(pane));
+        pending.answer_target.delivery_pane = delivery;
+        pending.answer_target.require_idle_prompt = true;
+        pending.restart_actor = None;
+        let data = serde_json::to_string(&pending).map_err(internal)?;
+        self.db.bind_restarted_answer(&m.id, &data).map_err(internal)?;
+        self.tick_wake.notify_one();
+        Ok(())
     }
 
     async fn resume_pending_answer(self: &Arc<Self>, pending: &PendingAnswer) -> Result<(), ErrorBody> {

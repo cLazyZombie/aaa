@@ -59,9 +59,22 @@ impl Db {
         Ok(MessageWithdrawal::Withdrawn(item))
     }
 
-    pub(crate) fn advance_waiting_answer(&self, id: &str, state: &str) -> Result<bool> {
+    /// 전환 전 행만 새 pane에 묶는다. 이미 보류하거나 입력을 시작한 행은 되살리지 않는다.
+    pub(crate) fn bind_restarted_answer(&self, id: &str, data: &str) -> Result<()> {
         let c = self.conn.lock().unwrap();
-        Ok(c.execute("UPDATE messages SET state=?2 WHERE id=?1 AND state='answer_waiting'", params![id, state])? == 1)
+        anyhow::ensure!(
+            c.execute(
+                "UPDATE messages SET state='answer_waiting',data=?2 WHERE id=?1 AND state='answer_restart'",
+                params![id, data],
+            )? == 1,
+            "{id}의 모델 전환 대기 기록이 바뀌었다"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn advance_waiting_answer(&self, id: &str, expected: &str, state: &str) -> Result<bool> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.execute("UPDATE messages SET state=?2 WHERE id=?1 AND state=?3", params![id, state, expected])? == 1)
     }
 
     pub(crate) fn advance_waiting_message(&self, id: &str, state: &str) -> Result<bool> {
@@ -89,7 +102,7 @@ impl Db {
     pub(crate) fn pending_deliveries(&self, project: &str) -> Result<Vec<(String, String)>> {
         let c = self.conn.lock().unwrap();
         let mut st = c.prepare(
-            "SELECT state,data FROM messages WHERE project=?1 AND state IN ('answer_waiting','message_waiting')
+            "SELECT state,data FROM messages WHERE project=?1 AND state IN ('answer_waiting','answer_restart','message_waiting')
              ORDER BY created_at,rowid",
         )?;
         let rows = st.query_map([project], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -215,6 +228,23 @@ impl Db {
 mod tests {
     use super::*;
     use std::sync::Barrier;
+
+    #[test]
+    fn restart_wait_cannot_deliver_to_the_original_pane_or_revive_an_answer() {
+        let db = Db::open(Path::new(":memory:")).unwrap();
+        for id in ["m-ready", "m-held"] {
+            db.rec_put("messages", id, "answer_restart", "old", ("demo", "t-0001")).unwrap();
+            assert!(!db.advance_waiting_answer(id, "answer_waiting", "queued").unwrap());
+        }
+        assert_eq!(db.pending_deliveries("demo").unwrap().len(), 2);
+        assert!(db.advance_waiting_answer("m-held", "answer_restart", "answer_held").unwrap());
+        assert!(db.bind_restarted_answer("m-held", "new").is_err());
+        db.bind_restarted_answer("m-ready", "new").unwrap();
+        assert_eq!(db.pending_deliveries("demo").unwrap(), [("answer_waiting".into(), "new".into())]);
+        assert!(db.advance_waiting_answer("m-ready", "answer_waiting", "queued").unwrap());
+        assert!(db.bind_restarted_answer("m-ready", "new").is_err());
+        assert!(db.pending_deliveries("demo").unwrap().is_empty());
+    }
 
     #[test]
     fn withdrawal_and_delivery_exclude_each_other() {

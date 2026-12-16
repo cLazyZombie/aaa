@@ -33,6 +33,7 @@ execFileSync(${JSON.stringify(AA)}, ["hook", "--agent", "claude", JSON.stringify
 fs.appendFileSync(dir + "/launches", JSON.stringify({ model, resume, session, transcript }) + "\n");
 let draft = "";
 const prompt = () => draw(rule, "❯ ", rule, "? for shortcuts");
+const typed = () => draw(rule, "❯ 남은 초안", rule, "? for shortcuts");
 const working = () => draw("✻ Working… (1s · esc to interrupt)");
 process.stdin.setRawMode(true);
 process.stdin.on("data", bytes => {
@@ -50,7 +51,7 @@ process.stdin.on("data", bytes => {
   }
 });
 if (resume) process.stdout.write(prompt());
-else listen(dir, { prompt, working });
+else listen(dir, { prompt, working, typed });
 `);
 
 const show = (thread) => aaa("thread", "show", "demo", thread);
@@ -139,14 +140,33 @@ export default async function () {
       await setScreen(log, "working");
       await waitOutput(thread.pane, "Working");
       await until("작업 중 상태", () => show(thread.id).agent?.activity === "working");
-      const refused = await send(page, card);
-      assert.equal(refused.err?.code, "conflict");
-      assert.match(refused.err.message, /응답이 끝나고/);
+      const sent = await send(page, card);
+      assert.equal(sent.ok?.questions?.answer?.delivery, "waiting", JSON.stringify(sent));
+      assert.equal(sent.ok.questions.answer.implementation_model.profile, "decision-b");
+      await domIs(page, "작업 중 고른 모델과 전달 대기", () => {
+        const answer = document.querySelector('[data-testid="ask-done-card"][data-delivery="waiting"]');
+        return answer?.textContent.includes("전달 대기") && answer.querySelector('[data-testid="ask-done-model"]')?.textContent.includes("decision-b");
+      });
+      const duplicate = await rawAnswer(page, request);
+      assert.match(duplicate.err?.message, /이미 답함/);
+      aaa("ticker", "tick");
       assert.equal(show(thread.id).pane, thread.pane);
       assert.equal(rows(`${log}/launches`).length, 1);
+      const reportPath = `${thread.work_dir}/report.md`;
+      const updated = fs.readFileSync(reportPath, "utf8") + "\n## 진행\n- [~] 다른 지시 처리\n";
+      fs.writeFileSync(reportPath, updated);
+      const updatedHash = createHash("sha256").update(updated).digest("hex");
+      await until("진행만 바뀐 보고에 같은 답 유지", () => {
+        const view = show(thread.id);
+        return view.report_hash === updatedHash && view.questions?.answer?.delivery === "waiting";
+      });
+      await setScreen(log, "typed");
+      await waitOutput(thread.pane, "남은 초안");
+      aaa("ticker", "tick");
+      assert.equal(show(thread.id).profile, "decision-a");
+      assert.equal(rows(`${log}/inputs`).some(r => r.draft.includes(question)), false);
       await setScreen(log, "prompt");
-      await until("다시 응답 대기", () => show(thread.id).agent?.activity === "idle");
-      const sent = await send(page, card);
+      aaa("ticker", "tick");
       await releaseTranscript(page, thread, log, sent);
       await until("새 모델에 입력", () => rows(`${log}/inputs`).some(r => r.model === "model-b" && r.draft.includes(question)));
       const changed = show(thread.id);
@@ -155,12 +175,42 @@ export default async function () {
       assert.equal(changed.cwd, thread.cwd);
       assert.equal(changed.profile_changes.length, 1);
       assert.match(changed.profile_changes[0].user_request, new RegExp(question));
+      assert.ok(changed.profile_changes[0].user_request.includes(hash));
       const [first, second] = rows(`${log}/launches`);
       assert.equal(second.resume, first.session);
       const answers = rows(`${log}/inputs`).filter(r => r.draft.includes(question));
       assert.equal(answers.length, 1);
       assert.equal(answers[0].model, "model-b");
       await domIs(page, "답 기록의 모델", () => document.querySelector('[data-testid="ask-done-model"]')?.textContent.includes("decision-b"));
+      assert.deepEqual(errors, []);
+    } finally { await page.context().close(); }
+  });
+
+  await step("대기 중 다른 질문이 오면 이전 답과 모델 전환을 보류한다", async () => {
+    const { page, errors, card, thread, log, question, picker } =
+      await decisionCard("기존 시안 구현", browser, 1120);
+    try {
+      await card.getByTestId("thread-ask-pick-1A").click();
+      await picker.selectOption("decision-b");
+      await setScreen(log, "working");
+      await until("기존 모델 작업 중", () => show(thread.id).agent?.activity === "working");
+      const sent = await send(page, card);
+      assert.equal(sent.ok?.questions?.answer?.delivery, "waiting", JSON.stringify(sent));
+      const replacement = "[결정 필요] 새 질문\n\n## Questions\n### 1. 바뀐 시안 구현\n- A 지금 구현\n- B 보류\n";
+      fs.writeFileSync(`${thread.work_dir}/report.md`, replacement);
+      const hash = createHash("sha256").update(replacement).digest("hex");
+      await until("질문 교체", () => show(thread.id).report_hash === hash);
+      await setScreen(log, "prompt");
+      await until("원래 세션 응답 완료", () => show(thread.id).agent?.activity === "idle");
+      aaa("ticker", "tick");
+      const latest = show(thread.id);
+      assert.notEqual(latest.questions.items[0].id, question);
+      assert.equal(latest.questions.answer, null);
+      assert.equal(latest.pane, thread.pane);
+      assert.equal(rows(`${log}/launches`).length, 1);
+      assert.equal(rows(`${log}/inputs`).some(r => r.draft.includes(question)), false);
+      assert.ok(aaa("inbox", "list", "demo", "--all", "--peek").items
+        .some(i => i.subject === thread.id && i.event === "question answer held"));
       assert.deepEqual(errors, []);
     } finally { await page.context().close(); }
   });

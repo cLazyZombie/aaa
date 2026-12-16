@@ -1,6 +1,7 @@
 //! thread 멈춤과 다시 띄우기.
 
 use super::*;
+use crate::answer_delivery::CardRestart;
 
 pub(crate) struct RestartRequest {
     pub resume: bool,
@@ -12,7 +13,7 @@ pub(crate) struct RestartRequest {
 struct ProfileRestart {
     change: aaa_proto::ThreadProfileChange,
     task: Option<aaa_proto::TaskView>,
-    card_report: Option<String>,
+    card_restart: Option<CardRestart>,
 }
 
 /// `thread restart`가 할 일(herdr-projects threads.rs `RestartPlan`). aaa는 세션이 끝나면 pane도 끝나므로 참고의 (c)
@@ -96,7 +97,9 @@ impl Host {
         actor: &str,
     ) -> Result<ThreadView, ErrorBody> {
         let _guard = self.claim_thread(project, id)?;
-        Box::pin(self.thread_restart_requested_claimed(project, id, options, actor, None)).await
+        Box::pin(self.thread_restart_requested_claimed(project, id, options, actor, None))
+            .await?
+            .ok_or_else(|| internal("일반 재시작이 보류됐다"))
     }
 
     pub(crate) async fn thread_restart_requested_claimed(
@@ -105,15 +108,15 @@ impl Host {
         id: &str,
         options: RestartRequest,
         actor: &str,
-        card_report: Option<String>,
-    ) -> Result<ThreadView, ErrorBody> {
+        card_restart: Option<CardRestart>,
+    ) -> Result<Option<ThreadView>, ErrorBody> {
         let RestartRequest { resume, profile, user_request, stop_running } = options;
         let rec = self.load(project, id)?;
         let Some(profile) = profile.filter(|p| p != &rec.profile) else {
             if stop_running || user_request.is_some() {
                 return Err(bad("--stop-running·--user-request는 다른 --profile로 바꿀 때 쓴다"));
             }
-            return self.thread_restart_with(project, id, resume, actor, None).await;
+            return self.thread_restart_with(project, id, resume, actor, None).await.map(Some);
         };
         let reason = self.profile_change_reason(project, actor, user_request)?;
         if rec.kind == ThreadKind::Adopted
@@ -167,9 +170,9 @@ impl Host {
             to_thread: id.into(),
         };
         if replacing {
-            return self.replace_thread_profile(&rec, task, change).await;
+            return self.replace_thread_profile(&rec, task, change).await.map(Some);
         }
-        let profile = ProfileRestart { change, task, card_report };
+        let profile = ProfileRestart { change, task, card_restart };
         Box::pin(self.restart_session(project, id, resume, actor, None, Some(profile))).await
     }
 
@@ -300,7 +303,9 @@ impl Host {
         actor: &str,
         unpark: Option<&str>,
     ) -> Result<ThreadView, ErrorBody> {
-        self.restart_session(project, id, resume, actor, unpark, None).await
+        self.restart_session(project, id, resume, actor, unpark, None)
+            .await?
+            .ok_or_else(|| internal("일반 재시작이 보류됐다"))
     }
 
     async fn restart_session(
@@ -311,7 +316,7 @@ impl Host {
         actor: &str,
         unpark: Option<&str>,
         profile_change: Option<ProfileRestart>,
-    ) -> Result<ThreadView, ErrorBody> {
+    ) -> Result<Option<ThreadView>, ErrorBody> {
         let mut rec = self.load(project, id)?;
         let profile = profile_change.as_ref().map(|r| &r.change.after);
         // 참고 threads.rs `restart`: 데려온 pane은 사람이 띄운 것이라 같은 것을 다시 띄울 방법을 모른다
@@ -331,7 +336,7 @@ impl Host {
                 })
             {
                 self.spawn_brief(project, id);
-                return Ok(self.thread_view(&rec));
+                return Ok(Some(self.thread_view(&rec)));
             }
             if rec.status == ThreadStatus::Starting {
                 return Err(bad("기동 결과가 아직 불명이다. 실제 세션과 대조한 뒤 처리한다. 새 기동을 보내지 않았다"));
@@ -396,14 +401,14 @@ impl Host {
             }
             Ok(())
         };
-        let result: Result<ThreadView, ErrorBody> = async {
+        let result: Result<Option<ThreadView>, ErrorBody> = async {
             let profile_note = profile.as_ref().map(|p| format!(", profile {p}")).unwrap_or_default();
             if plan == RestartPlan::Create {
                 let dir = self.project_dir(project)?;
                 let task = with_handoff(
                     std::fs::read_to_string(dir.join("threads").join(format!("{id}.task.md"))).map_err(internal)?,
                 );
-                if profile_change.as_ref().is_some_and(|r| r.card_report.is_some()) {
+                if profile_change.as_ref().is_some_and(|r| r.card_restart.is_some()) {
                     return Err(bad("구현 결정에서 이을 기존 대화가 없다"));
                 }
                 claim(&mut rec)?;
@@ -431,7 +436,7 @@ impl Host {
                 self.place_and_launch(&conn, &mut rec, brief, resolved_profile, actor).await?;
                 self.flow(&rec, "thread_restarted", None, format!("자리부터 다시 만듦{profile_note}"));
                 self.spawn_brief(project, id);
-                return Ok(self.thread_view(&rec));
+                return Ok(Some(self.thread_view(&rec)));
             }
             let launch = rec.launch.clone().ok_or_else(|| internal("launch 기록이 없다"))?;
             let key = resume.then(|| self.resume_session_key(&rec, &launch)).flatten();
@@ -491,9 +496,12 @@ impl Host {
                 if profile.is_some() && relaunched.harness != launch.harness {
                     return Err(bad("agent가 돌려준 harness가 다르다. 모델 설정과 agent 버전을 확인한다"));
                 }
-                let _delivery = if let Some(report) = profile_change.as_ref().and_then(|r| r.card_report.as_deref()) {
+                let _delivery = if let Some(card) = profile_change.as_ref().and_then(|r| r.card_restart.as_ref()) {
                     let guard = self.deliver_lock.lock().await;
-                    self.check_implementation_restart(&rec, report).await?;
+                    // 재기동 준비 중에 다른 지시가 시작됐으면 원래 pane을 멈추지 않는다.
+                    if !self.check_implementation_restart(&rec, card).await? {
+                        return Ok(None);
+                    }
                     Some(guard)
                 } else {
                     None
@@ -528,7 +536,7 @@ impl Host {
             if !resume {
                 self.spawn_brief(project, id);
             }
-            Ok(self.thread_view(&rec))
+            Ok(Some(self.thread_view(&rec)))
         }
         .await;
         if claimed
@@ -547,19 +555,26 @@ impl Host {
         Ok(())
     }
 
+    /// false는 동일한 질문과 실행에서 빈 입력창만 기다리면 되는 경우다.
     pub(crate) async fn check_implementation_restart(
         &self,
         previous: &ThreadRec,
-        report: &str,
-    ) -> Result<(), ErrorBody> {
+        card: &CardRestart,
+    ) -> Result<bool, ErrorBody> {
         let (project, id) = (&previous.project, &previous.id);
         let current = self.load(project, id)?;
         let pane = current.pane.as_deref().ok_or_else(|| bad("이을 세션이 없다"))?;
         let report_matches = |r: &ThreadRec| {
             r.pane == previous.pane
-                && r.report_hash.as_deref() == Some(report)
                 && (r.pending_report_hash.is_none() || r.pending_report_hash == r.rejected_question_report_hash)
-                && r.question_answer.is_none()
+                && match card {
+                    CardRestart::Pending(target) => {
+                        target.thread_matches(r) && self.delivery_pane_matches(&target.delivery_pane) == Some(true)
+                    }
+                    CardRestart::Initial(report) => {
+                        r.report_hash.as_ref() == Some(report) && r.question_answer.is_none()
+                    }
+                }
         };
         if !report_matches(&current) {
             return Err(err(ErrorCode::Conflict, "질문이나 세션이 바뀌었다. 카드를 다시 연다"));
@@ -582,13 +597,10 @@ impl Host {
             .await
             .is_some_and(|screen| self.implementation_prompt_ready(pane, &screen));
         let latest = self.load(project, id)?;
-        if !empty
-            || !report_matches(&latest)
-            || self.pane_agent(pane).map(|agent| agent.activity) != Some(aaa_proto::AgentActivity::Idle)
-        {
-            return Err(err(ErrorCode::Conflict, "재시작 전에 응답이 끝나고 입력창이 비어 있어야 한다"));
+        if !report_matches(&latest) {
+            return Err(err(ErrorCode::Conflict, "질문이나 세션이 바뀌었다. 카드를 다시 연다"));
         }
-        Ok(())
+        Ok(empty && self.pane_agent(pane).map(|agent| agent.activity) == Some(AgentActivity::Idle))
     }
 
     fn resume_session_key(&self, rec: &ThreadRec, launch: &aaa_proto::Launch) -> Option<String> {
