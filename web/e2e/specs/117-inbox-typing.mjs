@@ -377,6 +377,8 @@ async function overlappingSubmission() {
 export default async function () {
   await step("다른 pane inbox 입력 실험실 준비", async () => {
     aaa("project", "create", "demo");
+    // 이 시험은 새 보고·질문·답 타이핑 4개 단계에서 각 1개(합계 4개) thread를 labA에 띄운다.
+    aaa("machine", "max-threads", "labA", "4");
     main = aaa("project", "open", "demo", "--profile", "fake").pane.id;
     await waitOutput(main, "inbox-ready");
     const cwd = `${root}/projects/demo/typing`;

@@ -118,6 +118,8 @@ async function releaseTranscript(page, thread, log, sent) {
 
 export default async function () {
   aaa("project", "create", "demo");
+  // 이 시험은 4개 단계에서 각 1개(합계 4개) thread를 labA에 띄워 구현 모델 선택·전달을 검증한다.
+  aaa("machine", "max-threads", "labA", "4");
   await step("지금 구현 · 같은 대화 재개 뒤 선택한 모델에서 답을 한 번 받는다", async () => {
     const { page, errors, card, thread, log, question, hash, picker } =
       await decisionCard("지금 구현할까요?", browser, 1120);

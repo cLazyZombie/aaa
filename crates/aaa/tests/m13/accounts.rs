@@ -572,6 +572,8 @@ fn host_login_defaults_pin_threads_and_coordinators_without_exposing_credentials
     let gate = Gate::new();
     let mut w = world(&format!("http://{}", upstream.addr), &gate, &legacy, POLICY_HARNESS);
     w.add_remote();
+    // 이 시험은 labA에 열린 worker thread 5개를 차례로 띄워 기본·고정 계정 정책과 비노출을 검증한다.
+    w.h.ok(&["machine", "max-threads", "labA", "5"]);
     let task = w.task("policy.txt", "가짜 인증에서 기다린다");
     let values = serde_json::json!({"claude":claude,"codex":{"tokens":{"access_token":tokens[0].0,"refresh_token":tokens[0].1}}});
     install_login_fixture(&w, &gate, &values);
