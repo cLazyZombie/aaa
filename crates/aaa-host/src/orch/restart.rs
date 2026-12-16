@@ -377,15 +377,12 @@ impl Host {
         let already_held = rec.status == ThreadStatus::Open;
         let mut claimed = false;
         let mut claim = |rec: &mut ThreadRec| -> Result<(), ErrorBody> {
+            let machine_name = self.machine_name(&rec.machine_id);
             self.db
-                .thread_restart_claim(
-                    project,
-                    id,
-                    self.settings(project).max_parallel_threads,
-                    self.automation_restart_admission(rec)?.as_ref(),
-                )
+                .thread_restart_claim(project, id, &machine_name, self.automation_restart_admission(rec)?.as_ref())
                 .map_err(|e| err(ErrorCode::Unavailable, e.to_string()))?;
             claimed = true;
+            self.bump();
             if let Some(account) = &rec.account
                 && let Some(generation) = self.accounts.credential(account)?.auth_generation
             {

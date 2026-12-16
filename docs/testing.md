@@ -1,3 +1,4 @@
+- t-3059 [머신별 최대 동시 thread 수 설정과 프로젝트 전체 한도 제거 검증](testing-machine-max-threads-t-3059.md)
 - t-3046 [작업 중 구현 모델을 바꾼 카드 답 검증](testing-busy-implementation-model-t-3046.md)
 - t-3033 [agy 컨텍스트 사용률이 붙은 입력창의 전송 검증](testing-agy-idle-prompt-t-3033.md)
 - t-2958 [큰 예약 대기열과 프로젝트 요약 검증](testing-task-queue-frames-t-2958.md)

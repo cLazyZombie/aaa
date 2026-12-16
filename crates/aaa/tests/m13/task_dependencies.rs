@@ -4,7 +4,7 @@ use super::*;
 #[test]
 fn multiple_predecessors_start_once_after_all_archives_and_capacity_across_restart() {
     let mut w = world();
-    w.h.ok(&["project", "set", "demo", "max_parallel_threads", "1"]);
+    w.h.ok(&["machine", "max-threads", "labA", "1"]);
     w.h.ok(&["project", "set", "demo", "thread_profile", "fake"]);
     let path = w.projects.join("demo/TASKS.md");
     std::fs::write(&path, "## Backlog\n- [ ] 첫째 (fake@labA) [작업 폴더]\n  noreport\n- [ ] 둘째 (fake@labA) [작업 폴더]\n  noreport\n- [ ] 합류 (fake@labA) [작업 폴더]\n  noreport\n- [ ] 독립 (fake@labA) [작업 폴더]\n  noreport\n").unwrap();
@@ -59,7 +59,7 @@ fn multiple_predecessors_start_once_after_all_archives_and_capacity_across_resta
 #[test]
 fn account_wait_starts_with_the_edited_task_after_a_slot_opens() {
     let w = world();
-    w.h.ok(&["project", "set", "demo", "max_parallel_threads", "1"]);
+    w.h.ok(&["machine", "max-threads", "labA", "1"]);
     let body = w.task("account-wait-body.md", "noreport");
     let busy = w.start(&["--title", "자리 차지", "--profile", "fake", "--task-file", &body]);
     let busy = busy["id"].as_str().unwrap();

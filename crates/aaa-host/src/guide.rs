@@ -467,16 +467,18 @@ host는 작업 의도가 남은 idle thread가 새 보고·진행 보고·질문
   profile·machine을 정한다. 쓸 수 있는 profile은 `aaa profile list --project`가 보인다.
 - 옛 CLI·웹의 제목 직접 시작은 host가 할 일을 먼저 만들고 연결한다. `--from-task`도 `--link-task` 생략 여부와 관계없이
   자동 연결한다. coordinator는 이 호환 경로 대신 할 일부터 만든다. 자동화 do.start는 할 일 생성·연결 대상이 아니다.
-- 동시 thread 한도: project.toml `max_parallel_threads`를 host가 집행한다. Starting/Open은 검토·답 대기·Idle·보고 [완료]에도
-  자리를 가진다. 단 보고 첫 줄 `[병합 준비됨]`은 빼고 `[착지]`는 한 자리만 뺀다. 다음 단계 작업은 `[진행 중]`으로 돌린다.
-  그 밖은 resolve 정리가 실제로 끝나야 반환한다. 자동화 thread(`automations/*.toml`의 do.start)는 이 한도와 예약 자리에서
-  빼며 규칙별 reuse·limits로 제한한다(기본 동시 1개). 사용자·coordinator가 띄운 thread는 그대로 센다.
-- 한도를 올리거나 별도 thread start로 예약을 우회하지 않는다. 사용자가 채팅에서 그 task를 한도 무시하고 강제로
-  시작하라고 명시했을 때만 `aaa thread start --from-task <ID> --link-task --over-limit --user-request '<사용자 지시 근거>'`를
-  쓴다. 일반 시작 승인·자리 대기·inbox 요청은 강제 시작 승인이 아니다. 강제 시작도 열린 수에 넣고 예약은 계속 한도를 지킨다.
+- 동시 thread 한도: 머신마다 설정하는 최대 동시 Worker thread 수(`aaa machine max-threads <머신> <N|default|unlimited>`,
+  미설정은 기본 3개, 프로젝트 전체 한도는 없음)를 host가 집행한다. 모든 프로젝트의 해당 머신 Worker를 합산하며 Starting/Open은
+  검토·답 대기·Idle·보고 [완료]에도 자리를 가진다. 단 보고 첫 줄 `[병합 준비됨]`은 빼고 `[착지]`는 머신당 한 자리만 뺀다.
+  다음 단계 작업은 `[진행 중]`으로 돌린다. 그 밖은 resolve 정리가 실제로 끝나야 반환한다. 자동화 thread(`automations/*.toml`의
+  do.start)는 이 한도와 예약 자리에서 빼며 규칙별 reuse·limits로 제한한다(기본 동시 1개). 사용자·coordinator가 띄운 thread는 그대로 센다.
+- 별도 thread start로 예약을 우회하지 않는다. 머신별 한도는 사용자와 coordinator가 `aaa machine max-threads`나 웹 기기 정보에서
+  조정할 수 있다. 사용자가 채팅에서 그 task를 한도 무시하고 강제로 시작하라고 명시했을 때만
+  `aaa thread start --from-task <ID> --link-task --over-limit --user-request '<사용자 지시 근거>'`를 쓴다.
+  일반 시작 승인·자리 대기·inbox 요청은 강제 시작 승인이 아니다. 강제 시작도 해당 머신 열린 수에 넣고 예약은 계속 머신 한도를 지킨다.
 
 ## 머신 배정
-- 머신은 host가 고른다: workspace 허용 → 독점 예약 → 착지 중(`[착지]` thread의 머신) → 열린 thread÷비중(기본 CPU 수).
+- 머신은 host가 고른다: workspace 허용 → 독점 예약 → 착지 중(`[착지]` thread의 머신) → 머신 동시 thread 한도 여유 → 열린 thread÷비중(기본 CPU 수).
   머신을 말로 미루거나 memory 규칙으로 막지 않는다. 머신 칸·자동화 `machines`는 사용자가 정한 때만 채운다(비우면 자동).
 - 독점 예약: 사용자가 「X는 d-0001 전용」처럼 말하면 `aaa machine reserve <머신> --holder <d-…|t-…> --note … [--for 2h]
   --user-request '<사용자 지시>'`, 풀 때 `aaa machine release <머신> --user-request …`. 주인 thread가 끝나거나 주인 할 일이
@@ -698,7 +700,7 @@ const TASKS: &str = r#"# TASKS.md(coordinator와 사용자가 고친다)
   붙인다(따로 시작했으면 `aaa task edit <task ID> --thread <id>`). 사용자가 그만둔다고 하면 줄을 지운다(메모도 함께).
 - 추가·할당·완료 같은 변경은 사용자가 요청할 때만 한다. 새 작업을 맡긴 요청에는 할 일 기록도 포함된다. 끝난 thread의 task 정리는 host가 한다(아래 「thread가 끝나면」).
 - 더하기: 사용자가 맡긴 새 일은 지금 시작할 일도 먼저 더한다. 나중에 할 일, 사용자 자신의 할 일, 사용자가 미룬 제안(「나중에」·
-  「지금 말고」), `max_parallel_threads` 때문에 못 시작한 일도 기록한다. 채팅에서 아직 승인을 기다리는 제안은 넣지 않는다. 사용자가
+  「지금 말고」), 머신 동시 thread 한도 때문에 못 시작한 일도 기록한다. 채팅에서 아직 승인을 기다리는 제안은 넣지 않는다. 사용자가
   이름을 든 목록에, 없으면 `## Backlog`에 넣는다. 모델·머신은 사용자가 준 것(맞을 때)을 쓰고, 안 주면 agent 일은 비우고
   사용자 자신의 할 일은 `me`로 둔다.
 - 목록(`##` 머리): 사용자가 요청하면 만들고, 이름을 바꾸고, 합치고, 지우고, task를 목록 사이로 옮긴다.

@@ -4035,7 +4035,7 @@ fn task_queue_and_context_read_across_front_frames() {
 #[test]
 fn task_queue_runs_possible_fifo_after_resolve_without_coordinator() {
     let mut w = report_shell_world();
-    w.h.ok(&["project", "set", "demo", "max_parallel_threads", "6"]);
+    w.h.ok(&["machine", "max-threads", "labA", "6"]);
     w.h.ok(&["project", "set", "demo", "thread_profile", "fake"]);
     let mut active = Vec::new();
     for n in 0..6 {
@@ -4125,7 +4125,7 @@ fn task_queue_runs_possible_fifo_after_resolve_without_coordinator() {
 #[test]
 fn coordinator_user_request_changes_choices_without_losing_reservations() {
     let mut w = world();
-    w.h.ok(&["project", "set", "demo", "max_parallel_threads", "1"]);
+    w.h.ok(&["machine", "max-threads", "labA", "1"]);
     let task = w.task("busy.md", "noreport");
     let busy = w.start(&["--title", "실행 자리", "--profile", "fake", "--kind", "dir", "--task-file", &task]);
     let busy_id = busy["id"].as_str().unwrap();

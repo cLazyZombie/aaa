@@ -40,6 +40,15 @@ impl Host {
         if matches!(&req, FrontRequest::MachineWeightSet { .. }) && !account_meta::shows_email(role, actor) {
             return Err(err(ErrorCode::Forbidden, "머신 비중 변경은 Owner(웹 조작 기기·aaa 세션 밖 CLI)만 한다"));
         }
+        if matches!(&req, FrontRequest::MachineMaxThreadsSet { .. })
+            && !account_meta::shows_email(role, actor)
+            && self.coordinator_project_of_actor(actor).is_none()
+        {
+            return Err(err(
+                ErrorCode::Forbidden,
+                "머신 동시 thread 한도 변경은 사용자(웹 조작 기기·aaa 세션 밖 CLI)와 coordinator만 한다",
+            ));
+        }
         // 계정 인증 파일을 넣고 빼는 것은 host의 세션 밖 터미널만 한다
         if matches!(&req, FrontRequest::AccountImport { .. } | FrontRequest::AccountRemove { .. })
             && (role != DeviceRole::Local || front::in_session(actor) || !actor.starts_with("local:"))
@@ -1458,6 +1467,9 @@ impl Host {
                 self.machine_release(&machine, user_request, actor)
             }
             FrontRequest::MachineWeightSet { machine, weight } => self.machine_weight_set(&machine, weight, actor),
+            FrontRequest::MachineMaxThreadsSet { machine, limit } => {
+                self.machine_max_threads_set(&machine, limit, actor)
+            }
             FrontRequest::MachineRevoke { name } => {
                 // 웹에서는 host 머신 자신을 폐기하지 않는다(그 머신의 agent·화면이 함께 끊긴다: host 터미널에서 한다)
                 if actor.starts_with("device:")

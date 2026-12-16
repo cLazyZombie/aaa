@@ -195,7 +195,7 @@ hash는 정규화한 조건·일정/필터·명령 조회 머신·입력 저장�
 
 측정 작업은 `aaa thread start --holds timing ...`으로 표지를 단다. 그 thread가 Starting/Open인 동안 같은 머신을 후보에서 제외한다. 모든 후보가 표지/연결/profile 때문에 막히면 입력과 까닭을 보존하고 기다린다. 표지 thread를 끝내면 다시 고른다. 동적으로 표지를 바꾸는 명령은 이 단계에 포함하지 않는다.
 
-자동화 thread는 프로젝트 `max_parallel_threads`와 사용자 예약 자리 계산에서 뺀다. 사용자·coordinator가 띄운 thread는 그대로 센다.
+자동화 thread는 머신별 동시 thread 한도와 사용자 예약 자리 계산에서 뺀다. 사용자·coordinator가 띄운 thread는 그대로 센다.
 규칙당 기본 동시 실행은 1개다. `[limits] max_running`에 양수를 적으면 그 수를 허용하며 생략·0은 기본 1개다. Starting/Open과 resolve 정리 중도 센다.
 `reuse = "open"`은 열린 thread에 이어 보내므로 새 자리를 만들지 않는다. 새 시작·실패 뒤 재시작·끝난 thread 다시 열기의 DB 선점에서 같은 규칙 상한을 검사한다.
 횟수·간격·기다림 시간과 host `[projects] max_auto_threads`는 기존대로 생략·0이면 제한이 없다. 명시 wait_max를 넘으면 그 차례만 건너뛰고 inbox 한 번을 남긴다. usage 문턱·batch·dedupe는 유지한다.

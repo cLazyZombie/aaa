@@ -4,7 +4,7 @@ use super::*;
 #[test]
 fn report_stages_release_queue_capacity_and_block_new_work_after_return() {
     let mut w = report_shell_world();
-    w.h.ok(&["project", "set", "demo", "max_parallel_threads", "1"]);
+    w.h.ok(&["machine", "max-threads", "labA", "1"]);
     w.h.ok(&["project", "set", "demo", "thread_profile", "fake"]);
     let task = w.task("stage-work.md", "noreport");
     let first = w.start(&["--title", "전체 확인 완료", "--profile", "fake", "--kind", "dir", "--task-file", &task]);
@@ -76,7 +76,7 @@ fn report_stages_release_queue_capacity_and_block_new_work_after_return() {
 #[test]
 fn explicit_over_limit_start_keeps_queue_waiting_and_requires_coordinator_user_request() {
     let mut w = world();
-    w.h.ok(&["project", "set", "demo", "max_parallel_threads", "1"]);
+    w.h.ok(&["machine", "max-threads", "labA", "1"]);
     w.h.ok(&["project", "set", "demo", "thread_profile", "fake"]);
     let task = w.task("over-limit-busy.md", "noreport");
     let first = w.start(&["--title", "자리 보유", "--profile", "fake", "--kind", "dir", "--task-file", &task]);

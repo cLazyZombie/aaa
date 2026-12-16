@@ -436,7 +436,15 @@ reservation?: MachineReservation,
 /**
  * 사람이 정한 자동 배정 비중(FRONT_API 1.148). 없으면 건강 보고의 CPU 수를 쓴다. 0이면 자동 배정에서 뺀다
  */
-weight?: number, };
+weight?: number,
+/**
+ * 이 머신에서 자리를 차지한 Worker thread 수(모든 프로젝트 합산, 자동화·기획 대화·병합 대기·착지 1자리 제외, FRONT_API 1.210)
+ */
+worker_threads?: number,
+/**
+ * 머신별 최대 동시 Worker thread 수(FRONT_API 1.210). 미설정은 기본 3개, `unlimited`는 제한 없음
+ */
+max_threads?: MachineThreadLimit, };
 
 export type MachineHealth = {
 /**
@@ -501,6 +509,8 @@ by: string,
  * coordinator가 인용한 사용자 지시
  */
 user_request?: string, at_ms: number, };
+
+export type MachineThreadLimit = "default" | { "count": number } | "unlimited";
 
 export type HealthProblem = { code: string, text: string, };
 
@@ -1205,9 +1215,9 @@ machine: string | null,
  */
 repos: Array<RepoChoice>,
 /**
- * 사용자·coordinator가 띄운 열린 Worker 수(시작·정리 중 포함)와 host가 집행하는 한도. 자동화·병합 대기·착지 한 자리는 뺀다.
+ * 머신별 현재 Worker thread 자리 사용량과 유효 한도(모든 프로젝트 합산, 자동화·기획 대화·병합 대기·착지 1자리 제외, FRONT_API 1.210)
  */
-open_threads: number, max_parallel_threads: number,
+machine_slots: { [key in string]: MachineSlotUsage },
 /**
  * 이미 열린 thread가 이 task를 맡았다 등
  */
@@ -1221,10 +1231,20 @@ repo: string | null,
  */
 local_machine: string | null,
 /**
- * 덜 붐비는 차례의 머신(연결·점검 이상 없음, 모든 프로젝트의 열린 thread 적은 차례 → 부하 → 이름). owner가 머신을 정하지 않았으면
- * 그 저장소가 있는 머신 가운데 앞의 것이 기본값이다
+ * 덜 붐비는 차례의 머신(자리 여유가 있는 머신 우선, 그다음 한도 찬 머신. 연결·점검 이상 없음, 열린 thread÷비중 → 부하 → 이름).
+ * owner가 머신을 정하지 않았으면 그 저장소가 있는 머신 가운데 앞의 것이 기본값이다
  */
 machine_order: Array<string>, };
+
+export type MachineSlotUsage = {
+/**
+ * 지금 이 머신에서 자리를 차지한 Worker thread 수(모든 프로젝트 합산)
+ */
+open: number,
+/**
+ * 유효 최대 동시 Worker thread 수(제한 없음이면 None)
+ */
+limit?: number, };
 
 export type RepoChoice = { path: string,
 /**
@@ -1686,7 +1706,7 @@ service_password?: MachineSetupPassword, } | { "op": "machine_setup_check", job:
 /**
  * `t-NNNN` thread 또는 할 일(`d-NNNN`·ULID·제목)
  */
-holder: string, note?: string, until_ms?: number, user_request?: string, } | { "op": "machine_release", machine: string, user_request?: string, } | { "op": "machine_weight_set", machine: string, weight: number | null, } | { "op": "web_pair", role: DeviceRole, } | { "op": "devices" } | { "op": "device_rename", id: string, label: string, } | { "op": "device_revoke", id: string, } | { "op": "install_publish", installation_id: string, } | { "op": "install_publish_status", installation_id: string, } | { "op": "web_publish" } | { "op": "web_publish_port", port: number, } | { "op": "web_publish_off" } | { "op": "web_status" } | { "op": "project_create", name: string, goal: string,
+holder: string, note?: string, until_ms?: number, user_request?: string, } | { "op": "machine_release", machine: string, user_request?: string, } | { "op": "machine_weight_set", machine: string, weight: number | null, } | { "op": "machine_max_threads_set", machine: string, limit: MachineThreadLimit, } | { "op": "web_pair", role: DeviceRole, } | { "op": "devices" } | { "op": "device_rename", id: string, label: string, } | { "op": "device_revoke", id: string, } | { "op": "install_publish", installation_id: string, } | { "op": "install_publish_status", installation_id: string, } | { "op": "web_publish" } | { "op": "web_publish_port", port: number, } | { "op": "web_publish_off" } | { "op": "web_status" } | { "op": "project_create", name: string, goal: string,
 /**
  * `PATH` 또는 `PATH@MACHINE`(머신이 없으면 host 머신, 상대 경로는 CLI가 절대 경로로 바꿔 보낸다)
  */
@@ -1704,7 +1724,7 @@ profile?: string,
  */
 new?: boolean, } | { "op": "profiles", machine: string | null, } | { "op": "profile_resolve", name: string | null, } | { "op": "thread_start",
 /**
- * FRONT_API 1.98. 사용자가 명시한 시작만 프로젝트 실행 한도를 넘길 수 있다.
+ * FRONT_API 1.98. 사용자가 명시한 시작만 머신 실행 한도를 넘길 수 있다.
  */
 over_limit?: boolean,
 /**
@@ -2455,13 +2475,17 @@ repo?: string,
 /**
  * 고를 수 없으면 까닭
  */
-blocked?: string, };
-
-export type UnparkPreview = { project: string, thread: string, options: Array<UnparkOption>,
+blocked?: string,
 /**
- * 지금 자리를 차지한 사용자 thread 수와 한도. 다 찼으면 이어 하기가 거부된다
+ * 이 머신의 현재 Worker thread 자리 사용량(FRONT_API 1.210)
  */
-open: number, limit: number, };
+open: number,
+/**
+ * 이 머신의 유효 최대 동시 Worker thread 수(제한 없음이면 None, FRONT_API 1.210)
+ */
+limit?: number, };
+
+export type UnparkPreview = { project: string, thread: string, options: Array<UnparkOption>, };
 
 export type SummaryMark = {
 /**
@@ -3193,7 +3217,7 @@ export type ProjectSettingsView = { project: string,
 /**
  * 설정 파일 이름(`aaa.toml`, 없으면 옛 `project.toml`)
  */
-file: string, status: ProjectStatus, goal: string, thread_profile: string, coordinator_profile: string, max_parallel_threads: number, auto_resolve_days: number, nudge: boolean, mute: boolean,
+file: string, status: ProjectStatus, goal: string, thread_profile: string, coordinator_profile: string, auto_resolve_days: number, nudge: boolean, mute: boolean,
 /**
  * 저장소 목록(`[[workspaces]]`·`[[repos]]`). 머신이 없으면 host 머신이다
  */

@@ -10,13 +10,14 @@
 //!   thread(post 길이라 원격 thread도 된다. 받는 host가 보낸 pane의 thread와 머신을 확인한다).
 //! - 비중: meta `machine-weight:<머신 id>`(사람만). 없으면 agent가 알린 CPU 수다. 자동 배정은 열린 thread÷비중이 작은
 //!   머신부터 고르고, 0이면 자동 배정에서 뺀다.
+//! - 동시 thread 한도: meta `machine-max-threads:<머신 id>`(사용자·coordinator). 미설정은 기본 3개, `unlimited`는 제한 없음.
 //! - 착지 중 머신: 보고 `[착지]` 단계인 thread가 지금 쓰는 머신이다. 자동 배정에서 뺀다(지정한 시작은 막지 않는다).
 //! - 참고: Kubernetes cordon/taint·Nomad drain(머신별 배정 제외 표지와 주인), Slurm reservation(주인·기간), Jenkins
 //!   executors(머신 능력만큼의 몫). 개념만 따르고 코드는 가져오지 않았다.
 
 use std::collections::HashMap;
 
-use aaa_proto::{ErrorBody, ErrorCode, FrontResponse, MachineReservation, PostInput, ThreadStatus};
+use aaa_proto::{ErrorBody, ErrorCode, FrontResponse, MachineReservation, MachineThreadLimit, PostInput, ThreadStatus};
 use rusqlite::OptionalExtension;
 
 use crate::orch::{ThreadRec, bad, internal};
@@ -43,6 +44,33 @@ fn key(mid: &str) -> String {
 }
 fn weight_key(mid: &str) -> String {
     format!("machine-weight:{mid}")
+}
+fn max_threads_key(mid: &str) -> String {
+    format!("machine-max-threads:{mid}")
+}
+
+fn parse_max_threads(raw: Option<&str>) -> MachineThreadLimit {
+    match raw.map(str::trim) {
+        None | Some("") | Some("default") => MachineThreadLimit::Default,
+        Some("unlimited") => MachineThreadLimit::Unlimited,
+        Some(other) => match other.parse::<u32>() {
+            Ok(n) if n <= 1000 => MachineThreadLimit::Count(n),
+            _ => {
+                aaa_common::diagnostic::observe(
+                    &anyhow::anyhow!("invalid machine-max-threads: {other}"),
+                    "머신 동시 thread 한도 기록 형식이 어긋나 기본값으로 본다",
+                );
+                MachineThreadLimit::Default
+            }
+        },
+    }
+}
+
+/// DB 선점 트랜잭션 안에서 머신 동시 thread 한도를 읽는다.
+pub(crate) fn max_threads_tx(tx: &rusqlite::Connection, mid: &str) -> anyhow::Result<MachineThreadLimit> {
+    let text: Option<String> =
+        tx.query_row("SELECT value FROM meta WHERE key=?1", [max_threads_key(mid)], |r| r.get(0)).optional()?;
+    Ok(parse_max_threads(text.as_deref()))
 }
 
 /// 사용자 지시 근거·메모 한 줄(공백 제거 뒤 비면 없음, 2000바이트 이하, 제어 문자 없음)
@@ -155,6 +183,23 @@ impl Host {
                 Some((mid, w))
             })
             .collect()
+    }
+
+    /// 머신 하나의 동시 Worker thread 한도(미설정은 기본 3개)
+    pub(crate) fn machine_max_threads(&self, mid: &str) -> MachineThreadLimit {
+        let raw = self
+            .db
+            .meta(&max_threads_key(mid))
+            .inspect_err(|error| aaa_common::diagnostic::observe(error, "머신 한도를 읽지 못해 기본값으로 본다"))
+            .ok()
+            .flatten();
+        parse_max_threads(raw.as_deref())
+    }
+
+    /// 머신 id별 동시 Worker thread 한도
+    pub(crate) fn machine_max_threads_map(&self) -> HashMap<String, MachineThreadLimit> {
+        let ids: Vec<String> = self.inner.lock().unwrap().machines.keys().cloned().collect();
+        ids.into_iter().map(|mid| (mid.clone(), self.machine_max_threads(&mid))).collect()
     }
 
     /// 착지 중 머신(id → 착지하는 thread)
@@ -359,6 +404,31 @@ impl Host {
         }
         .map_err(internal)?;
         self.db.audit(actor, "machine_weight", &format!("{machine} {weight:?}"));
+        self.bump();
+        self.tick_wake.notify_one();
+        Ok(FrontResponse::Machines { machines: self.machine_views() })
+    }
+
+    /// 머신별 최대 동시 Worker thread 수 설정(사용자·coordinator). Default는 기본 3개, Unlimited는 제한 없음
+    pub(crate) fn machine_max_threads_set(
+        &self,
+        machine: &str,
+        limit: MachineThreadLimit,
+        actor: &str,
+    ) -> Result<FrontResponse, ErrorBody> {
+        let mid = self.resolve_machine(Some(machine))?;
+        if let MachineThreadLimit::Count(n) = limit
+            && n > 1000
+        {
+            return Err(bad("머신 동시 thread 한도는 0~1000이다"));
+        }
+        match limit {
+            MachineThreadLimit::Default => self.db.del_meta(&max_threads_key(&mid)),
+            MachineThreadLimit::Count(n) => self.db.set_meta(&max_threads_key(&mid), &n.to_string()),
+            MachineThreadLimit::Unlimited => self.db.set_meta(&max_threads_key(&mid), "unlimited"),
+        }
+        .map_err(internal)?;
+        self.db.audit(actor, "machine_max_threads", &format!("{machine} {limit:?}"));
         self.bump();
         self.tick_wake.notify_one();
         Ok(FrontResponse::Machines { machines: self.machine_views() })

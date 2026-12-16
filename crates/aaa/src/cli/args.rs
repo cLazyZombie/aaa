@@ -348,7 +348,7 @@ pub(super) enum Cmd {
         cmd: ProjectCmd,
     },
     /// 설정 값 하나를 바꾼다(`aaa project set`의 새 꼴, plan §8.285): goal, thread_profile, coordinator_profile,
-    /// max_parallel_threads, auto_resolve_days, repos.add, repos.remove(workspaces.add·remove도 같다), nudge, mute.
+    /// auto_resolve_days, repos.add, repos.remove(workspaces.add·remove도 같다), nudge, mute.
     /// 프로젝트 홈의 aaa.toml이 있으면 거기, 없으면 project.toml에 쓴다(plan §8.288)
     Set { key: String, value: String },
     /// coordinator(`aaa project open`의 새 꼴, plan §8.285)
@@ -755,6 +755,12 @@ pub(super) enum MachineCmd {
     },
     /// 자동 배정 비중: 숫자(0은 자동 배정 제외) 또는 auto(CPU 수). 사람만 바꾼다
     Weight {
+        name: String,
+        value: String,
+    },
+    /// 머신별 최대 동시 Worker thread 수: 숫자(0~1000), default(기본 3), 또는 unlimited(제한 없음). 사용자와 coordinator가 바꾼다
+    #[command(alias = "limit")]
+    MaxThreads {
         name: String,
         value: String,
     },

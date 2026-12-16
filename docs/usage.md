@@ -141,7 +141,7 @@ host는 프로젝트 하나만 맡으므로 명령의 프로젝트 인자는 생
 | `aaa question list` · `aaa question answer <id> yes` | 확인창 질문 보기·답하기 |
 | `aaa question check <파일>` | 보고서·post 본문의 Questions 형식을 발행 전에 검사 |
 | `aaa project create <p> --goal "…" --repo <경로>[@머신] --thread-profile codex` · `aaa context` | 프로젝트 만들기 · coordinator 요약(할 일·열린 thread·inbox). host는 보관하지 않은 프로젝트 하나만 맡는다: 둘째 만들기는 거부하고(§8.285), 둘 이상이면 다시 띄울 때 시작하지 않고 줄일 목록을 말한다(§8.283). 인스턴스에서는 이름을 생략하면 인스턴스 이름이다(§8.294) |
-| `aaa set <key> <값>` | 설정 값 하나 바꾸기(aaa.toml, 없으면 project.toml: goal·thread_profile·coordinator_profile·max_parallel_threads·auto_resolve_days·repos.add·repos.remove, workspaces.add·remove도 같다) |
+| `aaa set <key> <값>` | 설정 값 하나 바꾸기(aaa.toml, 없으면 project.toml: goal·thread_profile·coordinator_profile·auto_resolve_days·repos.add·repos.remove, workspaces.add·remove도 같다) |
 | `aaa task list` | 할 일 목록(TASKS.md) 읽기: 목록별 task ID(`d-0001`)·제목, 형식 어긋남, task 없는 열린 thread. 웹은 활동 막대 「할 일」(§8.306) |
 | `aaa plan list` · `aaa plan show <저장소> <경로>` · `aaa plan show k-NNNN` · `aaa plan log <저장소> <경로>` | 기획 트리, 문서와 이력을 읽는다. |
 | `aaa plan preview <경로> --base <commit> --output <폴더>` | 현재 worktree의 HEAD와 기준 판에서 검토용 문서와 그림을 새 폴더에 만든다. |
@@ -321,14 +321,14 @@ thread의 착지 도구는 병합 직전에 `aaa landing check`를 같은 인자
 - coordinator는 사용자가 채팅에서 말했을 때만 `--user-request '<사용자 지시>'`와 함께 바꾼다. thread 세션은 바꾸지 못한다.
   값은 host DB에 있어 TASKS.md를 직접 고쳐 켜지 않는다.
 
-host는 사용자·coordinator가 띄운 Worker의 `max_parallel_threads`를 실제 한도로 집행한다.
+host는 머신마다 설정한 최대 동시 Worker thread 수(`aaa machine max-threads <머신> <N|default|unlimited>`, 미설정은 기본 3개, 프로젝트 전체 한도는 없음)를 실제 한도로 집행한다.
 자동화 thread(`automations/*.toml`의 `do.start`)는 이 수와 예약 자리에서 빼고 규칙별 동시 상한(기본 1개)으로 제한한다.
 웹·`aaa context`·`aaa thread list`의 표지는 「자동화 thread」이며 사건·일정 출처는 상세에 보인다. 검토·답 대기·Idle·보고 [완료]에도 자리를 보유하며
-resolve 정리를 마쳐야 반환한다. 한도가 차면 새 기동을 보내지 않는다. 앞 예약의 고정 머신이 끊겼으면 가능한 뒤 예약을 먼저 시작한다.
+resolve 정리를 마쳐야 반환한다. 대상 머신의 한도가 차면 새 기동을 보내지 않는다. 앞 예약의 고정 머신이 끊겼거나 한도가 찼더라도 여유 자리가 있는 다른 머신을 쓰는 뒤 예약은 먼저 시작한다.
 coordinator와 웹이 닫혀도 host가 시작하며, 알려지지 않은 모델·없어진 저장소·첨부 문제·시작 실패는 확인 필요로 남긴다.
 한도가 찬 상태에서 사용자가 직접 시작하려면 웹 「thread로 바로 시작」의 「한도 무시하고 시작」을 누르고 다시 확인한다.
 CLI는 `aaa thread start --from-task d-0001 --link-task --over-limit`로 시작한다. 이미 예약한 task는 예약을 먼저 취소한다.
-강제 시작도 열린 thread 수에 포함하므로 한도 아래로 자리가 날 때까지 예약은 기다린다.
+강제 시작도 해당 머신의 열린 thread 수에 포함하므로 한도 아래로 자리가 날 때까지 예약은 기다린다.
 웹과 CLI 일반 출력에는 강제 시작 여부를 표시하지 않는다. 요청자·시각·지시 근거는 host 재시작 뒤에도 보존하며 `aaa --json thread show`의 `over_limit`에서 확인할 수 있다.
 coordinator는 사용자가 채팅에서 해당 task를 강제 시작하라고 명시한 경우에만 다음처럼 근거를 남긴다.
 
@@ -618,7 +618,7 @@ while IFS=$'\t' read -r id label; do
 done <<< "$models"
 ```
 
-같은 agy 구독으로 한 머신이나 여러 머신에서 worker를 동시에 실행할 수 있다. 동시 실행은 프로젝트의 `max_parallel_threads`를 따른다.
+같은 agy 구독으로 한 머신이나 여러 머신에서 worker를 동시에 실행할 수 있다. 동시 실행은 머신별 동시 thread 한도를 따른다.
 머신의 `agy usage` 조회 항목이 있으면 같은 머신·구독은 조회 카드로 표시한다. 상태줄만 수신한 구독에는 마지막 상태줄 관측이 나온다.
 공급자가 리셋 시각을 주지 않은 소진 창은 시각 미상으로 표시한다.
 

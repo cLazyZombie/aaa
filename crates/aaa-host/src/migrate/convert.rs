@@ -65,6 +65,9 @@ fn setting_note(key: &str) -> Option<&'static str> {
     Some(match key {
         "name" => "aaa 프로젝트는 폴더 이름(slug) 하나다. 표시 이름 없음",
         "paused" | "archived" => "aaa 프로젝트 상태는 host 기록이다: 옮긴 뒤 `aaa project pause|archive`로 정한다",
+        "max_parallel_threads" => {
+            "프로젝트 전체 한도는 없어졌다: 옮긴 뒤 `aaa machine max-threads <머신> <N|default|unlimited>`로 머신마다 정한다"
+        }
         _ => return None,
     })
 }
@@ -379,7 +382,6 @@ pub fn convert(inv: &Inventory, dest: &Dest, now_ms: u64) -> Result<Outcome> {
         match k.as_str() {
             // project.toml에서 같은 이름·같은 뜻이다
             "start_threads"
-            | "max_parallel_threads"
             | "auto_resolve_days"
             | "goal"
             | "thread_profile"
@@ -739,10 +741,7 @@ mod e2e {
         // 같은 이름·같은 뜻인 설정은 project.toml로 옮기고, aaa가 그대로 읽는다
         assert!(std::fs::read_to_string(dir.join("project.toml")).unwrap().starts_with("schema = 1\n"));
         let set = crate::project::ProjectSettings::load(&dir);
-        assert_eq!(
-            (set.goal.as_str(), set.max_parallel_threads, set.start_threads.as_deref(), set.auto_resolve_days),
-            ("배포", 2, Some("auto"), 3)
-        );
+        assert_eq!((set.goal.as_str(), set.start_threads.as_deref(), set.auto_resolve_days), ("배포", Some("auto"), 3));
         assert_eq!((set.thread_profile.as_str(), set.coordinator_profile.as_str()), ("opus", "opus"));
         assert!(!set.nudge && set.mute);
         assert_eq!(
@@ -753,7 +752,7 @@ mod e2e {
             ]
         );
         let not: Vec<&str> = o.settings_not_mapped.iter().map(|(k, _, _)| k.as_str()).collect();
-        assert_eq!(not, ["name"], "{not:?}");
+        assert_eq!(not, ["max_parallel_threads", "name"], "{not:?}");
         assert!(std::fs::read_to_string(dir.join("PROJECT.md")).unwrap().starts_with("# demo\n\n# 지침\n규칙"));
         assert!(dir.join("AGENTS.md").is_file() && dir.join("imported/AGENTS.herdr.md").is_file());
         assert!(dir.join("MEMORY.md").is_file() && !dir.join("decisions.md").exists());

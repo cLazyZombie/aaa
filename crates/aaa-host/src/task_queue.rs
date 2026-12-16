@@ -975,7 +975,9 @@ impl Host {
         }
         let owners =
             if rows.iter().any(|r| r.state == S::Queued) { self.assignable(project).await } else { Vec::new() };
-        let mut capacity_exhausted = false;
+        // 앞 예약이 한도 부족으로 멈춘 머신은 같은 순회의 뒤 예약이 추월하지 못하게 잠근다.
+        // 다른 여유 머신을 쓰는 예약은 그대로 진행한다.
+        let mut exhausted_machines: std::collections::HashSet<String> = std::collections::HashSet::new();
         for row in rows {
             if matches!(row.state, S::Cancelled | S::Finished) {
                 continue;
@@ -1093,17 +1095,6 @@ impl Host {
                 self.queue_status(project, &row.task_id, S::Check, reason)?;
                 continue;
             }
-            // 앞 예약이 자리 부족으로 멈춘 순회에서는 뒤 예약도 기다린다. resolve가 그사이
-            // 자리를 돌려줘도 뒤쪽만 추월하지 않고, 다음 순회에서 차례대로 다시 판정한다.
-            // 이미 기동한 예약의 상태 대조와 내용 검사는 뒤쪽도 계속한다.
-            let open = self.open_worker_threads(project);
-            let limit = self.settings(project).max_parallel_threads;
-            tracing::debug!(project, task = %row.task_id, open, limit, capacity_exhausted, "예약 자리 판정");
-            if capacity_exhausted || open >= limit {
-                capacity_exhausted = true;
-                self.queue_status(project, &row.task_id, S::Queued, "자리 대기")?;
-                continue;
-            }
             let mut a = StartArgs {
                 automatic_workspace: None,
                 start_task: None,
@@ -1125,10 +1116,30 @@ impl Host {
                 attachments: vec![],
                 design: None,
             };
-            if a.machine.is_none() {
+            let usage = self.machine_slot_usage();
+            let machine_has_slot = |name: &str| -> bool {
+                if exhausted_machines.contains(name) {
+                    return false;
+                }
+                let Ok(mid) = self.resolve_machine(Some(name)) else { return false };
+                let (used, limit) =
+                    usage.get(&mid).copied().unwrap_or((0, aaa_proto::MachineThreadLimit::Default.effective()));
+                limit.is_none_or(|cap| used < cap)
+            };
+            if let Some(pinned) = row.machine.as_deref() {
+                if !owners.iter().any(|o| o.machine == pinned && o.connected && o.profiles.contains(&row.profile)) {
+                    self.queue_status(project, &row.task_id, S::Queued, "지정 조건의 머신 연결·모델 가용성 대기")?;
+                    continue;
+                }
+                if !machine_has_slot(pinned) {
+                    exhausted_machines.insert(pinned.to_string());
+                    self.queue_status(project, &row.task_id, S::Queued, "자리 대기")?;
+                    continue;
+                }
+            } else {
                 let workspace = t.repo.as_deref().unwrap_or(tasks::REPO_DIR);
                 a.automatic_workspace = Some(workspace.into());
-                // workspace 허용 → 독점 예약·착지 중 제외 → 열린 thread÷비중(`auto_machine_order`)
+                // workspace 허용 → 독점 예약·착지 중 제외 → 열린 thread÷비중(`auto_machine_order`) → 머신 한도 여유
                 let (order, blocked) = self.auto_machine_order(project, Some(&row.task_id));
                 let mut allowed = Vec::new();
                 for m in order {
@@ -1150,22 +1161,34 @@ impl Host {
                     )?;
                     continue;
                 }
-                a.machine = allowed.into_iter().find(|m| {
-                    owners.iter().any(|o| &o.machine == m && o.connected && o.profiles.contains(&row.profile))
-                        && (t.repo.is_none()
-                            || t.repo.as_deref() == Some(tasks::REPO_DIR)
-                            || self.settings(project).repos.iter().any(|r| {
-                                crate::task_repo::repo_name(&r.path) == t.repo.as_deref()
-                                    && r.machine.as_deref().or(self.machine_order().1.as_deref()) == Some(m.as_str())
-                            }))
-                });
+                let local_machine = self.machine_order().1;
+                let eligible: Vec<String> = allowed
+                    .into_iter()
+                    .filter(|m| {
+                        owners.iter().any(|o| &o.machine == m && o.connected && o.profiles.contains(&row.profile))
+                            && (t.repo.is_none()
+                                || t.repo.as_deref() == Some(tasks::REPO_DIR)
+                                || self.settings(project).repos.iter().any(|r| {
+                                    crate::task_repo::repo_name(&r.path) == t.repo.as_deref()
+                                        && r.machine.as_deref().or(local_machine.as_deref()) == Some(m.as_str())
+                                }))
+                    })
+                    .collect();
+                if eligible.is_empty() {
+                    self.queue_status(project, &row.task_id, S::Queued, "지정 조건의 머신 연결·모델 가용성 대기")?;
+                    continue;
+                }
+                if let Some(pick) = eligible.iter().find(|m| machine_has_slot(m)).cloned() {
+                    a.machine = Some(pick);
+                } else {
+                    for m in eligible {
+                        exhausted_machines.insert(m);
+                    }
+                    self.queue_status(project, &row.task_id, S::Queued, "자리 대기")?;
+                    continue;
+                }
             }
-            if a.machine.as_ref().is_none_or(|m| {
-                !owners.iter().any(|o| &o.machine == m && o.connected && o.profiles.contains(&row.profile))
-            }) {
-                self.queue_status(project, &row.task_id, S::Queued, "지정 조건의 머신 연결·모델 가용성 대기")?;
-                continue;
-            }
+            let chosen_machine = a.machine.clone();
             let prep = async {
                 let (warning, picked) = self.apply_from_task(&mut a, &t.title, Some(&row.approved_block)).await?;
                 if let Some(w) = warning {
@@ -1185,9 +1208,14 @@ impl Host {
                     self.queue_changed(project);
                 }
                 Err(e) => {
-                    // 사전 확인 뒤 직접 기동이 마지막 자리를 선점한 경우에도 같은 차례를 지킨다.
+                    // 사전 확인 뒤 직접 기동이 마지막 자리를 선점한 경우에도 같은 머신의 차례를 지킨다.
                     // 계정·머신 등 다른 start_wait는 뒤 예약의 실제 조건 판정을 막지 않는다.
-                    capacity_exhausted |= e.message.starts_with("start_wait: 프로젝트 실행 한도 ");
+                    if e.message.starts_with("start_wait:")
+                        && e.message.contains("실행 한도")
+                        && let Some(m) = chosen_machine
+                    {
+                        exhausted_machines.insert(m);
+                    }
                     let transient = matches!(e.code, ErrorCode::AgentDisconnected | ErrorCode::Unavailable)
                         || e.message.starts_with("start_wait:");
                     let reason = e.message.strip_prefix("start_wait: ").unwrap_or(&e.message);

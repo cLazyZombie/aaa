@@ -52,7 +52,7 @@ export default async function () {
   const queue = () => aaa("task", "queue").entries.find(q => q.task_id === taskId);
   await step("coordinator 권한과 실행 중 pane 종료 확인", async () => {
     aaa("project", "create", "demo");
-    aaa("project", "set", "demo", "max_parallel_threads", "1");
+    aaa("machine", "max-threads", "labA", "1");
     aaa("machine", "workspaces", "labA", "--allow", "작업 폴더");
     aaa("task", "add", "모델을 바꿀 일", "--profile", "fake", "--repo", "작업 폴더", "--note", "이전 작업 기록");
     taskId = task().id;

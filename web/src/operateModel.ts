@@ -49,9 +49,10 @@ export function unparkWay(o: Pick<UnparkOption, "same" | "conversation" | "repo"
   return `${where} + 새 대화(할 일·이어 하기 요약·마지막 보고)`;
 }
 
-/** 이어 하기의 처음 고른 머신: 보류한 머신, 막혔으면 막히지 않은 첫 머신 */
-export function unparkDefault(options: readonly Pick<UnparkOption, "machine" | "same" | "blocked">[]): string | null {
-  return (options.find((o) => o.same && !o.blocked) ?? options.find((o) => !o.blocked))?.machine ?? null;
+/** 이어 하기의 처음 고른 머신: 보류한 머신(자리 있으면) → 자리 남은 첫 머신 → 막히지 않은 첫 머신 */
+export function unparkDefault(options: readonly Pick<UnparkOption, "machine" | "same" | "blocked" | "open" | "limit">[]): string | null {
+  const hasSlot = (o: Pick<UnparkOption, "blocked" | "open" | "limit">) => !o.blocked && (o.limit == null || o.open < o.limit);
+  return (options.find((o) => o.same && hasSlot(o)) ?? options.find(hasSlot) ?? options.find((o) => o.same && !o.blocked) ?? options.find((o) => !o.blocked))?.machine ?? null;
 }
 
 /** 끝내기 창의 처음 선택: 위험하면(또는 모르면) worktree를 남긴다 */
@@ -99,10 +100,9 @@ export function repoGroups(repos: RepoChoice[], localMachine: string | null): Re
 export { REPO_DIR };
 
 /** 설정 값 하나의 꼴 검사(host `set_in`과 같은 범위). 통과하면 null, 아니면 까닭 */
-export function checkSetting(key: "max_parallel_threads" | "auto_resolve_days", value: string): string | null {
+export function checkSetting(_key: "auto_resolve_days", value: string): string | null {
   const n = Number(value.trim());
-  const lo = key === "max_parallel_threads" ? 1 : 0;
-  return Number.isInteger(n) && n >= lo && n <= 1000 ? null : `${lo}~1000의 수다`;
+  return Number.isInteger(n) && n >= 0 && n <= 1000 ? null : "0~1000의 수다";
 }
 
 /** 사용자가 답할 요청 post의 inbox 항목(host `asks::is_user_request`와 같은 기준): 「답할 것」이 다룬다(plan §8.345) */

@@ -79,6 +79,41 @@ pub struct MachineView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub weight: Option<u32>,
+    /// 이 머신에서 자리를 차지한 Worker thread 수(모든 프로젝트 합산, 자동화·기획 대화·병합 대기·착지 1자리 제외, FRONT_API 1.210)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub worker_threads: Option<u32>,
+    /// 머신별 최대 동시 Worker thread 수(FRONT_API 1.210). 미설정은 기본 3개, `unlimited`는 제한 없음
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub max_threads: Option<MachineThreadLimit>,
+}
+
+/// 머신별 최대 동시 Worker thread 수 기본값(미설정 머신에 적용)
+pub const DEFAULT_MACHINE_MAX_THREADS: u32 = 3;
+
+/// 머신별 최대 동시 Worker thread 수(FRONT_API 1.210). 미설정은 기본 3개다.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum MachineThreadLimit {
+    /// 미설정(기본 3개)
+    #[default]
+    Default,
+    /// 명시한 최대 동시 Worker thread 수(0~1000)
+    Count(u32),
+    /// 제한 없음
+    Unlimited,
+}
+
+impl MachineThreadLimit {
+    /// 실제로 집행하는 최대 동시 Worker thread 수(제한 없음이면 None)
+    pub const fn effective(self) -> Option<u32> {
+        match self {
+            Self::Default => Some(DEFAULT_MACHINE_MAX_THREADS),
+            Self::Count(n) => Some(n),
+            Self::Unlimited => None,
+        }
+    }
 }
 
 /// 머신 독점 예약(FRONT_API 1.148). 주인이 아닌 시작은 그 머신에 자동 배정하지 않고, 그 머신을 지정한 시작은 풀릴 때까지 기다린다

@@ -110,24 +110,19 @@ impl Host {
         };
         // Starting이 ticker에 보이기 전에 소유권을 얻는다. agent의 준비 응답까지 중단된 기동으로 복구하지 않는다.
         let mut _claim = None;
+        let machine_name = self.machine_name(&mid);
         let id = self
             .db
-            .try_thread_insert_admitted(
-                project,
-                None,
-                None,
-                Some(self.settings(project).max_parallel_threads),
-                None,
-                |id| {
-                    _claim = Some(self.claim_thread(project, id).map_err(|e| anyhow::anyhow!(e.message))?);
-                    let mut r = rec.clone();
-                    r.id = id.to_string();
-                    Ok(serde_json::to_string(&r).unwrap())
-                },
-            )
+            .try_thread_insert_admitted(project, None, None, Some(machine_name.as_str()), None, |id| {
+                _claim = Some(self.claim_thread(project, id).map_err(|e| anyhow::anyhow!(e.message))?);
+                let mut r = rec.clone();
+                r.id = id.to_string();
+                Ok(serde_json::to_string(&r).unwrap())
+            })
             .map(|(id, _)| id)
             .map_err(internal)?;
         rec.id = id.clone();
+        self.bump();
         self.db.audit(actor, "thread_adopt", &format!("{project}/{id} pane {pane} @{}", self.machine_name(&mid)));
         let task = if task.trim().is_empty() { DEFAULT_TASK } else { task };
         write_atomic(&dir.join("threads").join(format!("{id}.task.md")), task.as_bytes()).map_err(internal)?;

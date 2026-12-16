@@ -329,7 +329,6 @@ pub struct ProjectSettingsView {
     pub goal: String,
     pub thread_profile: String,
     pub coordinator_profile: String,
-    pub max_parallel_threads: u32,
     pub auto_resolve_days: u32,
     pub nudge: bool,
     pub mute: bool,

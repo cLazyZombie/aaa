@@ -240,3 +240,120 @@ fn transaction_recheck_sees_a_reservation_made_after_the_precheck() {
     check_tx(&c, "m-a", "demo", Some("T1"), 10).unwrap();
     check_tx(&c, "m-a", "demo", None, 100).unwrap();
 }
+
+/// 머신별 동시 thread 한도 계약(t-3059): 미설정은 기본 3, 사용자·coordinator 모두 조정 가능, worker·reader 거부,
+/// 모든 프로젝트 합산으로 머신별 한도를 집행하고 자동 배정은 한도 찬 머신을 뺀다.
+#[tokio::test]
+async fn machine_max_threads_permissions_cross_project_count_and_auto_order() {
+    use aaa_proto::{MachineThreadLimit, SessionInfo, SessionState};
+    let lab = Lab::new();
+    // coordinator pane 등록(coordinator_project_of_actor 판정용)
+    let coord_dir = lab.h.project_dir("demo").unwrap().display().to_string();
+    lab.h.on_session(
+        "m-a",
+        SessionInfo {
+            responsibility: None,
+            id: "coord-pane".into(),
+            name: "demo/coordinator".into(),
+            argv: vec!["claude".into()],
+            cwd: Some(coord_dir),
+            pid: None,
+            started_at_ms: 1,
+            boot_id: "boot".into(),
+            cols: 120,
+            rows: 32,
+            state: SessionState::Running,
+            role: Some(Role::Coordinator),
+            harness: Some("claude".into()),
+            label: None,
+        },
+        false,
+    );
+
+    let view = |name: &str| lab.h.machine_views().into_iter().find(|m| m.name == name).unwrap();
+    assert_eq!(view("mac-a").max_threads, Some(MachineThreadLimit::Default));
+    assert_eq!(view("mac-a").worker_threads, Some(0));
+
+    // worker·reader·일반 세션 pane은 거부
+    let req = |machine: &str, limit| FrontRequest::MachineMaxThreadsSet { machine: machine.into(), limit };
+    for (role, actor) in [
+        (DeviceRole::Reader, "device:viewer"),
+        (DeviceRole::Local, "worker:p"),
+        (DeviceRole::Local, "local:cli@other-pane"),
+    ] {
+        assert_eq!(
+            lab.h.call(role, actor, req("mac-a", MachineThreadLimit::Count(5))).await.unwrap_err().code,
+            ErrorCode::Forbidden,
+            "{actor}"
+        );
+    }
+
+    // coordinator는 올리기·내리기·무제한·기본값 모두 가능
+    lab.h.call(DeviceRole::Local, "local:cli@coord-pane", req("mac-a", MachineThreadLimit::Count(5))).await.unwrap();
+    assert_eq!(view("mac-a").max_threads, Some(MachineThreadLimit::Count(5)));
+    lab.h.call(DeviceRole::Local, "local:cli@coord-pane", req("mac-a", MachineThreadLimit::Unlimited)).await.unwrap();
+    assert_eq!(view("mac-a").max_threads, Some(MachineThreadLimit::Unlimited));
+    lab.h.call(DeviceRole::Local, "local:cli@coord-pane", req("mac-a", MachineThreadLimit::Default)).await.unwrap();
+    assert_eq!(view("mac-a").max_threads, Some(MachineThreadLimit::Default));
+
+    // 사용자(웹 조작 기기·세션 밖 CLI)도 조정 가능, 1001은 거부
+    assert_eq!(
+        lab.h
+            .call(DeviceRole::Controller, "device:owner", req("mac-a", MachineThreadLimit::Count(1001)))
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::BadRequest
+    );
+    lab.h.call(DeviceRole::Controller, "device:owner", req("mac-a", MachineThreadLimit::Count(2))).await.unwrap();
+    lab.h.call(DeviceRole::Local, "local:cli", req("mac-b", MachineThreadLimit::Count(1))).await.unwrap();
+    assert_eq!(view("mac-a").max_threads, Some(MachineThreadLimit::Count(2)));
+    assert_eq!(view("mac-b").max_threads, Some(MachineThreadLimit::Count(1)));
+
+    // demo + other 두 프로젝트의 thread가 같은 머신 mac-a 한도(2)를 함께 쓴다
+    lab.thread("m-a");
+    lab.h
+        .db
+        .thread_insert_admitted("other", None, None, Some("mac-a"), None, |id| {
+            let mut r =
+                ThreadRec::starting("other", "다른 프로젝트", "m-a", "claude", Role::Worker, ThreadKind::Dir, 1);
+            r.id = id.into();
+            r.status = ThreadStatus::Open;
+            serde_json::to_string(&r).unwrap()
+        })
+        .unwrap();
+    assert_eq!(view("mac-a").worker_threads, Some(2));
+    assert_eq!(view("mac-b").worker_threads, Some(0));
+
+    // mac-a는 2/2로 막히고, mac-b는 0/1로 열린다
+    let denied = lab
+        .h
+        .db
+        .thread_insert_admitted("demo", None, None, Some("mac-a"), None, |id| {
+            let mut r = ThreadRec::starting("demo", "초과", "m-a", "claude", Role::Worker, ThreadKind::Dir, 1);
+            r.id = id.into();
+            serde_json::to_string(&r).unwrap()
+        })
+        .unwrap_err();
+    assert!(denied.to_string().contains("mac-a 실행 한도 2"), "{denied}");
+
+    // 자동 배정은 한도 찬 mac-a를 빼고 mac-b를 고른다
+    let (avail, blocked, full) = lab.h.auto_worker_machine_order("demo", None);
+    assert_eq!(avail, vec!["mac-b"]);
+    assert_eq!(full, vec!["mac-a"]);
+    assert!(blocked.iter().any(|b| b.contains("mac-a 한도 참(2/2)")), "{blocked:?}");
+
+    // 무제한으로 풀면 mac-a도 다시 자동 배정 후보와 선점에 들어온다
+    lab.h.call(DeviceRole::Local, "local:cli", req("mac-a", MachineThreadLimit::Unlimited)).await.unwrap();
+    let (avail, _, full) = lab.h.auto_worker_machine_order("demo", None);
+    assert!(avail.contains(&"mac-a".to_string()) && full.is_empty(), "{avail:?} / {full:?}");
+    lab.h
+        .db
+        .thread_insert_admitted("demo", None, None, Some("mac-a"), None, |id| {
+            let mut r = ThreadRec::starting("demo", "무제한 통과", "m-a", "claude", Role::Worker, ThreadKind::Dir, 1);
+            r.id = id.into();
+            serde_json::to_string(&r).unwrap()
+        })
+        .unwrap();
+    assert_eq!(view("mac-a").worker_threads, Some(3));
+}

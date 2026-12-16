@@ -13,11 +13,11 @@ impl Db {
         project: &str,
         key: Option<&str>,
         admission: Option<&StartAdmission>,
-        limit: Option<u32>,
+        limit_machine_name: Option<&str>,
         reservation: Option<(&str, &str)>,
         make: impl FnOnce(&str) -> Result<String>,
     ) -> Result<(String, bool)> {
-        self.thread_insert_transaction(project, key, admission, limit, reservation, |_, id| make(id))
+        self.thread_insert_transaction(project, key, admission, limit_machine_name, reservation, |_, id| make(id))
     }
 
     /// 계정 선택·공유 잔량 예약도 thread 선점과 같은 transaction에서 확정한다.
@@ -27,7 +27,7 @@ impl Db {
         project: &str,
         key: Option<&str>,
         admission: Option<&StartAdmission>,
-        limit: Option<u32>,
+        limit_machine_name: Option<&str>,
         reservation: Option<(&str, &str)>,
         make: impl FnOnce(&Connection, &str) -> Result<String>,
     ) -> Result<(String, bool)> {
@@ -49,13 +49,17 @@ impl Db {
         let next = max.unwrap_or(0).checked_add(1).ok_or_else(|| anyhow::anyhow!("thread 번호를 다 썼다"))?;
         let id = format!("t-{next:04}");
         let text = make(&tx, &id)?;
-        if let Some(limit) = limit
-            && serde_json::from_str::<crate::orch::ThreadRec>(&text)?.automation.is_none()
-        {
-            anyhow::ensure!(
-                task_queue::slots(&tx, project, None)? < limit,
-                "start_wait: 프로젝트 실행 한도 {limit}. `aaa task reserve`로 예약한다"
-            );
+        if let Some(machine_name) = limit_machine_name {
+            let rec: crate::orch::ThreadRec = serde_json::from_str(&text)?;
+            if rec.automation.is_none()
+                && !rec.chat_only()
+                && let Some(limit) = crate::machine_reserve::max_threads_tx(&tx, &rec.machine_id)?.effective()
+            {
+                anyhow::ensure!(
+                    task_queue::machine_slots(&tx, &rec.machine_id, None)? < limit,
+                    "start_wait: {machine_name} 실행 한도 {limit}. `aaa task reserve`로 예약한다"
+                );
+            }
         }
         tx.execute(
             "INSERT INTO threads(project,id,status,data,updated_at) VALUES(?1,?2,'starting',?3,?4)",

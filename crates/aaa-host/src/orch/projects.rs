@@ -274,18 +274,6 @@ impl Host {
             self.check_profile_allowed(project, &value)?;
         }
         // 있는 쪽 파일에 쓴다(aaa.toml, 없으면 project.toml. plan §8.288)
-        if key == "max_parallel_threads"
-            && value
-                .parse::<u32>()
-                .inspect_err(|error| aaa_common::diagnostic::observe(error, "성공 여부만 쓰는 분기의 하위 오류"))
-                .is_ok_and(|n| n > self.settings(project).max_parallel_threads)
-            && self.coordinator_project_of_actor(actor).as_deref() == Some(project)
-        {
-            return Err(err(
-                ErrorCode::Forbidden,
-                "coordinator는 실행 한도를 올려 우회하지 않는다. 사용자가 직접 설정한다",
-            ));
-        }
         let path = aaa_config::project_settings_file(&dir);
         let _guard = PROJECT_TOML.lock().unwrap();
         let text = std::fs::read_to_string(&path).unwrap_or_else(|_| "schema = 1\n".into());
@@ -312,7 +300,6 @@ impl Host {
             goal: s.goal,
             thread_profile: s.thread_profile,
             coordinator_profile: s.coordinator_profile,
-            max_parallel_threads: s.max_parallel_threads,
             auto_resolve_days: s.auto_resolve_days,
             nudge: s.nudge,
             mute: s.mute,

@@ -702,6 +702,11 @@ pub enum FrontRequest {
         machine: String,
         weight: Option<u32>,
     },
+    /// FRONT_API 1.210. 머신별 최대 동시 Worker thread 수(사용자·coordinator). Default는 기본 3개, Unlimited는 제한 없음
+    MachineMaxThreadsSet {
+        machine: String,
+        limit: crate::MachineThreadLimit,
+    },
     /// pairing 코드를 만든다. 아직 쓰지 않은 앞 코드는 버린다(herdr-web-ui `startPairing`). 웹 기기는 controller 코드만(D6)
     WebPair {
         role: DeviceRole,
@@ -817,7 +822,7 @@ pub enum FrontRequest {
         name: Option<String>,
     },
     ThreadStart {
-        /// FRONT_API 1.98. 사용자가 명시한 시작만 프로젝트 실행 한도를 넘길 수 있다.
+        /// FRONT_API 1.98. 사용자가 명시한 시작만 머신 실행 한도를 넘길 수 있다.
         #[serde(default)]
         #[ts(optional, as = "Option<bool>")]
         over_limit: bool,

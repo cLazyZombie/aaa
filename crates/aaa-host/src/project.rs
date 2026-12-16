@@ -43,8 +43,6 @@ pub(crate) struct ProjectSettings {
     /// `aaa project open`이 coordinator를 띄우는 profile(herdr-projects `coordinator_profile`). 비면 host.toml
     /// `[defaults] coordinator_profile`, 그다음 `claude`
     pub coordinator_profile: String,
-    /// 열린 thread가 이만큼이면 `thread start`가 경고한다. 거부하지 않는다(coordinator가 지키는 규칙).
-    pub max_parallel_threads: u32,
     /// `Idle`로 이만큼(일) 지난 thread를 마지막 사본 뒤 resolve한다. 0이면 하지 않는다.
     pub auto_resolve_days: u32,
     /// 옛 자리 `start_threads`(propose·auto, 잘못된 값은 없는 것)
@@ -68,7 +66,6 @@ impl Default for ProjectSettings {
             repos: Vec::new(),
             thread_profile: String::new(),
             coordinator_profile: String::new(),
-            max_parallel_threads: 10,
             auto_resolve_days: 7,
             start_threads: None,
             trust_screens: None,
@@ -152,7 +149,6 @@ impl ProjectSettings {
             repos,
             thread_profile: s("thread_profile").unwrap_or_default(),
             coordinator_profile: s("coordinator_profile").unwrap_or_default(),
-            max_parallel_threads: n("max_parallel_threads", d.max_parallel_threads),
             auto_resolve_days: n("auto_resolve_days", d.auto_resolve_days),
             start_threads,
             trust_screens,
@@ -165,11 +161,10 @@ impl ProjectSettings {
 
 /// `aaa project set`이 받는 key와 값(herdr-projects `settings::KEYS`에서 aaa가 읽는 것만: 이름은 폴더 이름이라
 /// `project rename`)
-pub(crate) const KEYS: [(&str, &str); 9] = [
+pub(crate) const KEYS: [(&str, &str); 8] = [
     ("goal", "글"),
     ("thread_profile", "profile 이름"),
     ("coordinator_profile", "profile 이름"),
-    ("max_parallel_threads", "1~1000"),
     ("auto_resolve_days", "0~1000(0 = 하지 않음)"),
     ("repos.add", "PATH 또는 PATH@MACHINE"),
     ("repos.remove", "PATH 또는 PATH@MACHINE"),
@@ -259,7 +254,12 @@ pub(crate) fn set_in_table(text: &str, key: &str, value: &str, repos: &str) -> R
             aaa_config::profile_edit::validate_name(value)?;
             doc[key] = toml_edit::value(value);
         }
-        "max_parallel_threads" => doc[key] = toml_edit::value(number(1)?),
+        "max_parallel_threads" => {
+            return Err(
+                "프로젝트 전체 max_parallel_threads는 없어졌다. 머신별 동시 thread 한도는 `aaa machine max-threads <머신> <N|default|unlimited>`로 설정한다"
+                    .into(),
+            );
+        }
         "auto_resolve_days" => doc[key] = toml_edit::value(number(0)?),
         "repos.add" | "repos.remove" => {
             let want = parse_repo_arg(value);
@@ -426,8 +426,7 @@ mod tests {
         let s = ProjectSettings::from_table(&t);
         assert_eq!(s.goal, "웹을 빠르게");
         assert_eq!(s.thread_profile, "opus");
-        // 잘못된 값은 그 key만 기본값
-        assert_eq!(s.max_parallel_threads, 10);
+        // 옛 max_parallel_threads 키는 오류 없이 무시하고 잘못된 값은 그 key만 기본값
         assert_eq!(s.trust_screens, None);
         assert_eq!((s.auto_resolve_days, s.start_threads.as_deref()), (0, Some("auto")));
         assert!(!s.mute);
@@ -453,9 +452,9 @@ mod tests {
         );
         let t = set_in(&t, "repos.add", "/work/lib@mac-b").unwrap();
         let t = set_in(&t, "thread_profile", "opus").unwrap();
-        let t = set_in(&t, "max_parallel_threads", "3").unwrap();
+        assert!(set_in(&t, "max_parallel_threads", "3").unwrap_err().contains("aaa machine max-threads"));
         let s = ProjectSettings::from_table(&t.parse().unwrap());
-        assert_eq!((s.goal.as_str(), s.thread_profile.as_str(), s.max_parallel_threads), ("웹을 빠르게", "opus", 3));
+        assert_eq!((s.goal.as_str(), s.thread_profile.as_str()), ("웹을 빠르게", "opus"));
         assert_eq!(
             s.repos,
             vec![
@@ -509,16 +508,16 @@ mod tests {
         assert_eq!((s.goal.as_str(), s.repos), ("새 목표", vec![Repo { path: "/work/app".into(), machine: None }]));
         h.project_set("demo", "repos.add", "/work/lib@mac-b", "test").unwrap();
         h.project_set("demo", "workspaces.remove", "/work/app", "test").unwrap();
-        h.project_set("demo", "max_parallel_threads", "3", "test").unwrap();
+        h.project_set("demo", "auto_resolve_days", "3", "test").unwrap();
         let new = std::fs::read_to_string(dir.join("aaa.toml")).unwrap();
         assert!(
             new.contains("[[workspaces]]\npath = \"/work/lib\"\nmachine = \"mac-b\"") && !new.contains("repos"),
             "{new}"
         );
         let s = h.settings("demo");
-        assert_eq!((s.repos.len(), s.max_parallel_threads), (1, 3));
+        assert_eq!((s.repos.len(), s.auto_resolve_days), (1, 3));
         let old = std::fs::read_to_string(dir.join("project.toml")).unwrap();
-        assert!(old.contains("옛 목표") && !old.contains("max_parallel_threads"), "project.toml은 그대로: {old}");
+        assert!(old.contains("옛 목표") && !old.contains("auto_resolve_days"), "project.toml은 그대로: {old}");
         // aaa.toml에 옛 이름 [[repos]]가 있으면 그것을 고친다
         let t = set_in_table("[[repos]]\npath = \"/a\"\n", "repos.add", "/b", "workspaces").unwrap();
         assert!(t.contains("[[repos]]\npath = \"/b\"") && !t.contains("workspaces"), "{t}");
@@ -585,13 +584,13 @@ mod tests {
         h.project_create("demo", Default::default(), "test").unwrap();
         h.project_set("demo", "repos.add", "/work/app@mac-a", "test").unwrap();
         h.project_set("demo", "repos.add", "/work/lib@mac-b", "test").unwrap();
-        h.project_set("demo", "max_parallel_threads", "4", "test").unwrap();
+        h.project_set("demo", "auto_resolve_days", "4", "test").unwrap();
         let aaa_proto::FrontResponse::ProjectSettings(v) =
             h.project_repo_edit("demo", "/work/app@mac-a", "/work/web@mac-a", "test").unwrap()
         else {
             panic!("설정 응답")
         };
-        assert_eq!((v.file.as_str(), v.max_parallel_threads, v.nudge), ("project.toml", 4, true));
+        assert_eq!((v.file.as_str(), v.auto_resolve_days, v.nudge), ("project.toml", 4, true));
         assert_eq!(
             v.repos.iter().map(|r| format!("{}@{}", r.path, r.machine.as_deref().unwrap_or(""))).collect::<Vec<_>>(),
             vec!["/work/web@mac-a", "/work/lib@mac-b"]

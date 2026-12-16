@@ -39,9 +39,10 @@ describe("운영 화면", () => {
     assert.match(unparkWay({ same: true, conversation: "new" }, true), /같은 자리에서 새 대화/);
     assert.match(unparkWay({ same: false, conversation: "new", repo: "/r" }, true), /push된 branch로 새 worktree/);
     assert.match(unparkWay({ same: false, conversation: "new" }, false), /새 작업 폴더/);
-    const a = { machine: "mac-a", same: true, blocked: undefined };
-    const b = { machine: "mac-b", same: false, blocked: undefined };
+    const a = { machine: "mac-a", same: true, blocked: undefined, open: 1, limit: 3 };
+    const b = { machine: "mac-b", same: false, blocked: undefined, open: 0, limit: 3 };
     assert.equal(unparkDefault([b, a]), "mac-a");
+    assert.equal(unparkDefault([b, { ...a, open: 3, limit: 3 }]), "mac-b");
     assert.equal(unparkDefault([b, { ...a, blocked: "끊김" }]), "mac-b");
     assert.equal(unparkDefault([{ ...b, blocked: "push" }, { ...a, blocked: "끊김" }]), null);
   });
@@ -66,9 +67,8 @@ describe("운영 화면", () => {
     assert.deepEqual(g.map((x) => [x.name, x.rows.map((r) => r.machine)]), [["app", ["mac-a", "mac-b"]], ["lib", ["win-a"]]]);
   });
   it("숫자 설정은 host와 같은 범위다", () => {
-    assert.equal(checkSetting("max_parallel_threads", "0"), "1~1000의 수다");
-    assert.equal(checkSetting("max_parallel_threads", "1"), null);
     assert.equal(checkSetting("auto_resolve_days", "0"), null);
+    assert.equal(checkSetting("auto_resolve_days", "-1"), "0~1000의 수다");
     assert.equal(checkSetting("auto_resolve_days", "1001"), "0~1000의 수다");
     assert.equal(checkSetting("auto_resolve_days", "2.5"), "0~1000의 수다");
   });

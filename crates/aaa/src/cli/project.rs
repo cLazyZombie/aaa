@@ -38,7 +38,7 @@ pub(super) enum ProjectCmd {
         new: bool,
     },
     /// project.toml 값 하나를 바꾼다(herdr-projects `set`): goal, thread_profile, coordinator_profile,
-    /// max_parallel_threads, auto_resolve_days, repos.add, repos.remove, nudge, mute
+    /// auto_resolve_days, repos.add, repos.remove, nudge, mute
     Set { project: String, key: String, value: String },
     /// 지금 설정 값(`set`이 고치는 key 모두, 잘못된 값은 host가 쓰는 기본값으로)
     Show { project: String },
