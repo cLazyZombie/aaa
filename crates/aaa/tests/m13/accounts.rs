@@ -160,9 +160,15 @@ impl Upstream {
 impl Drop for Upstream {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        let _ = TcpStream::connect(&self.addr);
-        if let Some(j) = self.join.take() {
-            j.join().unwrap();
+        // 깨우기 연결이 거부되면(예: 제한된 환경) accept 스레드가 끝나지 않으므로 무한 대기를 피한다.
+        if TcpStream::connect(&self.addr).is_ok()
+            && let Some(j) = self.join.take()
+        {
+            if std::thread::panicking() {
+                let _ = j.join();
+            } else {
+                j.join().unwrap();
+            }
         }
     }
 }
@@ -310,6 +316,8 @@ fn account_credentials_parallel_refresh_and_all_records_are_redacted() {
         w.h.ok(&["account", "pool", "remove", account]);
     }
     w.h.ok(&["account", "default", "codex", "work"]);
+    // 이 시험은 labA에 열린 Codex 2개와 동시 Claude 4개(합계 6개)를 띄워 병렬 인증 전달과 비노출을 검증한다.
+    w.h.ok(&["machine", "max-threads", "labA", "6"]);
     let task = w.task("task.txt", "인증 실험실에서 기다린다");
     let mut jobs = vec![];
     for machine in ["labA", "labA", "labB", "labB"] {
