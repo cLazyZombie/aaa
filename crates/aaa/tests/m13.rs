@@ -3175,6 +3175,8 @@ fn task_edit_keeps_bytes_conflicts_and_logs() {
 #[test]
 fn task_thread_link_and_auto_clean() {
     let w = report_shell_world();
+    // 이 시험은 labA에 4개 thread를 동시에 띄워 할 일 연결과 자동 정리를 검증한다.
+    w.h.ok(&["machine", "max-threads", "labA", "4"]);
     let file = w.projects.join("demo/TASKS.md");
     let read = || std::fs::read_to_string(&file).unwrap();
     std::fs::write(

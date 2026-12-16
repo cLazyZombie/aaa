@@ -112,7 +112,11 @@ async function check(engine, width) {
   } finally { await page.context().close(); }
 }
 export default async function () {
-  await step("Codex 이미지 계정 실험실", async () => { aaa("project", "create", "demo"); });
+  await step("Codex 이미지 계정 실험실", async () => {
+    aaa("project", "create", "demo");
+    // 이 시험은 Chromium·WebKit·휴대폰 3단계에서 각 2개(합계 6개) thread를 띄운다.
+    aaa("machine", "max-threads", "labA", "6");
+  });
   await step("Chromium Codex 결과 불명 확인·정리·이름 변경", () => check(browser, 1280));
   await step("WebKit Codex 결과 불명 확인·정리·이름 변경", async () => { const wk = await webkit.launch(); try { await check(wk, 1280); } finally { await wk.close(); } });
   await step("휴대폰 Codex 결과 불명 확인·정리·이름 변경", async () => { const wk = await webkit.launch(); try { await check(wk, 390); } finally { await wk.close(); } });

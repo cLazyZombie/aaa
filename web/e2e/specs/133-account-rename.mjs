@@ -133,6 +133,8 @@ async function check(engine, width) {
 export default async function () {
   await step("이름 변경 실험실 준비", async () => {
     if (!aaa("project", "list").projects.some(p => p.name === "demo")) aaa("project", "create", "demo");
+    // 이 시험은 PC Chromium·Mac WebKit·휴대폰 WebKit 3단계에서 각 2개(합계 6개) thread를 띄운다.
+    aaa("machine", "max-threads", "labA", "6");
     for (const name of ["alpha", "bravo", "charlie"]) register(name);
   });
   await step("PC Chromium 실행 중 이름 변경과 입력 아래 오류", async () => { await check(browser, 1280); });
