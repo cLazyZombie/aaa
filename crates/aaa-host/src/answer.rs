@@ -17,7 +17,7 @@ use aaa_proto::{
     ThreadView,
 };
 
-use crate::answer_delivery::{AnswerTarget, CardSend};
+use crate::answer_delivery::{CardRestart, CardSend};
 use crate::orch::{RestartRequest, ThreadRec};
 use crate::{Host, err};
 
@@ -198,9 +198,6 @@ impl Host {
         } else {
             false
         };
-        if restart {
-            self.check_implementation_restart(&rec, report_hash).await?;
-        }
         // 답에 붙인 그림: 자리를 잡기 전에 thread 머신으로 넘긴다(못 넘기면 답을 기록하지 않고 거절한다). 같은 내용은 같은 이름이라
         // 다시 답해도 덮어쓸 뿐이다
         let images = upload_refs(&message);
@@ -225,13 +222,28 @@ impl Host {
         };
         let answer_preview = preview(&rec.questions, &answer);
         let question_ids = rec.questions.iter().filter_map(|q| q.id.as_deref()).collect::<Vec<_>>().join(" ");
-        let target = if restart {
+        let mut target = self.answer_target(&rec, report_hash, answer.at_ms)?;
+        let mut wait_for_restart = false;
+        if restart {
+            if let Some(old) = &rec.question_answer {
+                return Err(err(ErrorCode::BadRequest, format!("이미 답함({}): {}", old.by, old.summary)));
+            }
             let model = answer.implementation_model.as_ref().unwrap();
+            let card = CardRestart::Initial(report_hash.into());
             self.audit_model_answer(actor, &rec, report_hash, model, &answer);
-            Box::pin(self.restart_for_implementation_answer(&rec, report_hash, &answer, model, actor)).await?
-        } else {
-            self.answer_target(&rec, report_hash, answer.at_ms)?
-        };
+            if Box::pin(self.restart_for_implementation_answer(&rec, model, actor, card)).await? {
+                let resumed = self.load(project, id)?;
+                if resumed.profile != model.profile || !target.same_report(&resumed) {
+                    return Err(err(ErrorCode::Conflict, "재시작 뒤 모델이나 질문이 달라졌다. 작업 상태를 확인한다"));
+                }
+                target = self
+                    .restarted_answer_target(&resumed, report_hash, answer.at_ms)
+                    .await
+                    .map_err(|e| self.implementation_delivery_error(&rec, true, e))?;
+            } else {
+                wait_for_restart = true;
+            }
+        }
         // 자리를 먼저 잡는다: 두 기기가 함께 눌러도 한 번만 보낸다
         let mut taken: Option<QuestionAnswerView> = None;
         let mut claimed = false;
@@ -260,8 +272,10 @@ impl Host {
         if !restart && let Some(model) = &answer.implementation_model {
             self.audit_model_answer(actor, &rec, report_hash, model, &answer);
         }
-        let result = self
-            .thread_message_inner(
+        let result = if wait_for_restart {
+            self.defer_implementation_restart(&rec, &target, to_thread, &to_inbox, actor)
+        } else {
+            self.thread_message_inner(
                 project,
                 id,
                 to_thread,
@@ -269,7 +283,8 @@ impl Host {
                 actor,
                 crate::answer_delivery::MessageOrigin::Card(CardSend::Initial(&target, &to_inbox)),
             )
-            .await;
+            .await
+        };
         let delivery = match result {
             Ok(delivery) => delivery,
             Err(e) => {
@@ -324,32 +339,26 @@ impl Host {
         );
     }
 
-    async fn restart_for_implementation_answer(
+    pub(crate) async fn restart_for_implementation_answer(
         self: &Arc<Self>,
         rec: &ThreadRec,
-        report: &str,
-        answer: &QuestionAnswerView,
         model: &ImplementationModel,
         actor: &str,
-    ) -> Result<AnswerTarget, ErrorBody> {
+        card: CardRestart,
+    ) -> Result<bool, ErrorBody> {
+        if !self.check_implementation_restart(rec, &card).await? {
+            return Ok(false);
+        }
+        let report = card.report();
         let options = RestartRequest {
             resume: true,
             profile: Some(model.profile.clone()),
             user_request: Some(format!("웹 구현 결정 {} · 보고 {report}", model.question)),
             stop_running: true,
         };
-        Box::pin(self.thread_restart_requested_claimed(&rec.project, &rec.id, options, actor, Some(report.into())))
+        Box::pin(self.thread_restart_requested_claimed(&rec.project, &rec.id, options, actor, Some(card)))
             .await
-            .map_err(|e| self.implementation_delivery_error(rec, true, e))?;
-        let resumed = self.load(&rec.project, &rec.id)?;
-        if resumed.profile != model.profile
-            || resumed.report_hash != rec.report_hash
-            || resumed.report_changed_ms != rec.report_changed_ms
-        {
-            return Err(err(ErrorCode::Conflict, "재시작 뒤 모델이나 질문이 달라졌다. 작업 상태를 확인한다"));
-        }
-        self.restarted_answer_target(&resumed, report, answer.at_ms)
-            .await
+            .map(|view| view.is_some())
             .map_err(|e| self.implementation_delivery_error(rec, true, e))
     }
 

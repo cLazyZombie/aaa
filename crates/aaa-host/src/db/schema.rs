@@ -83,7 +83,7 @@ impl Db {
                id TEXT PRIMARY KEY, project TEXT NOT NULL, thread TEXT NOT NULL, state TEXT NOT NULL, data TEXT NOT NULL,
                created_at INTEGER NOT NULL, coordinator_instruction INTEGER NOT NULL DEFAULT 0);
              CREATE INDEX IF NOT EXISTS messages_answer_waiting ON messages(project,created_at,id) WHERE state='answer_waiting';
-             CREATE INDEX IF NOT EXISTS messages_waiting ON messages(project,created_at) WHERE state IN ('answer_waiting','message_waiting');
+             CREATE INDEX IF NOT EXISTS messages_pending ON messages(project,created_at) WHERE state IN ('answer_waiting','answer_restart','message_waiting');
              CREATE TABLE IF NOT EXISTS inbox(
                id TEXT PRIMARY KEY, project TEXT NOT NULL, kind TEXT NOT NULL, subject TEXT NOT NULL, event TEXT NOT NULL,
                done INTEGER NOT NULL DEFAULT 0, done_at INTEGER, created_at INTEGER NOT NULL, data TEXT NOT NULL);
