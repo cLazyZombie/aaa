@@ -234,7 +234,7 @@ function UnparkDialog({ t, onClose }: { t: ThreadView; onClose: () => void }) {
     };
   }, [t.project, t.id]);
   const chosen = p?.options.find((o) => o.machine === pick) ?? null;
-  const full = p !== null && p.open >= p.limit;
+  const full = chosen !== null && chosen.limit != null && chosen.open >= chosen.limit;
   const run = async () => {
     if (!chosen) return;
     setBusy(true);
@@ -280,6 +280,8 @@ function UnparkDialog({ t, onClose }: { t: ThreadView; onClose: () => void }) {
                 <span>
                   <strong>{o.machine}</strong>
                   {o.same && " (보류한 머신)"}
+                  {" · "}
+                  {o.open}/{o.limit == null ? "무제한" : o.limit}
                 </span>
                 <span className="unpark-way">{o.blocked ? `불가: ${o.blocked}` : unparkWay(o, t.thread_kind === "worktree")}</span>
                 {!o.blocked && !o.same && o.repo && <span className="unpark-way mono">{o.repo}</span>}
@@ -288,9 +290,9 @@ function UnparkDialog({ t, onClose }: { t: ThreadView; onClose: () => void }) {
           ))}
         </fieldset>
       )}
-      {p && (
+      {p && chosen && (
         <p className={full ? "op-warn" : "op-muted"} data-testid="unpark-slots">
-          열린 thread {p.open}/{p.limit}
+          {chosen.machine} 열린 thread {chosen.open}/{chosen.limit == null ? "무제한" : chosen.limit}
           {full && " · 실행 한도가 찼다: 자리가 나야 이어 한다"}
         </p>
       )}

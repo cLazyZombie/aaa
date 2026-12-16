@@ -112,7 +112,7 @@ log="account-original history-$history
 #[test]
 fn park_returns_the_slot_and_unpark_resumes_the_same_conversation() {
     let w = world_with("auto_resolve_day_secs = 1\n");
-    w.h.ok(&["project", "set", "demo", "max_parallel_threads", "1"]);
+    w.h.ok(&["machine", "max-threads", "labA", "1"]);
     w.h.ok(&["project", "set", "demo", "auto_resolve_days", "1"]);
     let v = w.start(&[
         "--title",
@@ -238,7 +238,7 @@ fn park_returns_the_slot_and_unpark_resumes_the_same_conversation() {
     w.h.ticks(2);
     assert_eq!(w.show(&id)["status"], "parked", "보류는 auto-resolve하지 않는다");
 
-    w.h.ok(&["project", "set", "demo", "max_parallel_threads", "3"]);
+    w.h.ok(&["machine", "max-threads", "labA", "3"]);
     let back = w.h.ok(&["thread", "unpark", "demo", &id]);
     assert_eq!(back["status"], "open", "{back}");
     assert!(back["park"].is_null(), "{back}");

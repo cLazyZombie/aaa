@@ -343,13 +343,14 @@ impl Host {
         // commit→claim 사이에 ticker가 새 행을 중단된 기동으로 처리할 수 없다.
         let mut guard = None;
         let mut claim_error = None;
+        let machine_name = self.machine_name(&mid);
         let inserted = self
             .db
             .thread_insert_transaction(
                 &a.project,
                 pool_key.as_deref().or_else(|| origin.map(|o| o.key.as_str())),
                 origin.map(|o| &o.admission),
-                (a.over_limit.is_none() && a.design.is_none()).then(|| self.settings(&a.project).max_parallel_threads),
+                (a.over_limit.is_none() && a.design.is_none()).then_some(machine_name.as_str()),
                 a.reservation.as_ref().map(|(id, b)| (id.as_str(), b.as_str())),
                 |tx, id| {
                     if a.machine_override.is_none() {
@@ -465,6 +466,7 @@ impl Host {
         }
         let brief = self.brief(&dir, &rec, &a.task, false);
         // 세션이 생기기 전에도 웹·coordinator가 준비 중인 thread를 볼 수 있어야 한다.
+        self.bump();
         aaa_common::diagnostic::ignored(
             self.thread_events.send(self.thread_view(&rec)),
             "수신자가 끝난 뒤에도 현재 작업은 마친다",
@@ -507,9 +509,10 @@ impl Host {
         Ok(view)
     }
 
-    /// 자동화·병합 대기와 착지 한 자리를 뺀다. DB 기동 선점·예약도 같은 계산을 쓴다.
-    pub(crate) fn open_worker_threads(&self, project: &str) -> u32 {
-        self.db.worker_slots(project).unwrap_or(u32::MAX)
+    /// 머신 하나의 열린 Worker thread 수(모든 프로젝트 합산, 자동화·기획 대화·병합 대기·착지 한 자리를 뺀다).
+    #[cfg(test)]
+    pub(crate) fn open_worker_threads_on_machine(&self, mid: &str) -> u32 {
+        self.db.worker_slots_on_machine(mid).unwrap_or(u32::MAX)
     }
 
     pub(crate) async fn screen_lines(&self, mid: &str, pane: &str) -> Option<Vec<String>> {

@@ -1,19 +1,22 @@
 //! 예약 변경·기동 선점은 같은 SQLite 잠금/트랜잭션을 쓴다.
+use std::collections::HashMap;
+
 use super::*;
 use aaa_proto::{ArchivedTask, QueueState, TaskReservation};
 
-pub(crate) fn slots(tx: &Connection, project: &str, except: Option<&str>) -> Result<u32> {
-    let mut st = tx.prepare("SELECT id,data FROM threads WHERE project=?1")?;
-    let rows = st.query_map([project], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+/// 머신 하나에서 자리를 차지한 Worker thread 수(모든 프로젝트 합산, 자동화·기획 대화·병합 대기 제외, 착지 1자리 제외).
+pub(crate) fn machine_slots(tx: &Connection, mid: &str, except: Option<(&str, &str)>) -> Result<u32> {
+    let mut st = tx.prepare("SELECT project,id,data FROM threads")?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?;
     let mut count = 0;
     let mut landing = false;
     for row in rows {
-        let (id, text) = row?;
-        if except == Some(id.as_str()) {
+        let (project, id, text) = row?;
+        if except == Some((project.as_str(), id.as_str())) {
             continue;
         }
         let r: crate::orch::ThreadRec = serde_json::from_str(&text)?;
-        if r.holds_worker_slot() {
+        if r.machine_id == mid && r.holds_worker_slot() {
             count += 1;
             landing |= r.execution_stage() == Some(aaa_proto::ThreadStage::Landing);
         }
@@ -22,9 +25,32 @@ pub(crate) fn slots(tx: &Connection, project: &str, except: Option<&str>) -> Res
     Ok(count - u32::from(landing))
 }
 
+/// 모든 머신의 현재 Worker thread 자리 수(`machine_id` → 수).
+pub(crate) fn all_machine_slots(tx: &Connection) -> Result<HashMap<String, u32>> {
+    let mut st = tx.prepare("SELECT data FROM threads")?;
+    let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+    let mut counts: HashMap<String, (u32, bool)> = HashMap::new();
+    for row in rows {
+        let text = row?;
+        let r: crate::orch::ThreadRec = serde_json::from_str(&text)?;
+        if r.holds_worker_slot() {
+            let landing = r.execution_stage() == Some(aaa_proto::ThreadStage::Landing);
+            let entry = counts.entry(r.machine_id).or_default();
+            entry.0 += 1;
+            entry.1 |= landing;
+        }
+    }
+    Ok(counts.into_iter().map(|(mid, (count, landing))| (mid, count - u32::from(landing))).collect())
+}
+
 impl Db {
-    pub(crate) fn worker_slots(&self, project: &str) -> Result<u32> {
-        slots(&self.conn.lock().unwrap(), project, None)
+    #[cfg(test)]
+    pub(crate) fn worker_slots_on_machine(&self, mid: &str) -> Result<u32> {
+        machine_slots(&self.conn.lock().unwrap(), mid, None)
+    }
+
+    pub(crate) fn all_machine_worker_slots(&self) -> Result<HashMap<String, u32>> {
+        all_machine_slots(&self.conn.lock().unwrap())
     }
 
     pub(crate) fn queue_list(&self, project: &str) -> Result<Vec<TaskReservation>> {
@@ -127,7 +153,7 @@ impl Db {
         &self,
         project: &str,
         id: &str,
-        limit: u32,
+        machine_name: &str,
         admission: Option<&StartAdmission>,
     ) -> Result<()> {
         let mut c = self.conn.lock().unwrap();
@@ -142,10 +168,14 @@ impl Db {
             policy.check(&tx, project, Some(id))?;
         }
         // 자동화·기획 대화 thread는 실행 한도에 세지 않는다(holds_worker_slot과 같은 규칙, t-1255 결정 19)
-        if rec.automation.is_none() && !rec.chat_only() && !rec.holds_slot() {
+        if rec.automation.is_none()
+            && !rec.chat_only()
+            && !rec.holds_slot()
+            && let Some(limit) = crate::machine_reserve::max_threads_tx(&tx, &rec.machine_id)?.effective()
+        {
             anyhow::ensure!(
-                slots(&tx, project, Some(id))? < limit,
-                "start_wait: 프로젝트 실행 한도 {limit}. `aaa task reserve`로 예약한다"
+                machine_slots(&tx, &rec.machine_id, Some((project, id)))? < limit,
+                "start_wait: {machine_name} 실행 한도 {limit}. `aaa task reserve`로 예약한다"
             );
         }
         rec.launch_existing_slot = already_held;

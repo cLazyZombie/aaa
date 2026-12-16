@@ -120,6 +120,34 @@ impl Host {
         (least_busy_order(all), local)
     }
 
+    /// 머신별 Worker thread 자리 사용량과 유효 한도(`machine_id` → `(사용 중, 유효 한도)`).
+    pub(crate) fn machine_slot_usage(&self) -> HashMap<String, (u32, Option<u32>)> {
+        let slots = self.db.all_machine_worker_slots().unwrap_or_default();
+        let limits = self.machine_max_threads_map();
+        let ids: Vec<String> = self.inner.lock().unwrap().machines.keys().cloned().collect();
+        ids.into_iter()
+            .map(|mid| {
+                let used = slots.get(&mid).copied().unwrap_or(0);
+                let limit = limits.get(&mid).copied().unwrap_or_default().effective();
+                (mid, (used, limit))
+            })
+            .collect()
+    }
+
+    /// 머신 이름별 Worker thread 자리 사용량과 유효 한도(`ThreadStartPreview`용).
+    pub(crate) fn machine_slots_by_name(&self) -> std::collections::BTreeMap<String, aaa_proto::MachineSlotUsage> {
+        let usage = self.machine_slot_usage();
+        let i = self.inner.lock().unwrap();
+        i.machines
+            .iter()
+            .map(|(mid, m)| {
+                let (open, limit) =
+                    usage.get(mid).copied().unwrap_or((0, aaa_proto::MachineThreadLimit::Default.effective()));
+                (m.name.clone(), aaa_proto::MachineSlotUsage { open, limit })
+            })
+            .collect()
+    }
+
     /// 자동 배정 차례: 덜 붐비는 차례에서 다른 일의 독점 예약·착지 중 머신을 뺀다. 뺀 까닭도 돌려준다.
     /// `task`는 시작할 할 일 ULID(예약 주인 할 일이면 그 머신에 들어간다)
     pub(crate) fn auto_machine_order(&self, project: &str, task: Option<&str>) -> (Vec<String>, Vec<String>) {
@@ -137,6 +165,33 @@ impl Host {
             }
         }
         (order, blocked)
+    }
+
+    /// 일반 Worker 자동 배정 차례: `auto_machine_order`에서 머신 동시 thread 한도가 찬 머신도 뺀다.
+    /// 돌려주는 값: `(자리 남은 머신 차례, 뺀 까닭 목록, 한도가 찬 머신 이름 차례)`
+    pub(crate) fn auto_worker_machine_order(
+        &self,
+        project: &str,
+        task: Option<&str>,
+    ) -> (Vec<String>, Vec<String>, Vec<String>) {
+        let (order, mut blocked) = self.auto_machine_order(project, task);
+        let usage = self.machine_slot_usage();
+        let mut available = Vec::new();
+        let mut full = Vec::new();
+        for name in order {
+            let Ok(mid) = self.resolve_machine(Some(&name)) else { continue };
+            let (used, limit) =
+                usage.get(&mid).copied().unwrap_or((0, aaa_proto::MachineThreadLimit::Default.effective()));
+            if let Some(cap) = limit
+                && used >= cap
+            {
+                blocked.push(format!("{name} 한도 참({used}/{cap})"));
+                full.push(name);
+            } else {
+                available.push(name);
+            }
+        }
+        (available, blocked, full)
     }
 
     /// 칸에 쓸 값(`task_edit`의 저장소 판정)
@@ -184,17 +239,24 @@ impl Host {
             return Err(bad(format!("project.toml repos에 {name} 저장소가 없다")));
         }
         let (all, local) = self.machine_order();
-        // 지정한 머신의 예약은 시작 직전 판정(`check_machine_reservation`)이 기다리게 한다
-        let (mut order, blocked) = if a.machine.is_some() {
-            (all, Vec::new())
+        // 지정한 머신의 예약·한도는 시작 직전·선점 트랜잭션이 판정한다.
+        // 자동 배정은 일반 Worker일 때 한도가 찬 머신을 빼고, `--over-limit`·기획 대화는 한도를 무시한다.
+        let respect_limit = a.over_limit.is_none() && a.design.is_none();
+        let (mut order, blocked, full_machines) = if a.machine.is_some() {
+            (all, Vec::new(), Vec::new())
+        } else if respect_limit {
+            self.auto_worker_machine_order(&a.project, a.start_task.as_ref().and_then(|t| t.id.as_deref()))
         } else {
-            self.auto_machine_order(&a.project, a.start_task.as_ref().and_then(|t| t.id.as_deref()))
+            let (order, blocked) =
+                self.auto_machine_order(&a.project, a.start_task.as_ref().and_then(|t| t.id.as_deref()));
+            (order, blocked, Vec::new())
         };
         let blocked =
             if blocked.is_empty() { String::new() } else { format!(" · 뺀 머신: {}", blocked.join(", ")) };
         let workspace = want.as_deref().unwrap_or(REPO_DIR);
         let explicit = a.machine.is_some();
         let mut access_warning = None;
+        let mut allowed_full = Vec::new();
         if let Some(machine) = &a.machine {
             if !self.workspace_allowed(&a.project, workspace, machine)? {
                 access_warning =
@@ -207,8 +269,22 @@ impl Host {
                     allowed.push(machine);
                 }
             }
+            for machine in &full_machines {
+                if self.workspace_allowed(&a.project, workspace, machine)? {
+                    allowed_full.push(machine.clone());
+                }
+            }
             order = allowed;
             if order.is_empty() {
+                if !allowed_full.is_empty() {
+                    return Err(err(
+                        ErrorCode::Unavailable,
+                        format!(
+                            "start_wait: 머신 실행 한도 참({}){blocked}. `aaa task reserve`로 예약한다",
+                            allowed_full.join(", ")
+                        ),
+                    ));
+                }
                 return Err(err(
                     ErrorCode::Unavailable,
                     format!(
@@ -258,8 +334,22 @@ impl Host {
                     ));
                 }
                 if !explicit {
+                    let full_with_repo: Vec<String> = cands
+                        .iter()
+                        .filter(|(machine, _)| allowed_full.contains(machine))
+                        .map(|(machine, _)| machine.clone())
+                        .collect();
                     cands.retain(|(machine, _)| order.contains(machine));
                     if cands.is_empty() {
+                        if !full_with_repo.is_empty() {
+                            return Err(err(
+                                ErrorCode::Unavailable,
+                                format!(
+                                    "start_wait: {name} 저장소 머신 실행 한도 참({}){blocked}. `aaa task reserve`로 예약한다",
+                                    full_with_repo.join(", ")
+                                ),
+                            ));
+                        }
                         return Err(err(
                             ErrorCode::Unavailable,
                             format!("자리 대기: {name} 저장소가 있고 자동 배정이 허용된 연결 머신이 없다{blocked}"),

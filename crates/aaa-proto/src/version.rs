@@ -370,7 +370,9 @@ pub const AGENT_LINK: Version = Version { major: 1, minor: 11 };
 // 1.208: 할 일 보드 바이트 페이지와 보드 없는 편집 영수증. 옛 요청의 응답은 호환한다.
 // 1.209: 대기열·context 페이지, 예약 변경 한 건 요약, 예약 미리보기 본문 생략.
 // 같은 1.209에 질문 조회의 직접 답 표지(QuestionView.written_answer, 선택)를 더한다.
-pub const FRONT_API: Version = Version { major: 1, minor: 209 };
+// 1.210: 머신별 최대 동시 Worker thread 수 설정(MachineMaxThreadsSet·MachineThreadLimit·MachineView.worker_threads·max_threads·
+//        ThreadStartPreview.machine_slots·UnparkOption.open/limit)과 프로젝트 전체 max_parallel_threads 집행 제거.
+pub const FRONT_API: Version = Version { major: 1, minor: 210 };
 /// agent ↔ session host(내부). 세션이 몇 주 이어질 수 있으므로 이전 session host와 호환해야 한다.
 /// 1.1: `SessionRequest::Detect`(harness 상태 감지 입력). agent는 1.0 session host에 보내지 않고 `Screen`을 쓴다.
 /// 1.2: `SessionRequest::Colors`(색 질의에 답할 화면 색, plan §8.187). agent는 1.1 이하 session host에 보내지 않는다.

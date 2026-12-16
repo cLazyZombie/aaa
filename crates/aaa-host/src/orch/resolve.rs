@@ -321,13 +321,9 @@ impl Host {
         if rec.status != ThreadStatus::Resolved {
             return Err(bad(format!("{id}는 끝낸 thread가 아니다(지금 {})", rec.status.as_str())));
         }
+        let machine_name = self.machine_name(&rec.machine_id);
         self.db
-            .thread_restart_claim(
-                project,
-                id,
-                self.settings(project).max_parallel_threads,
-                self.automation_restart_admission(&rec)?.as_ref(),
-            )
+            .thread_restart_claim(project, id, &machine_name, self.automation_restart_admission(&rec)?.as_ref())
             .map_err(|e| err(ErrorCode::Unavailable, e.to_string()))?;
         let rec = self.update_rec(project, id, |r| {
             r.status = ThreadStatus::Open;

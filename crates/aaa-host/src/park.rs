@@ -644,6 +644,7 @@ impl Host {
         };
         // 원래 머신 먼저, 나머지는 이름 차례
         machines.sort_by_key(|(id, name)| (id != &r.machine_id, name.clone()));
+        let usage = self.machine_slot_usage();
         let options = machines
             .into_iter()
             .map(|(mid, name)| {
@@ -662,6 +663,8 @@ impl Host {
                 if !connected && blocked.is_none() {
                     blocked = Some("agent와 연결이 끊겨 있다".into());
                 }
+                let (open, limit) =
+                    usage.get(&mid).copied().unwrap_or((0, aaa_proto::MachineThreadLimit::Default.effective()));
                 UnparkOption {
                     machine: name,
                     same: mid == r.machine_id,
@@ -669,16 +672,12 @@ impl Host {
                     conversation: conversation.into(),
                     repo,
                     blocked,
+                    open,
+                    limit,
                 }
             })
             .collect();
-        UnparkPreview {
-            project: r.project.clone(),
-            thread: r.id.clone(),
-            options,
-            open: self.open_worker_threads(&r.project),
-            limit: self.settings(&r.project).max_parallel_threads,
-        }
+        UnparkPreview { project: r.project.clone(), thread: r.id.clone(), options }
     }
 
     /// 새 대화 brief에 덧붙이는 이어 하기 안내와 마지막 보고

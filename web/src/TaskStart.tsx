@@ -1,7 +1,7 @@
 // 할 일 thread 연결의 창(할 일 T3, plan §8.316, t-0469 §3.4): 「바로 시작」 확인창과 「task에 잇기」 고르기. 창 틀은 TaskDialogs의
 // TaskModal(herdr-web-ui PaneRename)이다. 「바로 시작」은 host `thread_start_preview`가 `thread start --from-task`와 같은 규칙으로 채운
 // 값(owner → profile·머신, 메모를 붙인 할 일 글)을 보이고, profile 고르기는 herdr-projects popup `profile_picker`(owner의 profile을 맨
-// 위에)와 같다. 자동화·병합 대기·착지 한 자리를 뺀 열린 Worker가 `max_parallel_threads` 이상이면 예약과 사용자가 확인한 한도 무시 시작을 안내한다. 시작하면 host가 같은 요청 안에서
+// 위에)와 같다. 대상 머신의 열린 Worker가 머신 한도 이상이면 예약과 사용자가 확인한 한도 무시 시작을 안내한다. 시작하면 host가 같은 요청 안에서
 // 그 task 줄 끝에 thread를 잇는다(`link_task`, 화면이 본 블록 hash로).
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Search } from "lucide-react";
@@ -91,7 +91,12 @@ export function StartDialog({ project, task, owners, allowOverLimit, onStarted, 
     if (profile && !names.includes(profile)) names.unshift(profile);
     return names;
   }, [machines, where, profile]); // eslint-disable-line react-hooks/exhaustive-deps
-  const over = preview !== null && preview.open_threads >= preview.max_parallel_threads;
+  const slot = where ? (preview?.machine_slots?.[where] ?? null) : null;
+  const over = slot !== null && slot.limit != null && slot.open >= slot.limit;
+  const slotSuffix = (machine: string) => {
+    const s = preview?.machine_slots?.[machine];
+    return s ? ` · ${s.open}/${s.limit == null ? "무제한" : s.limit}` : "";
+  };
   const start = async (overLimit = false) => {
     if (!preview || busy || waiting || problem !== null || (over && !overLimit) || (overLimit && (!allowOverLimit || !confirmOver))) return;
     setBusy(true);
@@ -178,12 +183,13 @@ export function StartDialog({ project, task, owners, allowOverLimit, onStarted, 
                 <label className="task-field">
                   <span>머신</span>
                   <select className="input" value={explicitMachine ?? ""} disabled={busy || confirmOver || ownerMachine !== null} onChange={(e) => setPicked(e.target.value)} data-testid="task-start-machine">
-                    <option value="">자동{where ? ` · ${where}` : ""}</option>
+                    <option value="">자동{where ? ` · ${where}${slotSuffix(where)}` : ""}</option>
                     {machines
                       .filter((o) => choice === "" || cands.includes(o.machine))
                       .map((o) => (
                         <option key={o.machine} value={o.machine}>
                           {o.machine}
+                          {slotSuffix(o.machine)}
                           {o.machine === defaultMachine(cands, preview.machine_order ?? []) && cands.length > 1 ? "(덜 붐빔)" : ""}
                         </option>
                       ))}
@@ -214,10 +220,10 @@ export function StartDialog({ project, task, owners, allowOverLimit, onStarted, 
                   {w}
                 </p>
               ))}
-              {over && <p className="banner task-start-limit" data-testid="task-start-limit">열린 thread {preview.open_threads}개가 한도 {preview.max_parallel_threads}개를 사용 중이다. 상세의 「자리 나면 시작 예약」으로 예약한다.</p>}
-              {confirmOver && <section className="banner task-start-warning task-start-over-confirm" role="alert" data-testid="task-start-over-confirm">
+              {over && slot && <p className="banner task-start-limit" data-testid="task-start-limit">{where}의 열린 thread {slot.open}개가 한도 {slot.limit}개를 사용 중이다. 상세의 「자리 나면 시작 예약」으로 예약한다.</p>}
+              {confirmOver && slot && <section className="banner task-start-warning task-start-over-confirm" role="alert" data-testid="task-start-over-confirm">
                 <h3>한도를 무시하고 시작할까요?</h3>
-                <p>「{task.title}」을 바로 시작합니다. 현재 확인한 열린 thread는 {preview.open_threads}개, 한도는 {preview.max_parallel_threads}개입니다. 이 thread도 열린 수에 포함하며, 한도 아래로 자리가 날 때까지 예약은 기다립니다. 누가 언제 시작했는지 기록합니다.</p>
+                <p>「{task.title}」을 {where}에서 바로 시작합니다. 현재 확인한 열린 thread는 {slot.open}개, 한도는 {slot.limit}개입니다. 이 thread도 열린 수에 포함하며, 한도 아래로 자리가 날 때까지 예약은 기다립니다. 누가 언제 시작했는지 기록합니다.</p>
                 <div className="task-start-over-actions">
                   <button type="button" className="btn" disabled={busy} onClick={() => setConfirmOver(false)}>돌아가기</button>
                   <button type="button" className="btn btn-primary" disabled={busy || problem !== null} data-testid="task-start-over-go" onClick={() => void start(true)}>확인하고 시작</button>

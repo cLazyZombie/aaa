@@ -698,7 +698,10 @@ impl Host {
         };
         match self.db.thread_save(&rec.project, &rec.id, rec.status.as_str(), &json) {
             // 답한 것 카드의 고치기 가능 여부가 thread 상태를 따른다: 열린 화면이 다시 읽게 한다(t-2117)
-            Ok(true) => self.asks_bump(),
+            Ok(true) => {
+                self.asks_bump();
+                self.bump();
+            }
             Ok(false) => {}
             Err(e) => tracing::error!(thread = %rec.id, "thread 기록 저장 실패: {e:#}"),
         }
@@ -730,7 +733,9 @@ impl Host {
     ) -> Result<ThreadRec, ErrorBody> {
         let _guard = self.rec_lock.lock().unwrap();
         let mut r = self.load(project, id)?;
+        let before_slot = (r.machine_id.clone(), r.holds_worker_slot(), r.execution_stage());
         f(&mut r)?;
+        let after_slot = (r.machine_id.clone(), r.holds_worker_slot(), r.execution_stage());
         // 이 성공 뒤 Kill·깨움을 보내는 호출자는 실제 DB 확정을 필요로 한다.
         r.updated_at_ms = aaa_common::util::now_ms();
         r.remember_auth_env();
@@ -739,6 +744,9 @@ impl Host {
             .map_err(|e| aaa_common::diagnostic::context(e, internal("thread 기록 직렬화 거부")))?;
         if self.db.thread_save(project, id, r.status.as_str(), &json).map_err(internal)? {
             self.asks_bump();
+        }
+        if before_slot != after_slot {
+            self.bump();
         }
         aaa_common::diagnostic::ignored(
             self.thread_events.send(self.thread_view(&r)),

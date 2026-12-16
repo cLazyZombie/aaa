@@ -200,7 +200,7 @@ fn automation_thread_reports_do_not_wake_their_own_rule() {
 fn automation_threads_leave_user_capacity_and_queue_slots_available() {
     let mut w = world();
     w.h.in_terminal(&["safety", "set", "start_threads", "auto"], &[("[y/N]", "y")], T);
-    w.h.ok(&["project", "set", "demo", "max_parallel_threads", "1"]);
+    w.h.ok(&["machine", "max-threads", "labA", "1"]);
     w.h.ok(&["project", "set", "demo", "thread_profile", "fake"]);
     let dir = w.projects.join("demo/automations");
     std::fs::create_dir_all(&dir).unwrap();
@@ -247,7 +247,7 @@ fn automation_threads_leave_user_capacity_and_queue_slots_available() {
         .h
         .json(&["thread", "start", "--title", "한도 검사", "--profile", "fake", "--kind", "dir", "--task-file", &task])
         .unwrap_err();
-    assert!(denied.contains("프로젝트 실행 한도"), "{denied}");
+    assert!(denied.contains("labA 실행 한도 1"), "{denied}");
     // 사용자 자리를 돌려주면 자동화가 열려 있어도 다음 예약이 기동한다.
     w.finish_fixture_followups(first_id);
     w.h.ok(&["thread", "resolve", first_id]);

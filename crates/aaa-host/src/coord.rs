@@ -498,10 +498,11 @@ impl Host {
         }
         let (model, effort, profile_revision) = crate::task_queue::model_selection(self, &a.profile)?;
         let set = self.settings(project);
-        let open_threads = self.open_worker_threads(project);
-        // 기본 머신 표시도 실제 자동 배정과 같은 차례다(독점 예약·착지 중 제외)
+        let machine_slots = self.machine_slots_by_name();
+        // 기본 머신 표시도 실제 자동 배정과 같은 차례다(독점 예약·착지 중 제외, 자리 남은 머신 우선·찬 머신은 뒤)
         let local_machine = self.machine_order().1;
-        let machine_order = self.auto_machine_order(project, t.id.as_deref()).0;
+        let (mut machine_order, _, full) = self.auto_worker_machine_order(project, t.id.as_deref());
+        machine_order.extend(full);
         Ok(FrontResponse::ThreadStartPreview(aaa_proto::ThreadStartPreview {
             model,
             effort,
@@ -512,8 +513,7 @@ impl Host {
             profile: a.profile,
             machine: a.machine,
             repos: set.repos.into_iter().map(|r| aaa_proto::RepoChoice { path: r.path, machine: r.machine }).collect(),
-            open_threads,
-            max_parallel_threads: set.max_parallel_threads,
+            machine_slots,
             warnings: warning.into_iter().collect(),
             repo: t.repo,
             local_machine,

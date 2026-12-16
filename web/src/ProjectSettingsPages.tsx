@@ -188,7 +188,6 @@ export function ThisAaaPage({ role }: { role: DeviceRole }) {
         <SettingText id="set-goal" label="목표" value={view.goal} canEdit={canEdit} onSave={(v) => set("goal", v)} />
         <SettingText id="set-thread-profile" label="thread 기본 profile" kind="select" options={profiles} value={view.thread_profile} canEdit={canEdit} onSave={(v) => set("thread_profile", v)} />
         <SettingText id="set-coordinator-profile" label="coordinator profile" kind="select" options={profiles} value={view.coordinator_profile} canEdit={canEdit} onSave={(v) => set("coordinator_profile", v)} />
-        <SettingText id="set-max-parallel" label="동시 thread 한도" kind="number" check={(v) => checkSetting("max_parallel_threads", v)} value={String(view.max_parallel_threads)} canEdit={canEdit} onSave={(v) => set("max_parallel_threads", v)} />
         <SettingText id="set-auto-resolve" label="쉼 뒤 자동 끝내기(일)" kind="number" check={(v) => checkSetting("auto_resolve_days", v)} value={String(view.auto_resolve_days)} canEdit={canEdit} onSave={(v) => set("auto_resolve_days", v)} />
         <SettingsRow label="coordinator에 묶음 알림(nudge)">
           <Toggle label="coordinator에 묶음 알림" checked={view.nudge} disabled={!canEdit} onChange={(on) => void toggle("nudge", on)} />

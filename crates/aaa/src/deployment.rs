@@ -270,6 +270,8 @@ mod tests {
                         selfcheck: None,
                         reservation: None,
                         weight: None,
+                        worker_threads: None,
+                        max_threads: None,
                     };
                     tx.json(&FrontMsg::Event(FrontEvent::State { machines: vec![m], panes: vec![] })).await.unwrap();
                     let FrontMsg::Req { id, body } = rx.control::<FrontMsg>().await.unwrap() else {

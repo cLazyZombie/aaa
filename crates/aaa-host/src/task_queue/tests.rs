@@ -268,6 +268,7 @@ fn selected_fields_reject_coordinator_and_allow_user_actor() {
 #[test]
 fn simultaneous_claims_enforce_six_slots_and_resolve_pending() {
     let lab = Lab::new();
+    lab.h.db.set_meta("machine-max-threads:m", "6").unwrap();
     let db = &lab.h.db;
     let gate = std::sync::Barrier::new(12);
     let accepted = std::thread::scope(|scope| {
@@ -275,7 +276,7 @@ fn simultaneous_claims_enforce_six_slots_and_resolve_pending() {
             .map(|_| {
                 scope.spawn(|| {
                     gate.wait();
-                    db.thread_insert_admitted("demo", None, None, Some(6), None, |id| {
+                    db.thread_insert_admitted("demo", None, None, Some("m"), None, |id| {
                         let mut r = Lab::rec();
                         r.id = id.into();
                         serde_json::to_string(&r).unwrap()
@@ -286,21 +287,21 @@ fn simultaneous_claims_enforce_six_slots_and_resolve_pending() {
         handles.into_iter().map(|h| h.join().unwrap()).filter(Result::is_ok).count()
     });
     assert_eq!(accepted, 6);
-    assert_eq!(lab.h.open_worker_threads("demo"), 6);
+    assert_eq!(lab.h.open_worker_threads_on_machine("m"), 6);
     let first = lab.h.db.threads(Some("demo")).unwrap()[0].clone();
     let mut r: ThreadRec = serde_json::from_str(&first).unwrap();
     r.status = ThreadStatus::Resolved;
     r.resolve_pending = Some(Default::default());
     lab.h.db.thread_save("demo", &r.id, "resolved", &serde_json::to_string(&r).unwrap()).unwrap();
     let insert = || {
-        db.thread_insert_admitted("demo", None, None, Some(6), None, |id| {
+        db.thread_insert_admitted("demo", None, None, Some("m"), None, |id| {
             let mut r = Lab::rec();
             r.id = id.into();
             serde_json::to_string(&r).unwrap()
         })
     };
     assert!(insert().is_err());
-    assert_eq!(lab.h.open_worker_threads("demo"), 6);
+    assert_eq!(lab.h.open_worker_threads_on_machine("m"), 6);
     r.resolve_pending = None;
     lab.h.db.thread_save("demo", &r.id, "resolved", &serde_json::to_string(&r).unwrap()).unwrap();
     assert!(insert().is_ok());
@@ -824,7 +825,7 @@ async fn account_wait_does_not_hide_the_next_reservations_actual_reason() {
             })
             .unwrap();
     }
-    assert_eq!(lab.h.open_worker_threads("demo"), 0);
+    assert_eq!(lab.h.open_worker_threads_on_machine("m"), 0);
     tokio::time::timeout(std::time::Duration::from_secs(5), lab.h.queue_pass("demo"))
         .await
         .expect("예약 판정 응답")
@@ -839,9 +840,60 @@ async fn account_wait_does_not_hide_the_next_reservations_actual_reason() {
 
 #[tokio::test]
 async fn slot_released_during_queue_scan_does_not_bypass_the_moved_front() {
-    // t-0584의 순회 울타리는 자동화 thread가 열린 상태에서도 사용자 자리만 세며 유지한다.
+    use aaa_proto::{AGENT_LINK, AgentHello, AgentRequest, AgentResponse, LinkMsg, Outcome};
+    // t-0584의 순회 울타리는 자동화 thread가 열린 상태에서도 해당 머신의 사용자 자리만 세며 유지한다.
     for automatic in [false, true] {
         let lab = Lab::new();
+        let (tx, mut rx) = aaa_common::conn::frame_channel();
+        let conn = crate::AgentConn::new(tx, 1);
+        let pending = conn.pending.clone();
+        let agent = tokio::spawn(async move {
+            while let Some((_, bytes)) = rx.recv().await {
+                if let LinkMsg::Req { id, body, .. } = serde_json::from_slice::<LinkMsg>(&bytes).unwrap() {
+                    if matches!(body, AgentRequest::Harnesses) {
+                        let profiles = vec![aaa_proto::ProfileView {
+                            name: "claude".into(),
+                            harness: "claude".into(),
+                            model: None,
+                            effort: None,
+                            args: vec![],
+                            description: String::new(),
+                            builtin: true,
+                        }];
+                        if let Some(reply) = pending.lock().unwrap().remove(&id) {
+                            reply.send(Outcome::Ok(AgentResponse::Profiles { profiles })).unwrap();
+                        }
+                    } else if let Some(reply) = pending.lock().unwrap().remove(&id) {
+                        reply
+                            .send(Outcome::Err(aaa_proto::ErrorBody::new(
+                                ErrorCode::Unavailable,
+                                "fixture launch stop",
+                            )))
+                            .unwrap();
+                    }
+                }
+            }
+        });
+        lab.h.agent_connected(
+            &AgentHello {
+                proto: AGENT_LINK,
+                machine_id: "m".into(),
+                machine_name: "mac-a".into(),
+                boot_id: "boot".into(),
+                os: "test".into(),
+                arch: "test".into(),
+                software: "test".into(),
+                features: vec!["host_profiles.v1".into()],
+                dev_mode: true,
+                sha256: None,
+                selfcheck: None,
+                sessions: vec![],
+                identity: None,
+                harness: vec![],
+            },
+            true,
+            conn,
+        );
         if automatic {
             lab.h
                 .db
@@ -854,7 +906,7 @@ async fn slot_released_during_queue_scan_does_not_bypass_the_moved_front() {
                 })
                 .unwrap();
         }
-        lab.write("## Backlog\n- [ ] 먼저 만든 예약 (claude@mac-offline) [작업 폴더]\n  독립 설명과 완료 범위\n- [ ] 맨 앞으로 옮길 예약 (claude@mac-offline) [작업 폴더]\n  독립 설명과 완료 범위\n");
+        lab.write("## Backlog\n- [ ] 먼저 만든 예약 (claude@mac-a) [작업 폴더]\n  독립 설명과 완료 범위\n- [ ] 맨 앞으로 옮길 예약 (claude@mac-a) [작업 폴더]\n  독립 설명과 완료 범위\n");
         for title in ["먼저 만든 예약", "맨 앞으로 옮길 예약"] {
             let t = lab.h.task_board("demo").unwrap().tasks.into_iter().find(|t| t.title == title).unwrap();
             lab.h
@@ -877,7 +929,7 @@ async fn slot_released_during_queue_scan_does_not_bypass_the_moved_front() {
         let moved = lab.h.db.queue_list("demo").unwrap()[1].task_id.clone();
         lab.h.task_queue("demo", QueueOp::Move { task_id: moved.clone(), position: 1 }, "device:user").await.unwrap();
         let mut releasing = String::new();
-        for _ in 0..lab.h.settings("demo").max_parallel_threads {
+        for _ in 0..aaa_proto::DEFAULT_MACHINE_MAX_THREADS {
             releasing = lab
                 .h
                 .db
@@ -907,6 +959,9 @@ async fn slot_released_during_queue_scan_does_not_bypass_the_moved_front() {
         assert_eq!(rows[0].task_id, moved);
         assert!(rows.iter().all(|r| r.state == S::Queued && r.reason == "자리 대기"), "{rows:#?}");
         // 다음 순회는 새 자리를 앞에서부터 다시 판정한다. 끊긴 머신의 예약은 계속 건너뛸 수 있다.
+        lab.h.agent_disconnected("m", 1);
+        agent.abort();
+        let _ = agent.await;
         lab.h.queue_pass("demo").await.unwrap();
         assert!(lab.h.db.queue_list("demo").unwrap().iter().all(|r| r.reason.contains("머신 연결")));
     }
@@ -915,6 +970,7 @@ async fn slot_released_during_queue_scan_does_not_bypass_the_moved_front() {
 #[tokio::test]
 async fn claim_and_cancel_race_has_one_persistent_result() {
     let lab = Lab::new();
+    lab.h.db.set_meta("machine-max-threads:m", "1").unwrap();
     let row = one_reservation(&lab).await;
     let barrier = std::sync::Barrier::new(2);
     std::thread::scope(|scope| {
@@ -924,7 +980,7 @@ async fn claim_and_cancel_race_has_one_persistent_result() {
                 "demo",
                 None,
                 None,
-                Some(1),
+                Some("m"),
                 Some((&row.task_id, &row.approved_block)),
                 |id| {
                     let mut r = Lab::rec();
@@ -966,11 +1022,12 @@ async fn claim_and_cancel_race_has_one_persistent_result() {
 #[tokio::test]
 async fn lost_launch_reply_reconciles_only_exact_machine_name_and_cwd() {
     let lab = Lab::new();
+    lab.h.db.set_meta("machine-max-threads:m", "1").unwrap();
     let row = one_reservation(&lab).await;
     let (tid, _) = lab
         .h
         .db
-        .thread_insert_admitted("demo", None, None, Some(1), Some((&row.task_id, &row.approved_block)), |id| {
+        .thread_insert_admitted("demo", None, None, Some("m"), Some((&row.task_id, &row.approved_block)), |id| {
             let mut r = Lab::rec();
             r.id = id.into();
             r.cwd = Some("/work/owned".into());
@@ -981,7 +1038,7 @@ async fn lost_launch_reply_reconciles_only_exact_machine_name_and_cwd() {
     let recovered = Host::open(lab.h.cfg.clone(), lab.h.state.clone()).unwrap();
     recovered.queue_pass("demo").await.unwrap();
     assert_eq!(recovered.load("demo", &tid).unwrap().status, ThreadStatus::Starting);
-    assert_eq!(recovered.open_worker_threads("demo"), 1);
+    assert_eq!(recovered.open_worker_threads_on_machine("m"), 1);
     let info = aaa_proto::SessionInfo {
         responsibility: None,
         id: "wrong".into(),
@@ -1093,7 +1150,7 @@ async fn direct_pre_send_interruption_releases_only_after_the_job_is_gone() {
     drop(guard);
     lab.h.recover_launches("demo");
     assert_eq!(lab.h.load("demo", &id).unwrap().status, ThreadStatus::Failed);
-    assert_eq!(lab.h.open_worker_threads("demo"), 0);
+    assert_eq!(lab.h.open_worker_threads_on_machine("m"), 0);
     let old = lab
         .h
         .db
@@ -1109,7 +1166,7 @@ async fn direct_pre_send_interruption_releases_only_after_the_job_is_gone() {
     let r = lab.h.load("demo", &old).unwrap();
     assert!(r.launch_sent, "옛 기록은 송신 여부를 모른다");
     assert_eq!(r.status, ThreadStatus::Starting);
-    assert_eq!(lab.h.open_worker_threads("demo"), 1);
+    assert_eq!(lab.h.open_worker_threads_on_machine("m"), 1);
 }
 
 #[test]
@@ -1230,11 +1287,12 @@ async fn archive_recovers_the_file_removed_before_final_db_receipt() {
 #[tokio::test]
 async fn cancelling_a_failed_launch_does_not_turn_back_into_check_on_tick() {
     let lab = Lab::new();
+    lab.h.db.set_meta("machine-max-threads:m", "1").unwrap();
     let row = one_reservation(&lab).await;
     let (id, _) = lab
         .h
         .db
-        .thread_insert_admitted("demo", None, None, Some(1), Some((&row.task_id, &row.approved_block)), |id| {
+        .thread_insert_admitted("demo", None, None, Some("m"), Some((&row.task_id, &row.approved_block)), |id| {
             let mut r = Lab::rec();
             r.id = id.into();
             serde_json::to_string(&r).unwrap()
@@ -1409,13 +1467,14 @@ async fn launch_errors_keep_unknown_and_existing_slots_but_release_known_new_fai
         let rec = lab.h.note_launch_failure("demo", &id, &err(code, "기동 오류 근거"), held).unwrap();
         assert_eq!(rec.status, status);
         assert_eq!(rec.error.as_deref(), Some("기동 오류 근거"));
-        assert_eq!(lab.h.open_worker_threads("demo"), u32::from(status != ThreadStatus::Failed));
+        assert_eq!(lab.h.open_worker_threads_on_machine("m"), u32::from(status != ThreadStatus::Failed));
     }
 }
 
 #[tokio::test]
 async fn open_restart_claim_keeps_its_original_slot_across_pre_send_interruption() {
     let lab = Lab::new();
+    lab.h.db.set_meta("machine-max-threads:m", "1").unwrap();
     let id = lab
         .h
         .db
@@ -1427,22 +1486,23 @@ async fn open_restart_claim_keeps_its_original_slot_across_pre_send_interruption
         })
         .unwrap();
     lab.h.update_rec("demo", &id, |r| r.status = ThreadStatus::Open).unwrap();
-    assert_eq!(lab.h.open_worker_threads("demo"), 1);
-    lab.h.db.thread_restart_claim("demo", &id, 1, None).unwrap();
+    assert_eq!(lab.h.open_worker_threads_on_machine("m"), 1);
+    lab.h.db.thread_restart_claim("demo", &id, "m", None).unwrap();
     let claimed = lab.h.load("demo", &id).unwrap();
     assert!(claimed.launch_existing_slot);
     assert!(!claimed.launch_sent);
     assert_eq!(claimed.status, ThreadStatus::Starting);
-    assert_eq!(lab.h.open_worker_threads("demo"), 1);
+    assert_eq!(lab.h.open_worker_threads_on_machine("m"), 1);
     lab.h.recover_launches("demo");
     assert_eq!(lab.h.load("demo", &id).unwrap().status, ThreadStatus::Open);
-    assert_eq!(lab.h.open_worker_threads("demo"), 1);
+    assert_eq!(lab.h.open_worker_threads_on_machine("m"), 1);
 }
 
 /// 자동화 thread와 사용자 thread가 동시에 선점해도 사용자 자리와 규칙별 자리를 따로 지킨다.
 #[test]
 fn automation_threads_have_atomic_separate_slots_and_restart_limits() {
     let lab = Lab::new();
+    lab.h.db.set_meta("machine-max-threads:m", "1").unwrap();
     let policy = crate::db::StartAdmission {
         machine: "m".into(),
         holds: vec![],
@@ -1452,7 +1512,7 @@ fn automation_threads_have_atomic_separate_slots_and_restart_limits() {
         repo: None,
     };
     let insert = |automatic: bool| {
-        lab.h.db.thread_insert_admitted("demo", None, automatic.then_some(&policy), Some(1), None, |id| {
+        lab.h.db.thread_insert_admitted("demo", None, automatic.then_some(&policy), Some("m"), None, |id| {
             let mut r = Lab::rec();
             r.id = id.into();
             r.automation = automatic.then(|| "check".into());
@@ -1479,7 +1539,7 @@ fn automation_threads_have_atomic_separate_slots_and_restart_limits() {
     let autos: Vec<_> = admitted.iter().filter(|(auto, result)| *auto && result.is_ok()).collect();
     assert_eq!(users.len(), 1);
     assert_eq!(autos.len(), 1);
-    assert_eq!(lab.h.open_worker_threads("demo"), 1);
+    assert_eq!(lab.h.open_worker_threads_on_machine("m"), 1);
     let user = users[0].1.as_ref().unwrap().0.clone();
     let auto = autos[0].1.as_ref().unwrap().0.clone();
     // 보고/대기 상태나 resolve 정리 중도 각자의 자리를 지킨다.
@@ -1490,26 +1550,28 @@ fn automation_threads_have_atomic_separate_slots_and_restart_limits() {
         })
         .unwrap();
     assert!(insert(true).is_err());
-    assert_eq!(lab.h.open_worker_threads("demo"), 1);
+    assert_eq!(lab.h.open_worker_threads_on_machine("m"), 1);
     lab.h
         .update_rec("demo", &auto, |r| {
             r.resolve_pending = None;
             r.status = ThreadStatus::Failed;
         })
         .unwrap();
-    lab.h.db.thread_restart_claim("demo", &auto, 1, Some(&policy)).unwrap();
-    assert_eq!(lab.h.open_worker_threads("demo"), 1);
+    lab.h.db.thread_restart_claim("demo", &auto, "m", Some(&policy)).unwrap();
+    assert_eq!(lab.h.open_worker_threads_on_machine("m"), 1);
     lab.h.update_rec("demo", &auto, |r| r.status = ThreadStatus::Failed).unwrap();
     let next = insert(true).unwrap().0;
-    assert!(lab.h.db.thread_restart_claim("demo", &auto, 1, Some(&policy)).unwrap_err().to_string().contains("상한 1"));
+    assert!(
+        lab.h.db.thread_restart_claim("demo", &auto, "m", Some(&policy)).unwrap_err().to_string().contains("상한 1")
+    );
     lab.h.update_rec("demo", &next, |r| r.status = ThreadStatus::Resolved).unwrap();
-    lab.h.db.thread_restart_claim("demo", &auto, 1, Some(&policy)).unwrap();
+    lab.h.db.thread_restart_claim("demo", &auto, "m", Some(&policy)).unwrap();
     lab.h.update_rec("demo", &user, |r| r.status = ThreadStatus::Resolved).unwrap();
-    assert_eq!(lab.h.open_worker_threads("demo"), 0);
+    assert_eq!(lab.h.open_worker_threads_on_machine("m"), 0);
     let next_user = insert(false).unwrap().0;
     lab.h.update_rec("demo", &user, |r| r.status = ThreadStatus::Failed).unwrap();
-    assert!(lab.h.db.thread_restart_claim("demo", &user, 1, None).is_err());
-    assert_eq!(lab.h.open_worker_threads("demo"), 1);
+    assert!(lab.h.db.thread_restart_claim("demo", &user, "m", None).is_err());
+    assert_eq!(lab.h.open_worker_threads_on_machine("m"), 1);
     assert_ne!(next_user, user);
 }
 
@@ -1517,6 +1579,7 @@ fn automation_threads_have_atomic_separate_slots_and_restart_limits() {
 fn report_stages_release_only_work_capacity_and_one_landing_slot() {
     use aaa_proto::ThreadStage::{Landing, MergeReady};
     let lab = Lab::new();
+    lab.h.db.set_meta("machine-max-threads:m", "1").unwrap();
     let insert = |stage, automatic: bool| {
         lab.h
             .db
@@ -1534,11 +1597,11 @@ fn report_stages_release_only_work_capacity_and_one_landing_slot() {
     let ready = insert(Some(MergeReady), false);
     let landing = insert(Some(Landing), false);
     insert(Some(Landing), true); // 자동화는 착지 한 자리를 빼앗지 않는다.
-    assert_eq!(lab.h.open_worker_threads("demo"), 0);
+    assert_eq!(lab.h.open_worker_threads_on_machine("m"), 0);
     let duplicate = insert(Some(Landing), false);
-    assert_eq!(lab.h.open_worker_threads("demo"), 1, "중복 착지로 제외 자리를 늘리지 않는다");
+    assert_eq!(lab.h.open_worker_threads_on_machine("m"), 1, "중복 착지로 제외 자리를 늘리지 않는다");
     lab.h.update_rec("demo", &duplicate, |r| r.status = ThreadStatus::Resolved).unwrap();
-    assert_eq!(lab.h.open_worker_threads("demo"), 0);
+    assert_eq!(lab.h.open_worker_threads_on_machine("m"), 0);
     // 같은 마지막 작업 자리를 여러 요청이 선점해도 하나만 들어간다.
     let gate = std::sync::Barrier::new(8);
     let admitted = std::thread::scope(|scope| {
@@ -1548,7 +1611,7 @@ fn report_stages_release_only_work_capacity_and_one_landing_slot() {
                 let h = &lab.h;
                 scope.spawn(move || {
                     gate.wait();
-                    h.db.thread_insert_admitted("demo", None, None, Some(1), None, |id| {
+                    h.db.thread_insert_admitted("demo", None, None, Some("m"), None, |id| {
                         let mut r = Lab::rec();
                         r.id = id.into();
                         serde_json::to_string(&r).unwrap()
@@ -1559,16 +1622,16 @@ fn report_stages_release_only_work_capacity_and_one_landing_slot() {
         jobs.into_iter().filter_map(|j| j.join().unwrap().ok()).collect::<Vec<_>>()
     });
     assert_eq!(admitted.len(), 1);
-    assert_eq!(lab.h.open_worker_threads("demo"), 1);
+    assert_eq!(lab.h.open_worker_threads_on_machine("m"), 1);
     // 착지 실패 수리 중은 표지를 유지한다. 중간 단계 완료 뒤 작업 복귀만 다시 센다.
     lab.h.update_rec("demo", &landing, |r| r.error = Some("착지 검증 실패 수리".into())).unwrap();
-    assert_eq!(lab.h.open_worker_threads("demo"), 1);
+    assert_eq!(lab.h.open_worker_threads_on_machine("m"), 1);
     lab.h.update_rec("demo", &ready, |r| r.report_stage = None).unwrap();
-    assert_eq!(lab.h.open_worker_threads("demo"), 2);
+    assert_eq!(lab.h.open_worker_threads_on_machine("m"), 2);
     let denied = lab
         .h
         .db
-        .thread_insert_admitted("demo", None, None, Some(1), None, |id| {
+        .thread_insert_admitted("demo", None, None, Some("m"), None, |id| {
             let mut r = Lab::rec();
             r.id = id.into();
             serde_json::to_string(&r).unwrap()
@@ -1584,7 +1647,7 @@ fn report_stages_release_only_work_capacity_and_one_landing_slot() {
             r.resolve_pending = Some(Default::default());
         })
         .unwrap();
-    assert_eq!(lab.h.open_worker_threads("demo"), 2);
+    assert_eq!(lab.h.open_worker_threads_on_machine("m"), 2);
     lab.h.update_rec("demo", &landing, |r| r.resolve_pending = None).unwrap();
     assert_eq!(lab.h.thread_show("demo", &landing).unwrap().stage, None);
     lab.h
@@ -1593,16 +1656,16 @@ fn report_stages_release_only_work_capacity_and_one_landing_slot() {
             r.status = ThreadStatus::Starting;
         })
         .unwrap();
-    assert_eq!(lab.h.open_worker_threads("demo"), 2, "Starting의 옛 보고로 자리를 비우지 않는다");
+    assert_eq!(lab.h.open_worker_threads_on_machine("m"), 2, "Starting의 옛 보고로 자리를 비우지 않는다");
     lab.h.update_rec("demo", &ready, |r| r.status = ThreadStatus::Failed).unwrap();
-    assert!(lab.h.db.thread_restart_claim("demo", &ready, 1, None).is_err(), "실패 재시작은 새 작업 자리다");
+    assert!(lab.h.db.thread_restart_claim("demo", &ready, "m", None).is_err(), "실패 재시작은 새 작업 자리다");
     lab.h
         .update_rec("demo", &ready, |r| {
             r.status = ThreadStatus::Resolved;
             r.resolve_pending = Some(Default::default());
         })
         .unwrap();
-    assert_eq!(lab.h.open_worker_threads("demo"), 1, "병합 대기의 정리 중도 원래 제외를 보존한다");
+    assert_eq!(lab.h.open_worker_threads_on_machine("m"), 1, "병합 대기의 정리 중도 원래 제외를 보존한다");
     lab.h.update_rec("demo", &ready, |r| r.resolve_pending = None).unwrap();
     assert_eq!(lab.h.thread_show("demo", &ready).unwrap().stage, None);
 }
@@ -1632,9 +1695,9 @@ fn old_report_stages_are_backfilled_from_verified_copies_on_open() {
         std::fs::write(dir.join("threads").join(format!("{id}.md")), report).unwrap();
         ids.push(id);
     }
-    assert_eq!(lab.h.open_worker_threads("demo"), 4);
+    assert_eq!(lab.h.open_worker_threads_on_machine("m"), 4);
     let reopened = Host::open(lab.h.cfg.clone(), lab.h.state.clone()).unwrap();
-    assert_eq!(reopened.open_worker_threads("demo"), 2);
+    assert_eq!(reopened.open_worker_threads_on_machine("m"), 2);
     assert_eq!(reopened.thread_show("demo", &ids[0]).unwrap().stage, Some(aaa_proto::ThreadStage::MergeReady));
     assert_eq!(reopened.thread_show("demo", &ids[1]).unwrap().stage, Some(aaa_proto::ThreadStage::Landing));
     // 사본 유실·hash 불일치 때는 보수적으로 센다. 다른 프로젝트 폴더나 운영 원본을 읽지 않는다.
@@ -1642,7 +1705,7 @@ fn old_report_stages_are_backfilled_from_verified_copies_on_open() {
     std::fs::remove_file(dir.join("threads").join(format!("{}.md", ids[1]))).unwrap();
     drop(reopened);
     let recovered = Host::open(lab.h.cfg.clone(), lab.h.state.clone()).unwrap();
-    assert_eq!(recovered.open_worker_threads("demo"), 4);
+    assert_eq!(recovered.open_worker_threads_on_machine("m"), 4);
     assert_eq!(recovered.thread_show("demo", &ids[0]).unwrap().stage, None);
     drop(recovered);
 }
@@ -2510,4 +2573,116 @@ async fn reserved_account_and_predecessor_survive_reopen_and_legacy_defaults_to_
     let mut legacy = serde_json::to_value(action).unwrap();
     legacy.as_object_mut().unwrap().remove("account");
     assert!(matches!(serde_json::from_value::<QueueOp>(legacy).unwrap(), QueueOp::Reserve { account: None, .. }));
+}
+
+/// 한도가 찬 머신(mac-a)을 지정한 앞 예약이 기다려도, 여유가 있는 다른 머신(mac-b)의 뒤 자동 예약은 막지 않는다.
+#[tokio::test]
+async fn full_machine_does_not_block_queued_auto_task_on_free_machine() {
+    use aaa_proto::{AGENT_LINK, AgentHello, AgentRequest, AgentResponse, LinkMsg, MachineThreadLimit, Outcome};
+    let lab = Lab::new();
+    let mut handles = Vec::new();
+    for (mid, name, local) in [("m-a", "mac-a", true), ("m-b", "mac-b", false)] {
+        let (tx, mut rx) = aaa_common::conn::frame_channel();
+        let conn = crate::AgentConn::new(tx, 1);
+        let pending = conn.pending.clone();
+        let mid_s = mid.to_string();
+        handles.push(tokio::spawn(async move {
+            while let Some((_, bytes)) = rx.recv().await {
+                if let LinkMsg::Req { id, body, .. } = serde_json::from_slice::<LinkMsg>(&bytes).unwrap() {
+                    let resp = match body {
+                        AgentRequest::Harnesses => Outcome::Ok(AgentResponse::Profiles {
+                            profiles: vec![aaa_proto::ProfileView {
+                                name: "claude".into(),
+                                harness: "claude".into(),
+                                model: None,
+                                effort: None,
+                                args: vec![],
+                                description: String::new(),
+                                builtin: true,
+                            }],
+                        }),
+                        AgentRequest::ThreadPrepare(_) => Outcome::Err(aaa_proto::ErrorBody::new(
+                            ErrorCode::Unavailable,
+                            format!("start_wait: launch-reached-{mid_s}"),
+                        )),
+                        _ => Outcome::Err(aaa_proto::ErrorBody::new(ErrorCode::BadRequest, "unexpected")),
+                    };
+                    if let Some(reply) = pending.lock().unwrap().remove(&id) {
+                        reply.send(resp).unwrap();
+                    }
+                }
+            }
+        }));
+        lab.h.agent_connected(
+            &AgentHello {
+                proto: AGENT_LINK,
+                machine_id: mid.into(),
+                machine_name: name.into(),
+                boot_id: "boot".into(),
+                os: "test".into(),
+                arch: "test".into(),
+                software: "test".into(),
+                features: vec!["host_profiles.v1".into()],
+                dev_mode: true,
+                sha256: None,
+                selfcheck: None,
+                sessions: vec![],
+                identity: None,
+                harness: vec![],
+            },
+            local,
+            conn,
+        );
+    }
+    lab.h.machine_max_threads_set("mac-a", MachineThreadLimit::Count(1), "local:cli").unwrap();
+    lab.h.machine_max_threads_set("mac-b", MachineThreadLimit::Count(1), "local:cli").unwrap();
+    for m in ["mac-a", "mac-b"] {
+        let view = lab.h.workspace_access_view("demo", m).unwrap();
+        lab.h.workspace_access_set("demo", m, tasks::REPO_DIR, true, &view.revision, "local:cli").unwrap();
+    }
+    // mac-a 1/1(가득 참), mac-b 0/1(여유)
+    lab.h
+        .db
+        .thread_insert_next("demo", |id| {
+            let mut r = ThreadRec::starting("demo", "점유", "m-a", "claude", Role::Worker, ThreadKind::Dir, 1);
+            r.id = id.into();
+            r.status = ThreadStatus::Open;
+            serde_json::to_string(&r).unwrap()
+        })
+        .unwrap();
+    lab.write(
+        "## Backlog\n- [ ] A 고정 (claude@mac-a) [작업 폴더]\n  범위\n- [ ] 자동 배정 (claude) [작업 폴더]\n  범위\n",
+    );
+    for title in ["A 고정", "자동 배정"] {
+        let t = lab.h.task_board("demo").unwrap().tasks.into_iter().find(|t| t.title == title).unwrap();
+        lab.h
+            .task_queue(
+                "demo",
+                QueueOp::Reserve {
+                    account: None,
+                    task: t.title,
+                    block: t.block_sha256,
+                    profile: "claude".into(),
+                    profile_revision: model_selection(&lab.h, "claude").unwrap().2,
+                    after: None,
+                    after_all: None,
+                },
+                "device:user",
+            )
+            .await
+            .unwrap();
+    }
+    lab.h.queue_pass("demo").await.unwrap();
+    let rows = lab.h.db.queue_list("demo").unwrap();
+    assert_eq!(rows[0].task.title, "A 고정");
+    assert_eq!(rows[0].state, S::Queued);
+    assert_eq!(rows[0].reason, "자리 대기");
+    assert_eq!(rows[1].task.title, "자동 배정");
+    assert!(rows[1].thread.is_some(), "여유 있는 mac-b로 자동 배정이 기동 선점에 도달해야 한다: {rows:#?}");
+    let launched = lab.h.load("demo", rows[1].thread.as_deref().unwrap()).unwrap();
+    assert_eq!(launched.machine_id, "m-b");
+    for h in handles {
+        h.abort();
+        let _ = h.await;
+    }
 }

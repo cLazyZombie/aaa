@@ -468,18 +468,29 @@ pub struct ThreadStartPreview {
     pub machine: Option<String>,
     /// project.toml `repos`(worktree로 시작할 저장소). 비면 작업 폴더로 시작한다
     pub repos: Vec<RepoChoice>,
-    /// 사용자·coordinator가 띄운 열린 Worker 수(시작·정리 중 포함)와 host가 집행하는 한도. 자동화·병합 대기·착지 한 자리는 뺀다.
-    pub open_threads: u32,
-    pub max_parallel_threads: u32,
+    /// 머신별 현재 Worker thread 자리 사용량과 유효 한도(모든 프로젝트 합산, 자동화·기획 대화·병합 대기·착지 1자리 제외, FRONT_API 1.210)
+    #[serde(default)]
+    pub machine_slots: std::collections::BTreeMap<String, MachineSlotUsage>,
     /// 이미 열린 thread가 이 task를 맡았다 등
     pub warnings: Vec<String>,
     /// task 저장소 칸(FRONT_API 1.73, `TaskView.repo`). 비면 창이 저장소나 작업 폴더를 고르게 한다
     pub repo: Option<String>,
     /// host 로컬 머신 이름(`RepoChoice.machine`이 빈 저장소의 머신)
     pub local_machine: Option<String>,
-    /// 덜 붐비는 차례의 머신(연결·점검 이상 없음, 모든 프로젝트의 열린 thread 적은 차례 → 부하 → 이름). owner가 머신을 정하지 않았으면
-    /// 그 저장소가 있는 머신 가운데 앞의 것이 기본값이다
+    /// 덜 붐비는 차례의 머신(자리 여유가 있는 머신 우선, 그다음 한도 찬 머신. 연결·점검 이상 없음, 열린 thread÷비중 → 부하 → 이름).
+    /// owner가 머신을 정하지 않았으면 그 저장소가 있는 머신 가운데 앞의 것이 기본값이다
     pub machine_order: Vec<String>,
+}
+
+/// 머신 하나의 현재 Worker thread 자리 사용량과 유효 한도(FRONT_API 1.210)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct MachineSlotUsage {
+    /// 지금 이 머신에서 자리를 차지한 Worker thread 수(모든 프로젝트 합산)
+    pub open: u32,
+    /// 유효 최대 동시 Worker thread 수(제한 없음이면 None)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub limit: Option<u32>,
 }
 
 /// thread를 시작할 저장소 하나(project.toml `repos`)

@@ -1294,6 +1294,16 @@ fn run(cli: Cli) -> Result<ExitCode> {
                             Some(value.parse().with_context(|| format!("비중은 0 이상 숫자나 auto다: {value}"))?)
                         },
                     },
+                    MachineCmd::MaxThreads { name, value } => FrontRequest::MachineMaxThreadsSet {
+                        machine: name,
+                        limit: match value.trim() {
+                            "default" | "auto" => aaa_proto::MachineThreadLimit::Default,
+                            "unlimited" | "none" => aaa_proto::MachineThreadLimit::Unlimited,
+                            other => aaa_proto::MachineThreadLimit::Count(other.parse().with_context(|| {
+                                format!("동시 thread 한도는 0~1000 숫자, default, 또는 unlimited다: {value}")
+                            })?),
+                        },
+                    },
                 },
             )
         }

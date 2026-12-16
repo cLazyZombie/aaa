@@ -189,6 +189,13 @@ pub struct UnparkOption {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub blocked: Option<String>,
+    /// 이 머신의 현재 Worker thread 자리 사용량(FRONT_API 1.210)
+    #[serde(default)]
+    pub open: u32,
+    /// 이 머신의 유효 최대 동시 Worker thread 수(제한 없음이면 None, FRONT_API 1.210)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub limit: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -196,9 +203,6 @@ pub struct UnparkPreview {
     pub project: String,
     pub thread: String,
     pub options: Vec<UnparkOption>,
-    /// 지금 자리를 차지한 사용자 thread 수와 한도. 다 찼으면 이어 하기가 거부된다
-    pub open: u32,
-    pub limit: u32,
 }
 
 /// 사용자가 직접 허용한 한도 초과 시작. 시작 시각·요청자·coordinator가 인용한 지시를 보존한다.

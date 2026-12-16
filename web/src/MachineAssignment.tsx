@@ -1,7 +1,8 @@
-// 머신 정보 패널의 자동 배정 비중과 독점 예약(t-1265). 값은 host 상태 사건의 MachineView가 정본이다.
+// 머신 정보 패널의 동시 thread 한도·자동 배정 비중과 독점 예약(t-1265·t-3059). 값은 host 상태 사건의 MachineView가 정본이다.
 import { useState } from "react";
-import type { DeviceRole, MachineView } from "./gen/proto";
+import type { DeviceRole, MachineThreadLimit, MachineView } from "./gen/proto";
 import { call } from "./api";
+import { DEFAULT_MACHINE_MAX_THREADS, machineLimitText } from "./machineLimit";
 
 const PERIODS: [string, number | null][] = [["풀 때까지", null], ["1시간", 3_600_000], ["4시간", 14_400_000], ["하루", 86_400_000]];
 
@@ -11,6 +12,7 @@ function weightText(weight: number | null | undefined, cpus: number | undefined)
 }
 
 export function MachineAssignment({ machine, role }: { machine: MachineView; role: DeviceRole }) {
+  const [maxThreads, setMaxThreads] = useState("");
   const [weight, setWeight] = useState("");
   const [holder, setHolder] = useState("");
   const [note, setNote] = useState("");
@@ -20,11 +22,16 @@ export function MachineAssignment({ machine, role }: { machine: MachineView; rol
   const locked = busy || role === "reader";
   const cpus = machine.health?.cpus;
   const r = machine.reservation;
+  const limitMode = machine.max_threads ?? "default";
   const run = async (body: () => Promise<unknown>) => {
     setBusy(true);
     setError(null);
     try { await body(); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
   };
+  const saveMaxThreads = (limit: MachineThreadLimit) => run(async () => {
+    await call({ op: "machine_max_threads_set", machine: machine.name, limit });
+    setMaxThreads("");
+  });
   const saveWeight = (value: number | null) => run(async () => {
     await call({ op: "machine_weight_set", machine: machine.name, weight: value });
     setWeight("");
@@ -35,10 +42,20 @@ export function MachineAssignment({ machine, role }: { machine: MachineView; rol
     setHolder("");
     setNote("");
   });
+  const parsedLimit = Number(maxThreads);
+  const maxThreadsOk = maxThreads.trim() !== "" && Number.isInteger(parsedLimit) && parsedLimit >= 0 && parsedLimit <= 1000;
   const parsed = Number(weight);
   const weightOk = weight.trim() !== "" && Number.isInteger(parsed) && parsed >= 0 && parsed <= 1024;
   return <section aria-label="자동 배정" className="machine-assignment" aria-busy={busy}>
     <h3>자동 배정</h3>
+    <div className="machine-assignment-row" data-testid="machine-max-threads">
+      <span>동시 thread</span>
+      <strong>{machineLimitText(machine)}</strong>
+      <input type="number" min={0} max={1000} inputMode="numeric" value={maxThreads} placeholder={String(DEFAULT_MACHINE_MAX_THREADS)} disabled={locked} onChange={e => setMaxThreads(e.target.value)} aria-label={`${machine.name} 동시 thread 한도`} />
+      <button type="button" disabled={locked || !maxThreadsOk} onClick={() => void saveMaxThreads({ count: parsedLimit })}>저장</button>
+      {limitMode !== "unlimited" && <button type="button" className="ghost" disabled={locked} onClick={() => void saveMaxThreads("unlimited")}>무제한</button>}
+      {limitMode !== "default" && <button type="button" className="ghost" disabled={locked} onClick={() => void saveMaxThreads("default")}>기본({DEFAULT_MACHINE_MAX_THREADS})</button>}
+    </div>
     <div className="machine-assignment-row" data-testid="machine-weight">
       <span>비중</span>
       <strong>{weightText(machine.weight, cpus)}</strong>

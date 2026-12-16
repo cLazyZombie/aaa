@@ -18,7 +18,12 @@ impl Host {
     pub fn machine_views(&self) -> Vec<MachineView> {
         let host_software = aaa_common::util::software();
         // DB·할 일 파일은 inner 잠금 밖에서 읽는다
-        let (mut reservations, weights) = (self.machine_reservations(), self.machine_weights());
+        let (mut reservations, weights, worker_slots, max_threads) = (
+            self.machine_reservations(),
+            self.machine_weights(),
+            self.db.all_machine_worker_slots().unwrap_or_default(),
+            self.machine_max_threads_map(),
+        );
         let i = self.inner.lock().unwrap();
         let mut v: Vec<_> = i
             .machines
@@ -43,6 +48,8 @@ impl Host {
                 selfcheck: m.build.selfcheck.clone(),
                 reservation: reservations.remove(id),
                 weight: weights.get(id).copied(),
+                worker_threads: Some(worker_slots.get(id).copied().unwrap_or(0)),
+                max_threads: Some(max_threads.get(id).copied().unwrap_or_default()),
             })
             .collect();
         v.sort_by(|a, b| b.local.cmp(&a.local).then(a.name.cmp(&b.name)));

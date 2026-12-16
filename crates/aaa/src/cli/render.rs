@@ -542,6 +542,14 @@ pub(super) fn render_front(r: &FrontResponse) -> String {
                 if m.dev_mode { "\t개발 모드" } else { "" },
                 health_text(m)
             );
+            let slots = match (m.worker_threads, m.max_threads) {
+                (Some(used), Some(aaa_proto::MachineThreadLimit::Default)) => {
+                    format!("thread {used}/{}(기본) · ", aaa_proto::DEFAULT_MACHINE_MAX_THREADS)
+                }
+                (Some(used), Some(aaa_proto::MachineThreadLimit::Count(cap))) => format!("thread {used}/{cap} · "),
+                (Some(used), Some(aaa_proto::MachineThreadLimit::Unlimited)) => format!("thread {used}/무제한 · "),
+                _ => String::new(),
+            };
             let weight = match (m.weight, m.health.as_ref().map(|h| h.cpus)) {
                 (Some(w), _) => format!("비중 {w}"),
                 (None, Some(c)) => format!("비중 {c}(CPU)"),
@@ -556,7 +564,7 @@ pub(super) fn render_front(r: &FrontResponse) -> String {
                     r.by
                 )
             });
-            let _ = writeln!(s, "  {weight}{}", reservation.unwrap_or_default());
+            let _ = writeln!(s, "  {slots}{weight}{}", reservation.unwrap_or_default());
         }
     };
     match r {
@@ -1130,7 +1138,6 @@ pub(super) fn render_front(r: &FrontResponse) -> String {
             let _ = writeln!(s, "goal: {}", v.goal);
             let _ = writeln!(s, "thread_profile: {}", v.thread_profile);
             let _ = writeln!(s, "coordinator_profile: {}", v.coordinator_profile);
-            let _ = writeln!(s, "max_parallel_threads: {}", v.max_parallel_threads);
             let _ = writeln!(s, "auto_resolve_days: {}", v.auto_resolve_days);
             let _ = writeln!(s, "nudge: {}", v.nudge);
             let _ = writeln!(s, "mute: {}", v.mute);
@@ -1144,7 +1151,8 @@ pub(super) fn render_front(r: &FrontResponse) -> String {
             }
         }
         FrontResponse::UnparkPreview(p) => {
-            let _ = writeln!(s, "{}/{} 이어 하기 · 열린 thread {}/{}", p.project, p.thread, p.open, p.limit);
+            let _ = writeln!(s, "{}/{} 이어 하기", p.project, p.thread);
+            let mut any_full = false;
             for o in &p.options {
                 let way = match (o.same, o.conversation.as_str()) {
                     (true, "resume") => "같은 대화".to_string(),
@@ -1155,16 +1163,23 @@ pub(super) fn render_front(r: &FrontResponse) -> String {
                     ),
                 };
                 let mark = if o.same { " (보류한 머신)" } else { "" };
+                let slot = match o.limit {
+                    Some(cap) => format!(" · thread {}/{cap}", o.open),
+                    None => format!(" · thread {}/무제한", o.open),
+                };
+                let full = o.limit.is_some_and(|cap| o.open >= cap);
+                any_full |= full && o.blocked.is_none();
                 match &o.blocked {
                     Some(why) => {
-                        let _ = writeln!(s, "  {}{mark}	불가: {why}", o.machine);
+                        let _ = writeln!(s, "  {}{mark}	불가: {why}{slot}", o.machine);
                     }
                     None => {
-                        let _ = writeln!(s, "  {}{mark}	{way}", o.machine);
+                        let full_note = if full { " (한도 참)" } else { "" };
+                        let _ = writeln!(s, "  {}{mark}	{way}{slot}{full_note}", o.machine);
                     }
                 }
             }
-            if p.open >= p.limit {
+            if any_full {
                 s.push_str("실행 한도가 찼다: 자리가 나야 이어 한다\n");
             }
         }
@@ -1759,7 +1774,17 @@ pub(super) fn render_front(r: &FrontResponse) -> String {
             if !p.machine_order.is_empty() {
                 let _ = writeln!(s, "덜 붐비는 차례: {}", p.machine_order.join(", "));
             }
-            let _ = writeln!(s, "열린 thread: {}/{}", p.open_threads, p.max_parallel_threads);
+            if !p.machine_slots.is_empty() {
+                let slots: Vec<String> = p
+                    .machine_slots
+                    .iter()
+                    .map(|(m, u)| match u.limit {
+                        Some(cap) => format!("{m} {}/{cap}", u.open),
+                        None => format!("{m} {}/무제한", u.open),
+                    })
+                    .collect();
+                let _ = writeln!(s, "머신 thread: {}", slots.join(", "));
+            }
             for w in &p.warnings {
                 let _ = writeln!(s, "경고: {w}");
             }

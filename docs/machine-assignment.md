@@ -1,4 +1,4 @@
-# 머신 배정: 독점 예약·착지·비중
+# 머신 배정: 독점 예약·착지·동시 한도·비중
 
 host가 각 머신의 사용을 통제한다. coordinator가 말이나 memory 규칙으로 머신을 비우거나 미루지 않는다(t-1265).
 
@@ -10,9 +10,10 @@ host가 각 머신의 사용을 통제한다. coordinator가 말이나 memory �
 2. 그 일의 workspace(저장소 이름 또는 작업 폴더) 자동 배정을 사람이 허용한 머신([workspace 허용](workspace-access.md))
 3. 다른 일의 독점 예약이 걸리지 않은 머신
 4. 착지 중이 아닌 머신: 보고 첫 줄이 `[착지]`인 thread가 지금 쓰는 머신이다. 착지는 host 머신 하나에 묶이지 않고 그 thread의 작업 머신에서 할 수 있으므로 thread 머신을 본다.
-5. 열린 thread÷비중이 작은 머신, 같으면 1분 부하가 낮은 머신, 그다음 이름
+5. 머신별 동시 Worker thread 한도에 남은 자리가 있는 머신(일반 Worker 시작·예약 큐만 해당, 자동화 thread와 `--over-limit` 시작은 제외)
+6. 열린 thread÷비중이 작은 머신, 같으면 1분 부하가 낮은 머신, 그다음 이름
 
-후보가 없으면 시작하지 않고 기다린다. 할 일 예약 큐의 대기 이유와 자동화 `routine runs`에는 「뺀 머신: mac-a 독점 예약(d-0001 · 빌드 측정), mac-b 착지 중(t-0002)」처럼 뺀 까닭이 남는다.
+후보가 없으면 시작하지 않고 기다린다. 할 일 예약 큐의 대기 이유와 자동화 `routine runs`에는 「뺀 머신: mac-a 독점 예약(d-0001 · 빌드 측정), mac-b 착지 중(t-0002), mac-c 한도 참(3/3)」처럼 뺀 까닭이 남는다.
 
 머신을 지정한 시작(할 일 owner `모델@머신`, 자동화 `machines` 목록, `--machine`)에는 착지 중 제외와 비중을 쓰지 않는다. 독점 예약은 지정한 시작도 막는다(아래).
 
@@ -58,9 +59,28 @@ thread에서 자기 예약을 풀면 `aaa machine release`가 `ok <머신>`을 �
 
 coordinator는 측정 brief와 착지 창에 이 절차를 적는다. 대기는 해당 머신에서 부하가 큰 측정·검증을 시작할 때만 적용한다.
 
+## 동시 thread 한도
+
+머신마다 동시에 돌릴 수 있는 최대 Worker thread 수를 정한다(프로젝트 전체 한도는 없다).
+
+- 미설정 머신의 기본 한도는 **3개**다. 머신마다 `0~1000` 숫자, `default`(기본 3개), 또는 `unlimited`(제한 없음)로 설정할 수 있다.
+- 모든 프로젝트의 해당 머신 Worker thread를 합산해 센다. 자동화 thread, 기획 대화, coordinator, `[병합 준비됨]`, 머신당 `[착지]` 1자리는 제외한다.
+- 설정 변경은 사용자(웹 기기 정보 「자동 배정」·세션 밖 CLI)와 coordinator 모두 할 수 있다. 일반 worker thread와 읽기 전용 기기는 거부한다.
+- 웹 왼쪽 머신 목록은 머신마다 `사용 중/한도`(예: `2/3`, 무제한은 `2/∞`)를 표시하며, 한도가 차면 강조한다.
+- 한도가 찬 머신은 자동 배정에서 빠진다. 예약 큐에서 한도가 찬 머신을 지정한 앞 예약이 기다려도, 여유 자리가 있는 다른 머신을 쓰는 뒤 예약은 그대로 시작한다(같은 머신을 겨루는 예약은 FIFO 순서를 지킨다).
+- 사용자가 한도 무시를 지시한 시작(`--over-limit`, coordinator는 `--user-request` 필요)은 머신별 한도를 넘어도 바로 시작한다.
+
+```sh
+aaa machine max-threads mac-a 3
+aaa machine max-threads mac-b 2
+aaa machine max-threads mac-c unlimited
+aaa machine max-threads mac-a default
+aaa machine list   # 머신별 thread 사용 중/한도, 비중, 예약
+```
+
 ## 비중
 
-자동 배정 몫이다. 기본은 agent 건강 보고의 CPU 수(논리 코어)이고 사람이 머신마다 숫자로 바꾼다(웹 기기 정보 또는 세션 밖 `aaa machine weight <머신> <N|auto>`). 0이면 자동 배정에서 뺀다(지정한 시작은 받는다). 24코어 머신에 열린 thread 3개(0.125)는 8코어 머신에 2개(0.25)보다 먼저 고른다. 비중은 동시 thread 상한이 아니다. 상한은 프로젝트 `max_parallel_threads`다.
+자동 배정 몫이다. 기본은 agent 건강 보고의 CPU 수(논리 코어)이고 사람이 머신마다 숫자로 바꾼다(웹 기기 정보 또는 세션 밖 `aaa machine weight <머신> <N|auto>`). 0이면 자동 배정에서 뺀다(지정한 시작은 받는다). 24코어 머신에 열린 thread 3개(0.125)는 8코어 머신에 2개(0.25)보다 먼저 고른다. 비중은 동시 thread 상한이 아니다. 상한은 머신별 동시 thread 한도(`aaa machine max-threads`)다.
 
 ## 자동화
 

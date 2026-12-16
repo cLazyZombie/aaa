@@ -122,6 +122,21 @@ export default async function () {
       await p.getByTestId("machine-weight").getByRole("button", { name: "CPU 수로" }).click();
       await domIs(p, "CPU 수로 되돌림", () => document.querySelector('[data-testid="machine-weight"] strong')?.textContent?.endsWith("(CPU 수)") === true);
       assert.equal(machine().weight, undefined);
+      // 머신별 동시 thread 한도: 기본 3, 숫자·무제한·기본 복원, 머신 목록 사용 중/한도 반영
+      await domIs(p, "기본 동시 한도 0/3", () => document.querySelector('[data-testid="machine-max-threads"] strong')?.textContent === "0/3 (기본)");
+      await p.getByLabel("labA 동시 thread 한도").fill("5");
+      await p.getByTestId("machine-max-threads").getByRole("button", { name: "저장" }).click();
+      await domIs(p, "동시 한도 5 반영", () => document.querySelector('[data-testid="machine-max-threads"] strong')?.textContent === "0/5"
+        && document.querySelector('[data-testid="machine-slots-labA"]')?.textContent === "0/5");
+      assert.deepEqual(machine().max_threads, { count: 5 });
+      await p.getByTestId("machine-max-threads").getByRole("button", { name: "무제한" }).click();
+      await domIs(p, "동시 한도 무제한 반영", () => document.querySelector('[data-testid="machine-max-threads"] strong')?.textContent === "0/무제한"
+        && document.querySelector('[data-testid="machine-slots-labA"]')?.textContent === "0/∞");
+      assert.equal(machine().max_threads, "unlimited");
+      await p.getByTestId("machine-max-threads").getByRole("button", { name: "기본(3)" }).click();
+      await domIs(p, "동시 한도 기본 복원", () => document.querySelector('[data-testid="machine-max-threads"] strong')?.textContent === "0/3 (기본)"
+        && document.querySelector('[data-testid="machine-slots-labA"]')?.textContent === "0/3");
+      assert.equal(machine().max_threads, "default");
     } finally { await p.context().close(); }
   });
 }

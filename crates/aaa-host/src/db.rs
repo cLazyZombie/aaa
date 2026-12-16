@@ -344,11 +344,11 @@ impl Db {
         project: &str,
         key: Option<&str>,
         admission: Option<&StartAdmission>,
-        limit: Option<u32>,
+        limit_machine_name: Option<&str>,
         reservation: Option<(&str, &str)>,
         make: impl FnOnce(&str) -> String,
     ) -> Result<(String, bool)> {
-        self.try_thread_insert_admitted(project, key, admission, limit, reservation, |id| Ok(make(id)))
+        self.try_thread_insert_admitted(project, key, admission, limit_machine_name, reservation, |id| Ok(make(id)))
     }
 }
 

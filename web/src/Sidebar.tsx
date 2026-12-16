@@ -58,6 +58,7 @@ import { type RolloutSnapshot } from "./RolloutCard";
 import { RolloutPopover } from "./RolloutPopover";
 import { aaaVersion, machineRollout, rolloutBusy, rolloutLabels } from "./rolloutStatus";
 import { MachineMeters } from "./MachineMeters";
+import { effectiveMachineLimit, isMachineFull, machineSlotCompact } from "./machineLimit";
 import { machineStats } from "./machineStats";
 import { reservationDetail } from "./machineReservation";
 import { ListId } from "./ListId";
@@ -441,6 +442,13 @@ function MachineStrip(props: SidebarProps) {
         const problems = online && m.problems.length > 0 ? m.problems.map((p) => p.text).join("\n") : null;
         const stats = machineStats(m);
         const agents = machineAgents(props, m, threadOf);
+        const slotCompact = machineSlotCompact(m);
+        const slots = slotCompact !== null ? {
+          used: m.worker_threads ?? 0,
+          limit: effectiveMachineLimit(m.max_threads),
+          compact: slotCompact,
+          full: isMachineFull(m),
+        } : null;
         const deployment = machineRollout(card, m.name);
         const reserved = m.reservation ?? null;
         return (
@@ -465,6 +473,7 @@ function MachineStrip(props: SidebarProps) {
                 <MachineMeters
                   stats={stats}
                   name={m.name}
+                  slots={slots}
                   agents={{
                     count: agents.length,
                     working: agents.filter((r) => r.p.agent?.activity === "working").length,
@@ -490,6 +499,7 @@ function MachineStrip(props: SidebarProps) {
               {m.software ? aaaVersion(m.software) : "aaa 판 알 수 없음"}
               {m.software && m.software_differs && " · host와 다름"}
               {m.software && (!online || !connected) && " · 마지막 확인"}
+              {!stats && slots && <span data-testid={`machine-slots-${m.name}`}> · thread {slots.compact}</span>}
               {deployment && <span className="machine-rollout-status" data-state={card?.steps[card.cursor]?.machine === m.name ? card.state : undefined}>
                 {deployment.busy && connected && <span className="rollout-spinner" aria-hidden="true" />}
                 {!connected ? `마지막 수신: ${deployment.label}` : deployment.label}

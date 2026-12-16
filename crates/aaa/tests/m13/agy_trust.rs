@@ -383,7 +383,8 @@ fn agy_shared_subscription_delivers_briefs_on_same_machine_and_after_remote_unpa
     );
     watch.wait("labB 연결", |s| s.connected("labB").then_some(()));
     w.h.ok(&["machine", "workspaces", "labB", "--allow", "작업 폴더"]);
-    w.h.ok(&["project", "set", "demo", "max_parallel_threads", "2"]);
+    w.h.ok(&["machine", "max-threads", "labA", "2"]);
+    w.h.ok(&["machine", "max-threads", "labB", "1"]);
 
     let start = |title: &str, task: &str| {
         w.start(&["--title", title, "--machine", "labA", "--profile", "gemini", "--kind", "dir", "--task-file", task])
@@ -412,14 +413,16 @@ fn agy_shared_subscription_delivers_briefs_on_same_machine_and_after_remote_unpa
     accept(&resumed);
     assert_eq!(w.h.pane(keeper_pane)["state"], "running");
 
-    let third_task = w.task("third-agy.md", "프로젝트 한도 확인");
-    let denied =
+    let third_task = w.task("third-agy.md", "머신 한도 확인");
+    let denied_b =
         w.h.json(&[
             "thread",
             "start",
             "demo",
             "--title",
-            "초과 작업",
+            "labB 초과 작업",
+            "--machine",
+            "labB",
             "--profile",
             "gemini",
             "--kind",
@@ -427,6 +430,26 @@ fn agy_shared_subscription_delivers_briefs_on_same_machine_and_after_remote_unpa
             "--task-file",
             &third_task,
         ])
-        .expect_err("프로젝트 한도에 도달했다");
-    assert!(denied.contains("프로젝트 실행 한도 2"), "{denied}");
+        .expect_err("labB 한도에 도달했다");
+    assert!(denied_b.contains("labB 실행 한도 1"), "{denied_b}");
+    let second_a = start("labA 둘째 작업", &w.task("second-a-agy.md", "labA 두 번째 작업"));
+    accept(&second_a);
+    let denied_a =
+        w.h.json(&[
+            "thread",
+            "start",
+            "demo",
+            "--title",
+            "labA 초과 작업",
+            "--machine",
+            "labA",
+            "--profile",
+            "gemini",
+            "--kind",
+            "dir",
+            "--task-file",
+            &third_task,
+        ])
+        .expect_err("labA 한도에 도달했다");
+    assert!(denied_a.contains("labA 실행 한도 2"), "{denied_a}");
 }
