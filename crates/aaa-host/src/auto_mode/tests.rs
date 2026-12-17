@@ -401,6 +401,9 @@ async fn long_running_mode_pages_records_and_can_review_an_older_decision() {
                 reviewed: false,
                 reconsideration: None,
                 files_base: None,
+                report_id: None,
+                title: None,
+                review: false,
             })
             .collect(),
         forgotten: vec![],
@@ -494,6 +497,9 @@ async fn forgetting_decisions_clears_every_list_but_never_reopens_an_auto_resend
         reviewed: false,
         reconsideration: None,
         files_base: None,
+        report_id: None,
+        title: None,
+        review: false,
     };
     h.auto_reserve("demo", &rec, pending("auto-q-9999")).unwrap();
     h.call(DeviceRole::Controller, "device:phone", forget(vec![], true)).await.unwrap();

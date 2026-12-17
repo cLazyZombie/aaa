@@ -234,10 +234,34 @@ export default async function () {
       assert.equal(record.reviewed, true);
       assert.equal(record.reconsideration, "A를 다시 검토해라");
 
+      // 기본 검수 카드 자동 답(t-3114): 카드에 그때 보고 첫 줄·첫 단락, 웹 보고서 열기, 기본 검수 표지가 보인다
+      fs.writeFileSync(`${root}/review-task.md`, "글자 렌더 시안\n");
+      const review = aaa("thread", "start", "demo", "--title", "글자 렌더 시안", "--machine", "labA", "--profile", "fake-worker", "--kind", "dir", "--task-file", `${root}/review-task.md`);
+      await until("검수 thread brief 전달", () => aaa("thread", "show", "demo", review.id).brief === "delivered");
+      aaa("thread", "auto-mode", review.id, "on");
+      const reviewDir = aaa("thread", "show", "demo", review.id).work_dir;
+      fs.mkdirSync(`${reviewDir}/library`, { recursive: true });
+      fs.writeFileSync(`${reviewDir}/library/index.html`, "<!doctype html><meta charset=utf-8><title>시안</title><h1>글자 렌더 시안</h1><p>Canvas와 WebGL 보정 비교</p>");
+      fs.writeFileSync(`${reviewDir}/report.md`, "[검수 대기] 글자 렌더 시안을 WebGL 보정으로 만들었다\n\nWebGL 보정으로 거친 가장자리가 사라졌고 스크롤 60fps를 유지한다. [웹 보고서](library/index.html)에서 비교 그림을 본다.\n\n## Report\n- 남은 것 없음\n\n## 진행\n- [x] 시안\n\n## Next\n");
+      await until("기본 검수 카드", () => aaa("thread", "show", "demo", review.id).questions?.review === true);
+      const reviewId = aaa("thread", "show", "demo", review.id).questions.items[0].id;
+      fs.writeFileSync(`${root}/auto-review.txt`, "비교 그림에서 가장자리 개선을 확인했다.");
+      assert.equal((await run(["question", "answer", reviewId, "A", "--auto", "--reason-file", `${root}/auto-review.txt`])).complete, true);
+      for (const [p, name] of [[desktop, "1280"], [mirror, "390"]]) {
+        await p.evaluate(id => { location.hash = `question=${id}`; }, reviewId);
+        const card = p.getByTestId("auto-decision-card");
+        await card.getByTestId("auto-decision-report-head").getByText("글자 렌더 시안을 WebGL 보정으로 만들었다", { exact: false }).waitFor();
+        await card.getByTestId("auto-decision-default-review").waitFor();
+        await shot(p, `100-auto-decision-review-${name}`);
+        await card.getByTestId("question-report-open").click();
+        await card.getByTestId("question-report-frame").waitFor();
+        await shot(p, `100-auto-decision-report-open-${name}`);
+      }
+
       // 끄면 자동 답 거부, 이전 기록은 보존
       aaa("thread", "auto-mode", threadId, "off");
       assert.equal(aaa("thread", "show", "demo", threadId).auto_mode ?? false, false);
-      assert.equal((await call(desktop, { op: "asks" })).ok.auto_decisions.length, 2);
+      assert.equal((await call(desktop, { op: "asks" })).ok.auto_decisions.length, 3);
 
       // 모두 지우기가 두 기기에서 함께 빠진다
       await desktop.getByTestId("asks-auto-forget-all").click();

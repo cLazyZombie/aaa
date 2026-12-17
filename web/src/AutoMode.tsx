@@ -1,10 +1,11 @@
-import { createContext, useContext, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { Check, ChevronDown, Trash2 } from "lucide-react";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { call } from "./api";
 import type { AutoDecision, FrontResponse } from "./gen/proto";
-import type { AsksData } from "./asksModel";
+import { reportHead, type AsksData } from "./asksModel";
 import { AskMarkdown } from "./AsksView";
+import { QuestionReports } from "./QuestionReports";
 import { AutoModeIcon } from "./ThreadAutoMode";
 import "./AutoMode.css";
 
@@ -62,7 +63,40 @@ export function AutoDecisionLines() {
       confirmLabel="지우기" onConfirm={() => auto.forget([confirm.id], false)} onClose={() => setConfirm(null)} />}
   </div>;
 }
-export function AutoDecisionCard({ decision: d }: { decision: AutoDecision }) {
+type ReportCopy = { state: "loading" } | { state: "ok"; text: string } | { state: "missing" };
+// 결정할 때의 보고: 사본의 첫 줄·첫 단락과 전체, 그 판의 보고서(웹 보고서 포함) 열기. 사람이 답하는 질문 카드와 같은 근거다.
+function AutoDecisionReport({ d }: { d: AutoDecision }) {
+  const base = d.files_base;
+  const [copy, setCopy] = useState<ReportCopy | null>(base ? { state: "loading" } : null);
+  const [full, setFull] = useState(false);
+  useEffect(() => {
+    if (!base) return setCopy(null);
+    let live = true;
+    setCopy({ state: "loading" });
+    fetch(`${base}report.md`, { credentials: "same-origin" })
+      .then((res) => (res.ok ? res.text() : Promise.reject(new Error(`report.md ${res.status}`))))
+      .then((text) => { if (live) setCopy({ state: "ok", text }); }, () => { if (live) setCopy({ state: "missing" }); });
+    return () => { live = false; };
+  }, [base]);
+  if (!base && !d.report_id) return null;
+  const head = copy?.state === "ok" ? reportHead(copy.text) : null;
+  return <div className="auto-report" data-testid="auto-decision-report">
+    {copy?.state === "loading" && <p className="muted" role="status">보고 사본을 읽고 있다…</p>}
+    {copy?.state === "missing" && <p className="muted">그때 보고 사본이 없다</p>}
+    {head && <div className="auto-report-head" data-testid="auto-decision-report-head">
+      <AskMarkdown className="auto-report-line" base={base}>{head.line}</AskMarkdown>
+      {head.lead && <AskMarkdown base={base}>{head.lead}</AskMarkdown>}
+    </div>}
+    <div className="auto-report-tools">
+      <QuestionReports items={[d.question]} reportId={d.report_id} base={base} />
+      {copy?.state === "ok" && <button type="button" className="ghost small" aria-expanded={full} data-testid="auto-decision-report-toggle" onClick={() => setFull(!full)}>
+        {full ? "그때 보고 접기" : "그때 보고 보기"}
+      </button>}
+    </div>
+    {full && copy?.state === "ok" && <div className="ask-report" data-testid="auto-decision-report-full"><AskMarkdown base={base}>{copy.text}</AskMarkdown></div>}
+  </div>;
+}
+export function AutoDecisionCard({ decision: d, onThread }: { decision: AutoDecision; onThread?: (id: string) => void }) {
   const auto = useAutoMode();
   const [editing, setEditing] = useState(false);
   const [answer, setAnswer] = useState("");
@@ -76,8 +110,11 @@ export function AutoDecisionCard({ decision: d }: { decision: AutoDecision }) {
     finally { setBusy(false); }
   };
   return <section className="prompt-card ask-card auto-card" data-testid="auto-decision-card">
-    <div className="auto-card-head"><span className="auto-decision-label"><AutoModeIcon /> 자동 결정</span><span>{d.subject} · {new Date(d.at_ms).toLocaleString("ko-KR")} · {d.decided_by}</span></div>
-    <h3>{d.question.id} {d.question.text}</h3>
+    <div className="auto-card-head"><span className="auto-decision-label"><AutoModeIcon /> 자동 결정</span><span>{new Date(d.at_ms).toLocaleString("ko-KR")} · {d.decided_by}</span></div>
+    {onThread ? <button type="button" className="linkish auto-card-where" data-testid="auto-decision-thread" onClick={() => onThread(d.subject)} title="thread 열기">{d.subject}{d.title && <> · {d.title}</>}</button>
+      : <p className="auto-card-where">{d.subject}{d.title && <> · {d.title}</>}</p>}
+    <AutoDecisionReport d={d} />
+    <h3>{d.question.id} {d.question.text}{d.review && <>{" "}<span className="prompt-card-tag" data-testid="auto-decision-default-review">기본 검수 카드</span></>}</h3>
     {d.question.body && <AskMarkdown base={d.files_base}>{d.question.body}</AskMarkdown>}
     <div className="auto-choices">{d.question.choices.map((c, n) => <div key={n} className={n === d.pick ? "is-chosen" : ""}>
       <span>{c.letter ?? String.fromCharCode(65 + n)}</span><span>{c.label}{c.description && <small>{c.description}</small>}{c.body && <AskMarkdown base={d.files_base}>{c.body}</AskMarkdown>}</span>

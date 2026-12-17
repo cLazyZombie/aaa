@@ -177,6 +177,23 @@ export function askFileUrl(base: string | null | undefined, src: string): string
   return base + parts.map(encodeURIComponent).join("/") + fragment;
 }
 
+/** 보고 첫 줄(표지와 결론)과 바로 아래 첫 단락. 빈 줄·절 머리·code 울타리에서 단락이 끝난다 */
+export function reportHead(report: string): { line: string; lead: string } | null {
+  const lines = report.replace(/\r\n?/g, "\n").split("\n");
+  let i = lines.findIndex((l) => l.trim() !== "");
+  if (i < 0) return null;
+  const line = lines[i]!.trim().replace(/^#{1,6}\s+/, "");
+  i++;
+  while (i < lines.length && lines[i]!.trim() === "") i++;
+  const lead: string[] = [];
+  for (; i < lines.length; i++) {
+    const l = lines[i]!;
+    if (l.trim() === "" || /^#{1,6}\s/.test(l) || /^(```|~~~)/.test(l.trim())) break;
+    lead.push(l);
+  }
+  return { line, lead: lead.join("\n") };
+}
+
 /** 선택지 그림만 든 본문인가(카드 위 큰 그림으로 그린다) */
 export function choicePicture(body: string | null | undefined): { src: string; alt: string; rest: string } | null {
   if (!body) return null;
