@@ -2299,12 +2299,8 @@ async fn agy_waits_for_the_complete_draft_and_sends_at_most_one_enter() {
                                 reflowed_head()
                             }
                             [_, _, _] if reflow => {
-                                let end = if case == Case::ReflowMismatch { "다른 끝" } else { "끝" };
-                                agy_test_screen(&format!("↑ 2 more lines\n  줄\n  셋째 줄\n      {end}"), true)
-                            }
-                            [_, _, _, _] if reflow => {
                                 if case == Case::ReflowManual {
-                                    // 새 앞부분을 읽는 동안 사용자의 입력을 먼저 등록한다.
+                                    // 마지막으로 필요한 끝부분을 읽는 동안 사용자의 입력을 먼저 등록한다.
                                     let other = conn.clone();
                                     let manual = tokio::spawn(async move {
                                         other
@@ -2331,7 +2327,8 @@ async fn agy_waits_for_the_complete_draft_and_sends_at_most_one_enter() {
                                         .unwrap();
                                     manual.await.unwrap();
                                 }
-                                reflowed_head()
+                                let end = if case == Case::ReflowMismatch { "다른 끝" } else { "끝" };
+                                agy_test_screen(&format!("↑ 2 more lines\n  줄\n  셋째 줄\n      {end}"), true)
                             }
                             [_, key] if case == Case::NoOverlap && key == b"\x1b[1;5H" => {
                                 agy_test_screen("첫 줄\n  둘째 줄\n  ↓ 2 more lines", true)
@@ -2347,10 +2344,11 @@ async fn agy_waits_for_the_complete_draft_and_sends_at_most_one_enter() {
                         assert_ne!(case, Case::BeforePasteConfirm, "확인창에 입력했다");
                         if reflow {
                             let paste = format!("\x1b[200~{message}\x1b[201~");
+                            // 끝부분 위치가 바뀌면 Ctrl+End로 새 끝을 읽는다. 겹친 행과 전체 원문이 맞으면 Enter 한 번이다.
                             let expected: &[&[u8]] = if submit {
-                                &[paste.as_bytes(), b"\x1b[1;5H", b"\x1b[1;5F", b"\x1b[1;5H", b"\r"]
+                                &[paste.as_bytes(), b"\x1b[1;5H", b"\x1b[1;5F", b"\r"]
                             } else {
-                                &[paste.as_bytes(), b"\x1b[1;5H", b"\x1b[1;5F", b"\x1b[1;5H"]
+                                &[paste.as_bytes(), b"\x1b[1;5H", b"\x1b[1;5F"]
                             };
                             assert_eq!(Some(data.0.as_slice()), expected.get(writes.len()).copied(), "{case:?}");
                         }
@@ -2428,10 +2426,305 @@ async fn agy_waits_for_the_complete_draft_and_sends_at_most_one_enter() {
     }
 }
 
+/// 실제 agy 1.5.32 편집기의 이동(t-3077 PTY 확인): Ctrl+Home·Ctrl+End는 양끝, Down은 화면 행 하나씩 내려가며
+/// 커서가 보이는 마지막 행을 넘을 때만 창이 따라 내려간다. 마지막 행에서는 더 내려가지 않는다.
+struct FakeAgyEditor {
+    rows: Vec<String>,
+    visible: usize,
+    top: usize,
+    cursor: usize,
+}
+
+impl FakeAgyEditor {
+    fn pasted(rows: Vec<String>, visible: usize) -> Self {
+        let last = rows.len() - 1;
+        Self { top: rows.len() - visible, cursor: last, rows, visible }
+    }
+
+    fn key(&mut self, data: &[u8]) {
+        let last = self.rows.len() - 1;
+        match data {
+            b"\x1b[1;5H" => (self.cursor, self.top) = (0, 0),
+            b"\x1b[1;5F" => (self.cursor, self.top) = (last, self.rows.len() - self.visible),
+            _ => {
+                assert!(!data.is_empty() && data.chunks(3).all(|key| key == b"\x1b[B"), "이동 키가 아니다: {data:?}");
+                for _ in 0..data.len() / 3 {
+                    self.cursor = (self.cursor + 1).min(last);
+                    if self.cursor >= self.top + self.visible {
+                        self.top = self.cursor + 1 - self.visible;
+                    }
+                }
+            }
+        }
+    }
+
+    fn screen(&self) -> aaa_proto::ScreenText {
+        let below = self.rows.len() - self.top - self.visible;
+        let mut lines = vec!["이전 대화".to_owned(), "─".repeat(60)];
+        let start = lines.len();
+        if self.top > 0 {
+            lines.push(format!("> ↑ {} more lines", self.top));
+        }
+        for (i, row) in self.rows[self.top..self.top + self.visible].iter().enumerate() {
+            lines.push(if i == 0 && self.top == 0 { format!("> {row}") } else { format!("  {row}") });
+        }
+        if below > 0 {
+            lines.push(format!("  ↓ {below} more lines"));
+        }
+        lines.push("─".repeat(60));
+        lines.push("     Gemini 4 Neon · high".into());
+        let cursor_row = start + usize::from(self.top > 0) + self.cursor - self.top;
+        let ansi = lines.join("\n");
+        aaa_proto::ScreenText {
+            session: "s".into(),
+            cols: 68,
+            rows: 60,
+            lines,
+            cursor_row: cursor_row as u16,
+            cursor_col: 2,
+            ansi,
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn agy_reads_the_middle_rows_of_a_long_draft_before_one_enter() {
+    use aaa_proto::{AgentResponse, LinkMsg, Outcome};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Case {
+        Middle,
+        StaleFrame,
+        MiddleMismatch,
+        ManualWhileMoving,
+        ConfirmWhileMoving,
+    }
+    // 12-16 t-3051: 68열에서 38행 착지 안내의 앞뒤 18행만 보여 19·20번째 행을 확인하지 못했다.
+    let message: String = (1..=38).map(|n| format!("L{n:02} 착지 안내 줄 {n}")).collect::<Vec<_>>().join("\n");
+    for case in
+        [Case::Middle, Case::StaleFrame, Case::MiddleMismatch, Case::ManualWhileMoving, Case::ConfirmWhileMoving]
+    {
+        let submit = matches!(case, Case::Middle | Case::StaleFrame);
+        let (h, _lab) = host_with_pane();
+        agy_test_pane(&h, "idle");
+        let (outgoing, mut frames) = aaa_common::conn::frame_channel();
+        let conn = crate::AgentConn::new(outgoing, 1);
+        submission_machine(&h, conn.clone(), "macos", vec![]);
+        let agent = h.clone();
+        let mut shown: Vec<String> = message.lines().map(str::to_owned).collect();
+        if case == Case::MiddleMismatch {
+            // 양끝 18행씩은 원문과 같고, 양끝 사이의 19번째 행만 다르다.
+            shown[18] = "L19 다른 초안의 줄".into();
+        }
+        let written = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+        let log = written.clone();
+        let fake = tokio::spawn(async move {
+            let mut writes: Vec<Vec<u8>> = vec![];
+            let mut editor = None::<FakeAgyEditor>;
+            let mut stale = None::<aaa_proto::ScreenText>;
+            while let Some((_, bytes)) = frames.recv().await {
+                let LinkMsg::Req { id, body, .. } = serde_json::from_slice(&bytes).unwrap() else { panic!("요청") };
+                let reply = match body {
+                    AgentRequest::Screen { .. } => {
+                        let page = match editor.as_ref() {
+                            None => agy_test_snapshot(agy_test_screen("", false)),
+                            Some(_) if stale.is_some() => stale.take().unwrap(),
+                            Some(_) if case == Case::ConfirmWhileMoving && writes.len() == 3 => {
+                                agy_test_snapshot("명령을 승인할까요?\n↑/↓ Navigate · enter Confirm".into())
+                            }
+                            Some(editor) => editor.screen(),
+                        };
+                        AgentResponse::Screen(page)
+                    }
+                    AgentRequest::Input { data, .. } => {
+                        if writes.is_empty() {
+                            editor = Some(FakeAgyEditor::pasted(shown.clone(), 18));
+                        } else if data.0 == b"\r" {
+                            agy_test_activity(&agent, "working", 4);
+                        } else {
+                            let editor = editor.as_mut().unwrap();
+                            if case == Case::StaleFrame && data.0.starts_with(b"\x1b[B") {
+                                // 이동 키를 받은 뒤에도 이전 화면이 한 번 더 온다.
+                                stale = Some(editor.screen());
+                            }
+                            editor.key(&data.0);
+                            if case == Case::ManualWhileMoving && data.0.starts_with(b"\x1b[B") {
+                                // 가운데로 옮기는 동안 사람의 직접 입력이 먼저 등록된다.
+                                let other = conn.clone();
+                                let manual = tokio::spawn(async move {
+                                    other
+                                        .request(AgentRequest::Input { session: "s".into(), data: B64(b"x".to_vec()) })
+                                        .await
+                                        .unwrap()
+                                });
+                                let (_, bytes) = frames.recv().await.unwrap();
+                                let LinkMsg::Req { id, body: AgentRequest::Input { data, .. }, .. } =
+                                    serde_json::from_slice(&bytes).unwrap()
+                                else {
+                                    panic!("직접 입력 요청이 아니다");
+                                };
+                                assert_eq!(data.0, b"x");
+                                let done = Outcome::Ok(AgentResponse::Done);
+                                conn.pending.lock().unwrap().remove(&id).unwrap().send(done).unwrap();
+                                manual.await.unwrap();
+                            }
+                        }
+                        log.lock().unwrap().push(data.0.clone());
+                        writes.push(data.0);
+                        AgentResponse::Done
+                    }
+                    _ => AgentResponse::Done,
+                };
+                if let Some(tx) = conn.pending.lock().unwrap().remove(&id) {
+                    tx.send(Outcome::Ok(reply)).unwrap();
+                }
+            }
+        });
+        let mut sub = Submission::new("fixture");
+        let sent = h.submit_traced("m", "s", Some(&message), None, &mut sub).await;
+        fake.abort();
+        let events = h.db.input_events(Some("s"), None, 0).unwrap();
+        let reasons: &[&str] = match case {
+            Case::Middle | Case::StaleFrame => &["reading_head", "no_overlap", "joined_match"],
+            Case::MiddleMismatch => &["reading_head", "no_overlap", "body_mismatch"],
+            Case::ManualWhileMoving => &["reading_head", "no_overlap"],
+            Case::ConfirmWhileMoving => &["reading_head", "no_overlap", "modal"],
+        };
+        for reason in reasons {
+            assert!(
+                events.iter().any(|e| e.detail.split_whitespace().next() == Some(&format!("result={reason}"))),
+                "{case:?}: {reason}"
+            );
+        }
+        if case == Case::StaleFrame {
+            assert!(events.iter().any(|e| e.detail.starts_with("result=move_pending ")), "이전 화면을 기다리지 않았다");
+        }
+        assert!(events.iter().all(|e| !e.detail.contains("착지 안내")), "진단에 본문을 남겼다");
+        assert_eq!(events.iter().filter(|e| e.event == "enter_written").count(), usize::from(submit), "{case:?}");
+        if submit {
+            assert!(sent.as_ref().is_ok_and(|ok| *ok), "{case:?}: {}", sent.err().map_or(String::new(), |e| e.msg));
+            assert_eq!(sub.input, MessageInput::Submitted);
+        } else {
+            assert!(sent.is_err(), "{case:?}");
+            assert_eq!(sub.input, MessageInput::DraftWritten, "{case:?}");
+        }
+        // 쓰기 순서: 붙여넣기 → 앞부분(Ctrl+Home) → Down 33번 한 번에(창 16..34행) → 전체가 맞을 때만 Enter 한 번
+        let writes = written.lock().unwrap().clone();
+        assert!(writes[0].starts_with(b"\x1b[200~"), "{case:?}");
+        let down = b"\x1b[B".repeat(33);
+        let mut expected: Vec<&[u8]> = vec![b"\x1b[1;5H", &down];
+        if submit {
+            expected.push(b"\r");
+        }
+        let keys: Vec<&[u8]> = writes[1..].iter().map(Vec::as_slice).filter(|w| *w != b"x").collect();
+        assert_eq!(keys, expected, "{case:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn agy_redraws_an_unreadable_idle_editor_once_before_typing() {
+    use aaa_proto::{AgentResponse, LinkMsg, Outcome};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Case {
+        /// 12-16 t-3059의 화면: 응답 끝부분이 겹쳐 그려지고 편집기 상자 자리가 빈 채 단축키 안내만 남았다.
+        BlankedEditor,
+        /// Esc 한 번 뒤 「press esc again to rewind」 줄이 테두리와 안내 사이에 남는다(실제 agy 1.5.32 확인).
+        EscHint,
+        /// 일을 마친 직후 그리는 중인 화면. 단축키 안내가 아니므로 다시 그리기 없이 다음 화면을 기다린다.
+        TornFrame,
+        /// 다시 그린 뒤에도 편집기를 읽지 못하면 쓰지 않는다.
+        StillBlank,
+        /// 사람이 쓰던 초안은 읽을 수 있으므로 다시 그리기도 입력도 하지 않는다.
+        Draft,
+        /// 모델 상태줄 아래의 선택 목록은 단축키 안내가 아니다.
+        RewindMenu,
+    }
+    let rule = "─".repeat(60);
+    let empty = agy_test_screen("", false);
+    let blanked = "⣾                    .aaa/report.md\nush·CI 확인을\n                    .aaa/report.md\nush·CI 확인을 진행하겠습니다.\n\n\n\n\n? for shortcuts".to_owned();
+    let hint = format!("{rule}\n>\n{rule}\n  press esc again to rewind\n? for shortcuts");
+    let torn = format!("▸ Thought for 5s\n⢿  User prompt 1s\n{}· Gemini 4 Neon · high", "─".repeat(50));
+    let rewind = format!(
+        "{rule}\n>\n{rule}\nRewind Conversation (chat only)\n  지난 입력\n> (current)\nKeyboard: ↑/↓ Navigate  enter Select  esc Cancel\n\n     auto · Gemini 4 Neon · high"
+    );
+    for case in [Case::BlankedEditor, Case::EscHint, Case::TornFrame, Case::StillBlank, Case::Draft, Case::RewindMenu] {
+        let (h, _lab) = host_with_pane();
+        agy_test_pane(&h, "idle");
+        let (outgoing, mut frames) = aaa_common::conn::frame_channel();
+        let conn = crate::AgentConn::new(outgoing, 1);
+        submission_machine(&h, conn.clone(), "macos", vec![]);
+        let agent = h.clone();
+        let message = "착지 창을 보낸다";
+        let first = match case {
+            Case::BlankedEditor | Case::StillBlank => blanked.clone(),
+            Case::EscHint => hint.clone(),
+            Case::TornFrame => torn.clone(),
+            Case::Draft => agy_test_screen("사람이 쓰던 글", true),
+            Case::RewindMenu => rewind.clone(),
+        };
+        let (empty, typed) = (empty.clone(), agy_test_screen(message, true));
+        let fake = tokio::spawn(async move {
+            let mut writes: Vec<Vec<u8>> = vec![];
+            let mut reads = 0;
+            while let Some((_, bytes)) = frames.recv().await {
+                let LinkMsg::Req { id, body, .. } = serde_json::from_slice(&bytes).unwrap() else { panic!("요청") };
+                let reply = match body {
+                    AgentRequest::Screen { .. } => {
+                        reads += 1;
+                        let redrawn = writes.iter().any(|w| w == b"\x0c");
+                        let page = if writes.iter().any(|w| w.starts_with(b"\x1b[200~")) {
+                            typed.clone()
+                        } else if case == Case::TornFrame && reads > 2 || redrawn && case != Case::StillBlank {
+                            empty.clone()
+                        } else {
+                            first.clone()
+                        };
+                        AgentResponse::Screen(agy_test_snapshot(page))
+                    }
+                    AgentRequest::Input { data, .. } => {
+                        if data.0 == b"\r" {
+                            agy_test_activity(&agent, "working", 4);
+                        }
+                        writes.push(data.0);
+                        AgentResponse::Done
+                    }
+                    _ => AgentResponse::Done,
+                };
+                if let Some(tx) = conn.pending.lock().unwrap().remove(&id) {
+                    tx.send(Outcome::Ok(reply)).unwrap();
+                }
+            }
+        });
+        let mut sub = Submission::new("fixture");
+        let sent = h.submit_traced("m", "s", Some(message), None, &mut sub).await;
+        fake.abort();
+        let events = h.db.input_events(Some("s"), None, 0).unwrap();
+        let redraws = events.iter().filter(|e| e.event == "agy_redraw").count();
+        let pasted = events.iter().filter(|e| e.event == "paste_written").count();
+        let entered = events.iter().filter(|e| e.event == "enter_written").count();
+        let (expect_redraw, expect_sent) = match case {
+            Case::BlankedEditor | Case::EscHint => (1, true),
+            Case::TornFrame => (0, true),
+            Case::StillBlank => (1, false),
+            Case::Draft | Case::RewindMenu => (0, false),
+        };
+        assert_eq!(redraws, expect_redraw, "{case:?}");
+        assert_eq!((pasted, entered), if expect_sent { (1, 1) } else { (0, 0) }, "{case:?}");
+        if expect_sent {
+            assert!(sent.as_ref().is_ok_and(|ok| *ok), "{case:?}: {}", sent.err().map_or(String::new(), |e| e.msg));
+        } else {
+            let err = sent.unwrap_err();
+            assert!(!err.typed, "{case:?}");
+            assert_eq!(sub.input, MessageInput::NotWritten, "{case:?}");
+        }
+        assert!(events.iter().all(|e| !e.detail.contains("CI 확인") && !e.detail.contains("쓰던 글")));
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn agy_logs_why_an_idle_screen_blocks_input_without_logging_the_screen() {
     use aaa_proto::{AgentResponse, LinkMsg, Outcome};
-    use futures_util::FutureExt as _;
 
     for (footer, reason, blocked) in [
         ("비공개 메뉴", "unrecognized_footer", "unreadable"),
@@ -2442,23 +2735,30 @@ async fn agy_logs_why_an_idle_screen_blocks_input_without_logging_the_screen() {
         let (outgoing, mut frames) = aaa_common::conn::frame_channel();
         let conn = crate::AgentConn::new(outgoing, 1);
         submission_machine(&h, conn.clone(), "macos", vec![]);
+        let inputs = Arc::new(std::sync::Mutex::new(0));
+        let written = inputs.clone();
         let fake = tokio::spawn(async move {
             let rule = "─".repeat(200);
             let bottom = format!("{} ctx 0% ──", "─".repeat(190));
             let mut vt = aaa_vt::Vt::new(66, 200);
             vt.feed(format!("{rule}\r\n> 비공개 화면\r\n{bottom}\r\n{footer}").as_bytes());
-            let (_, bytes) = frames.recv().await.unwrap();
-            let LinkMsg::Req { id, body: AgentRequest::Screen { .. }, .. } = serde_json::from_slice(&bytes).unwrap()
-            else {
-                panic!("화면 조회 요청이 아니다");
-            };
-            let result = Outcome::Ok(AgentResponse::Screen(vt.text("s")));
-            conn.pending.lock().unwrap().remove(&id).unwrap().send(result).unwrap();
-            frames
+            // 판독 시한 동안 같은 화면을 계속 보인다. 화면 조회에만 답하고 입력은 세기만 한다.
+            while let Some((_, bytes)) = frames.recv().await {
+                let LinkMsg::Req { id, body, .. } = serde_json::from_slice(&bytes).unwrap() else { panic!("요청") };
+                let reply = match body {
+                    AgentRequest::Screen { .. } => AgentResponse::Screen(vt.text("s")),
+                    _ => {
+                        *written.lock().unwrap() += 1;
+                        AgentResponse::Done
+                    }
+                };
+                conn.pending.lock().unwrap().remove(&id).unwrap().send(Outcome::Ok(reply)).unwrap();
+            }
         });
         let err = h.submit_checked("m", "s", Some("비공개 메시지"), None).await.unwrap_err();
         assert!(!err.typed);
-        assert!(fake.await.unwrap().recv().now_or_never().flatten().is_none(), "거부한 화면에 입력을 보냈다");
+        fake.abort();
+        assert_eq!(*inputs.lock().unwrap(), 0, "거부한 화면에 입력을 보냈다");
         let events = h.db.input_events(Some("s"), None, 0).unwrap();
         assert!(events.iter().any(|e| e.event == "agy_prompt_check"
             && e.detail == format!("result=initial cols=200 screen_rows=66 prompt=unreadable reason={reason}")));

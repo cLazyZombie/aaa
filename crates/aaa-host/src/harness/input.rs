@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::answer_delivery::MessageOrigin;
-use crate::prompt_box::{AgyDraft, agy_generating};
+use crate::prompt_box::{AgyDraft, agy_generating, agy_idle_footer};
 
 fn agy_busy_frame(screen: &aaa_proto::ScreenText, draft: Option<&AgyDraft>, activity: Option<AgentActivity>) -> bool {
     draft.is_none_or(AgyDraft::empty)
@@ -28,6 +28,17 @@ fn agy_frame(screen: Option<&aaa_proto::ScreenText>, draft: Option<&AgyDraft>, r
         draft.mode_hint,
         draft.collapsed(),
     )
+}
+
+fn agy_prompt_detail(screen: Option<&aaa_proto::ScreenText>, phase: &str) -> (Option<AgyDraft>, String) {
+    let inspected = screen.map(AgyDraft::inspect);
+    let draft = inspected.as_ref().and_then(|result| result.as_ref().ok());
+    let mut detail = agy_frame(screen, draft, phase);
+    if let Some(Err(reason)) = inspected {
+        use std::fmt::Write as _;
+        let _ = write!(detail, " reason={}", reason.code());
+    }
+    (inspected.and_then(Result::ok), detail)
 }
 
 fn agy_segmented_paste(modes: &aaa_vt::KeyModes, text: &str) -> Option<Vec<u8>> {
@@ -62,6 +73,92 @@ fn agy_segmented_paste(modes: &aaa_vt::KeyModes, text: &str) -> Option<Vec<u8>> 
     Some(parts)
 }
 
+/// 한 초안을 확인하는 동안 보내는 이동 키 묶음의 상한. 정상 초안은 몇 번 안에 끝난다.
+const AGY_MAX_MOVES: usize = 24;
+
+/// agy 편집기의 행을 여러 화면에서 모은 것. 행 번호는 가려진 위쪽 행을 포함한 절대 번호다.
+/// `linked[r]`은 r행과 r+1행을 한 화면에서 함께 봤다는 뜻이다. 모든 행이 있고 이웃 행이 모두 이어져야 전체로 본다.
+struct AgyRows {
+    cols: u16,
+    total: usize,
+    rows: Vec<Option<String>>,
+    linked: Vec<bool>,
+}
+
+impl AgyRows {
+    fn new(cols: u16, total: usize) -> Self {
+        Self { cols, total, rows: vec![None; total], linked: vec![false; total.saturating_sub(1)] }
+    }
+
+    /// 이미 읽은 행과 다르면 아무것도 바꾸지 않고 false
+    fn merge(&mut self, draft: &AgyDraft) -> bool {
+        let at = draft.above;
+        if draft.rows.iter().enumerate().any(|(i, row)| self.rows[at + i].as_ref().is_some_and(|known| known != row)) {
+            return false;
+        }
+        for (i, row) in draft.rows.iter().enumerate() {
+            self.rows[at + i] = Some(row.clone());
+        }
+        if draft.rows.len() > 1 {
+            self.linked[at..draft.end() - 1].fill(true);
+        }
+        true
+    }
+
+    /// 아직 확인하지 못한 첫 행: 읽지 못했거나 바로 앞 행과 한 화면에서 이어 보지 못했다
+    fn unresolved(&self) -> Option<usize> {
+        (0..self.total).find(|&r| self.rows[r].is_none() || r > 0 && !self.linked[r - 1])
+    }
+}
+
+/// 초안을 읽으려고 보내는 커서 이동. Up은 쓰지 않는다(첫 행의 Up은 이전 입력을 불러올 수 있다).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AgyMove {
+    Home,
+    End,
+    Down { from: usize, to: usize },
+}
+
+impl AgyMove {
+    /// 확인하지 못한 `row` 앞 두 행부터 보이도록 커서를 내린다. 창은 커서가 맨 아래 행을 넘을 때만 내려간다.
+    /// 이미 지나온 행이면 맨 앞으로 돌아간다. 커서 위치를 모르면 움직이지 않는다.
+    fn toward(row: usize, draft: &AgyDraft, cursor: Option<usize>) -> Option<Self> {
+        let (from, visible) = (cursor?, draft.rows.len());
+        if visible < 3 {
+            return None;
+        }
+        if row - 1 < draft.above {
+            return Some(Self::Home);
+        }
+        let to = (row.saturating_sub(2) + visible - 1).min(draft.end() + draft.below - 1);
+        (to >= draft.end() && to > from).then_some(Self::Down { from, to })
+    }
+
+    fn arrived(self, draft: &AgyDraft, cursor: Option<usize>) -> bool {
+        match self {
+            Self::Home => draft.above == 0,
+            Self::End => draft.below == 0,
+            Self::Down { to, .. } => cursor == Some(to),
+        }
+    }
+
+    fn keys(self, modes: &aaa_vt::KeyModes) -> Vec<u8> {
+        match self {
+            Self::Home => b"\x1b[1;5H".to_vec(),
+            Self::End => b"\x1b[1;5F".to_vec(),
+            Self::Down { from, to } => modes.key("down").unwrap().repeat(to - from),
+        }
+    }
+
+    fn label(self) -> String {
+        match self {
+            Self::Home => "home".into(),
+            Self::End => "end".into(),
+            Self::Down { from, to } => format!("down{}", to - from),
+        }
+    }
+}
+
 impl Host {
     // ───────────── 입력(brief 안내·메시지) ─────────────
 
@@ -73,15 +170,9 @@ impl Host {
         phase: &str,
         screen: Option<&aaa_proto::ScreenText>,
     ) -> Option<AgyDraft> {
-        let inspected = screen.map(AgyDraft::inspect);
-        let draft = inspected.as_ref().and_then(|result| result.as_ref().ok());
-        let mut detail = agy_frame(screen, draft, phase);
-        if let Some(Err(reason)) = inspected {
-            use std::fmt::Write as _;
-            let _ = write!(detail, " reason={}", reason.code());
-        }
+        let (draft, detail) = agy_prompt_detail(screen, phase);
         self.input_event(pane, trace, event, &detail);
-        inspected.and_then(Result::ok)
+        draft
     }
 
     /// 글을 입력하고 Enter. harness가 받았다고 알리면 true. 프로그램이 bracketed paste를 켰으면 글을 감싼다.
@@ -201,9 +292,52 @@ impl Host {
                 None
             }
         };
-        let screen = self.screen(mid, pane).await;
-        let agy_draft =
+        let mut screen = self.screen(mid, pane).await;
+        let mut agy_draft =
             if agy { self.log_agy_prompt(pane, trace, "agy_prompt_check", "initial", screen.as_ref()) } else { None };
+        if agy && text.is_some() && !submission.nudge {
+            // 쉬는 agy의 편집기를 읽지 못하면 바로 포기하지 않는다. 일을 마친 직후에는 마지막 화면을 그리는 중일 수 있고,
+            // agy의 부분 다시 그리기가 어긋나 편집기 상자가 지워진 채 남기도 한다(12-16 t-3059), Esc 한 번 뒤 안내 줄도 남는다.
+            // 맨 아래가 빈 편집기의 단축키 안내일 때만 Ctrl+L로 전체 다시 그리기를 한 번 요청한다. 쓰기는 빈 편집기를 다시 읽은 뒤에만 한다.
+            let settle = tokio::time::Instant::now() + accept_wait;
+            let mut redrawn = false;
+            let mut last = String::new();
+            while agy_draft.is_none()
+                && let Some(shown) = screen.as_ref()
+                && !limit_wait_screen(&shown.lines)
+                && modal_of(&shown.lines).is_none()
+                && !agy_generating(shown, None)
+                && self.pane_agent(pane).is_some_and(|a| a.activity == AgentActivity::Idle)
+                && watch.as_ref().is_some_and(|w| *w.borrow())
+                && tokio::time::Instant::now() < settle
+            {
+                if !redrawn && agy_idle_footer(shown) {
+                    redrawn = true;
+                    conn.request_watched(
+                        AgentRequest::Input { session: pane.to_string(), data: B64(vec![0x0c]) },
+                        crate::REQUEST_TIMEOUT,
+                        watch.as_ref(),
+                        true,
+                    )
+                    .await
+                    .map_err(|e| before(e.message))?
+                    .ok_or_else(|| before("다른 입력이 와 agy 화면 다시 그리기를 멈췄다".into()))?;
+                    self.input_event(pane, trace, "agy_redraw", "key=ctrl+l");
+                }
+                crate::text::pane_change(
+                    &mut changes,
+                    settle.min(tokio::time::Instant::now() + Duration::from_millis(250)),
+                )
+                .await;
+                screen = self.screen(mid, pane).await;
+                let detail;
+                (agy_draft, detail) = agy_prompt_detail(screen.as_ref(), "settle");
+                if detail != last {
+                    self.input_event(pane, trace, "agy_prompt_check", &detail);
+                    last = detail;
+                }
+            }
+        }
         if submission.nudge {
             let agent = self.pane_agent(pane);
             let empty = screen.as_ref().is_some_and(|s| crate::inbox::nudge_prompt_empty(s, agent.as_ref()));
@@ -690,7 +824,10 @@ impl Host {
         watch: &crate::InputWatch,
         trace: &str,
     ) -> Result<Vec<String>, String> {
-        let mut tail = None::<(u16, AgyDraft)>;
+        // 여러 화면에서 읽은 행을 절대 행 번호로 모은다. 이동 키를 보낸 뒤에는 그 자리에 도착한 화면만 쓴다.
+        let mut known = None::<AgyRows>;
+        let mut pending = None::<AgyMove>;
+        let mut moves = 0;
         let mut last = ("no_frame", String::new());
         loop {
             let (reason, detail) = if !*watch.borrow() {
@@ -708,10 +845,12 @@ impl Host {
                     self.input_event(pane, trace, "agy_draft_blocked", &frame("modal"));
                     return Err("치는 동안 agy 확인창이 떠 Enter를 보내지 않았다".into());
                 }
+                let cursor = draft.as_ref().and_then(|d| d.cursor(&screen));
+                let mut send = None;
                 let reason = if !self.pane_agent(pane).is_some_and(|a| a.activity == AgentActivity::Idle)
                     || agy_generating(&screen, draft.as_ref())
                 {
-                    tail = None;
+                    (known, pending) = (None, None);
                     "activity_changed"
                 } else if let Some(draft) = draft.as_ref() {
                     if draft.empty() {
@@ -720,47 +859,80 @@ impl Host {
                         "collapsed_preview"
                     } else if draft.above == 0 && draft.below == 0 {
                         if AgyDraft::matches_rows(&draft.rows, text) { "full_match" } else { "body_mismatch" }
-                    } else if let Some((cols, end)) = &tail {
-                        if screen.cols != *cols || draft.end() + draft.below != end.end() {
-                            "range_changed"
-                        } else if draft.above != 0 {
-                            "awaiting_head"
-                        } else if draft.end() <= end.above {
-                            "no_overlap"
+                    } else {
+                        let total = draft.end() + draft.below;
+                        // 열 수나 전체 행 수가 바뀌면 행 배치가 달라진 것이다. 앞서 읽은 행과 이동을 버린다.
+                        let changed = known.as_ref().is_some_and(|k| k.cols != screen.cols || k.total != total);
+                        if changed {
+                            (known, pending) = (None, None);
+                        }
+                        if pending.is_some_and(|target| !target.arrived(draft, cursor)) {
+                            "move_pending"
                         } else {
-                            let overlap = draft.end() - end.above;
-                            if draft.rows[end.above..] != end.rows[..overlap] {
-                                "overlap_mismatch"
-                            } else if AgyDraft::matches_rows(draft.rows.iter().chain(&end.rows[overlap..]), text) {
-                                "joined_match"
-                            } else {
-                                "body_mismatch"
+                            pending = None;
+                            let rows = known.get_or_insert_with(|| AgyRows::new(screen.cols, total));
+                            // 겹친 행이 다르면 앞서 읽은 행을 버리고 지금 화면부터 다시 모은다.
+                            let conflict = !rows.merge(draft);
+                            if conflict {
+                                *rows = AgyRows::new(screen.cols, total);
+                                rows.merge(draft);
+                            }
+                            let decided = match rows.unresolved() {
+                                None if AgyDraft::matches_rows(rows.rows.iter().flatten(), text) => "joined_match",
+                                None => "body_mismatch",
+                                Some(_) if moves >= AGY_MAX_MOVES => "no_progress",
+                                Some(0) => {
+                                    send = Some(AgyMove::Home);
+                                    "reading_head"
+                                }
+                                Some(_) if rows.rows.last().is_some_and(Option::is_none) => {
+                                    send = Some(AgyMove::End);
+                                    "reading_tail"
+                                }
+                                Some(row) => {
+                                    send = AgyMove::toward(row, draft, cursor);
+                                    "no_overlap"
+                                }
+                            };
+                            match decided {
+                                "joined_match" | "body_mismatch" | "no_progress" => decided,
+                                _ if changed => "range_changed",
+                                _ if conflict => "overlap_mismatch",
+                                _ => decided,
                             }
                         }
-                    } else if draft.above > 0 && draft.below == 0 {
-                        "reading_head"
-                    } else {
-                        "partial_range"
                     }
                 } else {
                     "prompt_unreadable"
                 };
                 let mut detail = frame(reason);
-                if let Some((cols, end)) = &tail {
+                {
                     use std::fmt::Write as _;
-                    let _ = write!(detail, " tail_range={}..{} tail_cols={cols}", end.above, end.end());
+                    if let Some(rows) = known.as_ref() {
+                        let read = rows.rows.iter().filter(|row| row.is_some()).count();
+                        let _ = write!(detail, " known={read}/{}", rows.total);
+                    }
+                    if draft.is_some() {
+                        match cursor {
+                            Some(row) => {
+                                let _ = write!(detail, " cursor={row}");
+                            }
+                            None => detail.push_str(" cursor=unknown"),
+                        }
+                    }
+                    if let Some(target) = send.or(pending) {
+                        let _ = write!(detail, " move={}", target.label());
+                    }
                 }
                 if matches!(reason, "full_match" | "joined_match") {
                     self.input_event(pane, trace, "agy_draft_verified", &detail);
                     return Ok(screen.lines);
                 }
-                if matches!(reason, "reading_head" | "range_changed") {
-                    let draft = draft.expect("읽은 편집기에서만 이동한다");
-                    let at_tail = draft.below == 0;
-                    // Ctrl+Home/End로 같은 초안의 양끝을 읽는다. 행 배치가 바뀌면 이전 끝부분은 버린다.
-                    let key = if at_tail { b"\x1b[1;5H" } else { b"\x1b[1;5F" };
+                if let Some(target) = send {
+                    // 같은 초안 안에서만 커서를 옮긴다(Ctrl+Home·Ctrl+End·마지막 행을 넘지 않는 Down).
+                    // 이동 키도 Enter와 같은 직접 입력 감시를 받는다.
                     conn.request_watched(
-                        AgentRequest::Input { session: pane.into(), data: B64(key.to_vec()) },
+                        AgentRequest::Input { session: pane.into(), data: B64(target.keys(&self.key_modes(pane))) },
                         deadline.saturating_duration_since(tokio::time::Instant::now()),
                         Some(watch),
                         true,
@@ -768,7 +940,8 @@ impl Host {
                     .await
                     .map_err(|e| e.message)?
                     .ok_or("다른 입력이 와 agy 초안 확인을 멈췄다")?;
-                    tail = at_tail.then_some((screen.cols, draft));
+                    pending = Some(target);
+                    moves += 1;
                 }
                 (reason, detail)
             } else {
