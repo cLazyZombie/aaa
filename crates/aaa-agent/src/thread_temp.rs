@@ -10,6 +10,7 @@ pub(crate) mod artifacts;
 mod deployment;
 mod harness_cache;
 mod legacy;
+mod sweep;
 
 static OPERATIONS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const ENV: &str = "AAA_THREAD_TMP";
@@ -262,6 +263,46 @@ fn remove_slot(path: &Path, token: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// 남은 등록 산출물만 두고 칸의 나머지 자료를 지운다. 작은 산출물 하나가 칸 전체를 붙잡지 않게 한다.
+fn trim_slot(path: &Path, token: &str) -> Result<()> {
+    let meta = dir(path)?.context("전용 임시 폴더가 없다")?;
+    ensure!(
+        crate::journal::read::<String>(&path.join(".owner"))?.as_deref() == Some(token),
+        "등록된 임시 폴더의 소유를 확인할 수 없다: {}",
+        path.display()
+    );
+    let data = path.join(DATA);
+    let Some(data_meta) = dir(&data)? else { return Ok(()) };
+    ensure!(same_device(&meta, &data_meta), "전용 임시 폴더 아래 다른 볼륨이 마운트되어 있다");
+    let mut items = Vec::new();
+    for entry in fs::read_dir(&data)? {
+        let entry = entry?;
+        if entry.file_name() != artifacts::AREA {
+            let item = entry.path();
+            let m = item.symlink_metadata()?;
+            ensure!(same_device(&meta, &m), "임시 폴더 아래 다른 볼륨이 있다: {}", item.display());
+            if m.is_dir() && !link(&m) {
+                check_tree(&item, &meta)?;
+            }
+            #[cfg(windows)]
+            if m.is_file() && !link(&m) {
+                windows_exclusive(&item)?;
+            }
+            items.push((item, m));
+        }
+    }
+    if items.is_empty() {
+        return Ok(());
+    }
+    unused(&data)?;
+    for (item, m) in items {
+        // remove_dir_all은 링크를 따라가지 않고 링크 자체만 지운다.
+        if m.is_file() && !link(&m) { fs::remove_file(&item) } else { fs::remove_dir_all(&item) }
+            .with_context(|| format!("thread 임시 자료 정리: {}", item.display()))?;
+    }
+    Ok(())
+}
+
 fn check_tree(path: &Path, base: &Metadata) -> Result<()> {
     let mut pending = vec![path.to_path_buf()];
     while let Some(dir) = pending.pop() {
@@ -269,7 +310,11 @@ fn check_tree(path: &Path, base: &Metadata) -> Result<()> {
             let entry = entry?;
             let path = entry.path();
             let m = path.symlink_metadata()?;
-            ensure!(!link(&m) && same_device(base, &m), "임시 폴더에 링크나 다른 볼륨이 있다: {}", path.display());
+            ensure!(same_device(base, &m), "임시 폴더 아래 다른 볼륨이 있다: {}", path.display());
+            // Claude 하위 agent 출력처럼 칸 밖을 가리키는 링크는 따라가지 않는다. 지울 때도 링크 자체만 지운다.
+            if link(&m) {
+                continue;
+            }
             #[cfg(windows)]
             if m.is_file() {
                 windows_exclusive(&path)?;

@@ -595,6 +595,17 @@ impl Agent {
                             .map_err(|e| ErrorBody::new(ErrorCode::Unavailable, format!("산출물 점검 보류: {e:#}")))
                     })
             }
+            AgentRequest::ThreadTempSweep(req) => {
+                let agent = self.clone();
+                tokio::task::spawn_blocking(move || agent.sweep_thread_temp(&req))
+                    .await
+                    .map_err(|e| ErrorBody::new(ErrorCode::Internal, format!("임시 칸 점검 중단: {e}")))
+                    .and_then(|result| {
+                        result
+                            .map(|slots| AgentResponse::ThreadTempSwept { slots })
+                            .map_err(|e| ErrorBody::new(ErrorCode::Unavailable, format!("임시 칸 점검 보류: {e:#}")))
+                    })
+            }
             AgentRequest::DeployArtifactInventory => {
                 let agent = self.clone();
                 tokio::task::spawn_blocking(move || agent.deploy_artifact_inventory())

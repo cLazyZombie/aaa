@@ -97,6 +97,9 @@ impl Host {
             if let (Some(revision), Some(body)) = (r.report_hash.clone(), last_report.as_deref()) {
                 crate::followups::capture(r, &revision, body);
             }
+            if r.status != ThreadStatus::Resolved {
+                r.task_clean.resolved_ms = Some(aaa_common::util::now_ms());
+            }
             r.status = ThreadStatus::Resolved;
             r.resolve_pending = Some(opts);
             // 이어진 task 판정의 까닭은 처음 끝낸 까닭이다: 정리가 끊겨 `aaa thread resolve`로 이어 끝내도 병합은 병합이다

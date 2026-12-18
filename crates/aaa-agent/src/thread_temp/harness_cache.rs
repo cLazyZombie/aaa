@@ -159,6 +159,7 @@ pub(super) fn prune(state: &Path, run: &str) -> Result<Vec<ArtifactStatus>> {
             reason,
             bytes,
             attempted_at_ms: Some(aaa_common::util::now_ms()),
+            expires_at_ms: None,
         });
     }
     Ok(remaining)

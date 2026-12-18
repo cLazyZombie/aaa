@@ -57,6 +57,56 @@ pub(super) fn render_automation_origin(s: &mut String, t: &aaa_proto::ThreadView
     }
 }
 
+fn gib(bytes: u64) -> String {
+    format!("{:.1} GB", bytes as f64 / f64::from(1u32 << 30))
+}
+
+/// `aaa machine temp`: 칸마다 한 줄, 끝에 상태별 합계.
+fn temp_slots(s: &mut String, machine: &str, slots: &[aaa_proto::TempSlot]) {
+    use aaa_proto::TempSlotState;
+    use std::fmt::Write as _;
+    if slots.is_empty() {
+        let _ = writeln!(s, "{machine}: 임시 칸 없음");
+        return;
+    }
+    let mut total = [0u64; 3];
+    let mut removed = 0u64;
+    for slot in slots {
+        let (label, index) = match slot.state {
+            TempSlotState::Open => ("열린 thread", 0),
+            TempSlotState::Ended => ("끝난 thread", 1),
+            TempSlotState::Orphan => ("주인 없음", 2),
+        };
+        let bytes = slot.bytes.unwrap_or(0);
+        if slot.removed {
+            removed += bytes;
+        } else {
+            total[index] += bytes;
+        }
+        let size = slot.bytes.map_or_else(|| "크기 미확인".into(), gib);
+        let run = slot.run.as_deref().map(|r| format!(" · {r}")).unwrap_or_default();
+        let mut tail = String::new();
+        if slot.removed {
+            tail.push_str(" · 지움");
+        }
+        if let Some(ms) = slot.expires_at_ms {
+            let _ = write!(tail, " · 삭제 예정 {} UTC", aaa_common::util::utc_compact(ms));
+        }
+        if let Some(note) = &slot.note {
+            let _ = write!(tail, " · {note}");
+        }
+        let _ = writeln!(s, "{label} · {size} · {}{run}{tail}", slot.path);
+    }
+    let _ = writeln!(
+        s,
+        "{machine}: 열린 thread {} · 끝난 thread {} · 주인 없음 {}{}",
+        gib(total[0]),
+        gib(total[1]),
+        gib(total[2]),
+        if removed > 0 { format!(" · 지움 {}", gib(removed)) } else { String::new() }
+    );
+}
+
 pub(super) fn render_thread(s: &mut String, t: &aaa_proto::ThreadView) {
     use std::fmt::Write as _;
     if t.status == aaa_proto::ThreadStatus::Starting {
@@ -71,7 +121,10 @@ pub(super) fn render_thread(s: &mut String, t: &aaa_proto::ThreadView) {
         let at = item
             .attempted_at_ms
             .map_or_else(String::new, |ms| format!(" · 정리 시도 {} UTC", aaa_common::util::utc_compact(ms)));
-        let _ = writeln!(s, "산출물 {} · {bytes} · {}{at}", item.name, item.reason);
+        let expires = item
+            .expires_at_ms
+            .map_or_else(String::new, |ms| format!(" · 삭제 예정 {} UTC", aaa_common::util::utc_compact(ms)));
+        let _ = writeln!(s, "산출물 {} · {bytes} · {}{at}{expires}", item.name, item.reason);
     }
     for c in &t.profile_changes {
         let reason = c.user_request.as_ref().map(|r| format!(" · 사용자 지시: {r}")).unwrap_or_default();
@@ -658,6 +711,7 @@ pub(super) fn render_front(r: &FrontResponse) -> String {
             machines(&mut s, &h.machines);
         }
         FrontResponse::Machines { machines: ms } => machines(&mut s, ms),
+        FrontResponse::MachineTemp { machine, slots } => temp_slots(&mut s, machine, slots),
         FrontResponse::Panes { panes } => {
             for p in panes {
                 let _ = writeln!(

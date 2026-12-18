@@ -275,6 +275,42 @@ pub struct ArtifactStatus {
     pub bytes: Option<u64>,
     #[ts(type = "number | null")]
     pub attempted_at_ms: Option<u64>,
+    /// 끝난 thread의 전용 임시 자료를 지울 시각(FRONT_API 1.211, host가 채운다). 옛 host는 생략한다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub expires_at_ms: Option<u64>,
+}
+
+/// 한 머신 작업 root의 `.t/` 칸 하나(FRONT_API 1.211, thread_temp_sweep.v1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct TempSlot {
+    pub path: String,
+    /// agent 기록의 thread 실행 이름(`project/t-NNNN`). 기록이 없으면 None
+    pub run: Option<String>,
+    pub state: TempSlotState,
+    #[ts(type = "number | null")]
+    pub bytes: Option<u64>,
+    /// 칸 안에서 가장 늦게 바뀐 시각
+    #[ts(type = "number | null")]
+    pub changed_ms: Option<u64>,
+    /// 끝난 thread 칸을 지울 시각(host가 채운다)
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub expires_at_ms: Option<u64>,
+    pub removed: bool,
+    /// 남긴 까닭이나 정리 실패
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum TempSlotState {
+    /// 끝나지 않은 thread의 칸. 건드리지 않는다
+    Open,
+    /// 끝난 thread의 칸. 그 thread의 정리(보존 기한)가 지운다
+    Ended,
+    /// 어느 thread 기록에도 없는 칸
+    Orphan,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

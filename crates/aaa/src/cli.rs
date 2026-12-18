@@ -1294,6 +1294,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                             Some(value.parse().with_context(|| format!("비중은 0 이상 숫자나 auto다: {value}"))?)
                         },
                     },
+                    MachineCmd::Temp { name, apply } => FrontRequest::MachineTemp { machine: name, apply },
                     MachineCmd::MaxThreads { name, value } => FrontRequest::MachineMaxThreadsSet {
                         machine: name,
                         limit: match value.trim() {

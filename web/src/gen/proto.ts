@@ -1718,7 +1718,7 @@ service_password?: MachineSetupPassword, } | { "op": "machine_setup_check", job:
 /**
  * `t-NNNN` thread 또는 할 일(`d-NNNN`·ULID·제목)
  */
-holder: string, note?: string, until_ms?: number, user_request?: string, } | { "op": "machine_release", machine: string, user_request?: string, } | { "op": "machine_weight_set", machine: string, weight: number | null, } | { "op": "machine_max_threads_set", machine: string, limit: MachineThreadLimit, } | { "op": "web_pair", role: DeviceRole, } | { "op": "devices" } | { "op": "device_rename", id: string, label: string, } | { "op": "device_revoke", id: string, } | { "op": "install_publish", installation_id: string, } | { "op": "install_publish_status", installation_id: string, } | { "op": "web_publish" } | { "op": "web_publish_port", port: number, } | { "op": "web_publish_off" } | { "op": "web_status" } | { "op": "project_create", name: string, goal: string,
+holder: string, note?: string, until_ms?: number, user_request?: string, } | { "op": "machine_release", machine: string, user_request?: string, } | { "op": "machine_weight_set", machine: string, weight: number | null, } | { "op": "machine_max_threads_set", machine: string, limit: MachineThreadLimit, } | { "op": "machine_temp", machine: string, apply: boolean, } | { "op": "web_pair", role: DeviceRole, } | { "op": "devices" } | { "op": "device_rename", id: string, label: string, } | { "op": "device_revoke", id: string, } | { "op": "install_publish", installation_id: string, } | { "op": "install_publish_status", installation_id: string, } | { "op": "web_publish" } | { "op": "web_publish_port", port: number, } | { "op": "web_publish_off" } | { "op": "web_status" } | { "op": "project_create", name: string, goal: string,
 /**
  * `PATH` 또는 `PATH@MACHINE`(머신이 없으면 host 머신, 상대 경로는 CLI가 절대 경로로 바꿔 보낸다)
  */
@@ -2066,7 +2066,7 @@ handled?: boolean, } | { "kind": "posts", posts: Array<PostEnvelope>,
 /**
  * 음소거된 보낸 쪽(`post unmute`에 줄 이름, FRONT_API 1.77). 옛 host는 생략한다
  */
-muted?: Array<string>, } | { "kind": "thread_auto_mode", task_id?: string, short_id?: string, thread?: string, on: boolean, changed: boolean, } | { "kind": "auto_decisions", decisions: Array<AutoDecision>, next: string | null, } | { "kind": "question_answered", id: string, complete: boolean, } | { "kind": "asks", auto_decisions: Array<AutoDecision>, auto_next: string | null, auto_exceptions: number, requests: Array<UserRequestView>, done: Array<AskRecord>, done_index?: Array<AskRecordSummary>, done_next: string | null, keep_days: number, } | { "kind": "ask_history", done: Array<AskRecord>, next: string | null, } | { "kind": "status" } & HostStatus | { "kind": "machines", machines: Array<MachineView>, } | { "kind": "panes", panes: Array<PaneView>, } | { "kind": "pane" } & PaneView | { "kind": "next", lines: Array<string>,
+muted?: Array<string>, } | { "kind": "thread_auto_mode", task_id?: string, short_id?: string, thread?: string, on: boolean, changed: boolean, } | { "kind": "auto_decisions", decisions: Array<AutoDecision>, next: string | null, } | { "kind": "question_answered", id: string, complete: boolean, } | { "kind": "asks", auto_decisions: Array<AutoDecision>, auto_next: string | null, auto_exceptions: number, requests: Array<UserRequestView>, done: Array<AskRecord>, done_index?: Array<AskRecordSummary>, done_next: string | null, keep_days: number, } | { "kind": "ask_history", done: Array<AskRecord>, next: string | null, } | { "kind": "status" } & HostStatus | { "kind": "machine_temp", machine: string, slots: Array<TempSlot>, } | { "kind": "machines", machines: Array<MachineView>, } | { "kind": "panes", panes: Array<PaneView>, } | { "kind": "pane" } & PaneView | { "kind": "next", lines: Array<string>,
 /**
  * `line`으로 보낸 메시지
  */
@@ -2312,7 +2312,31 @@ task: string | null,
  */
 reason: string | null, actor: string | null, handled_ms: number | null, };
 
-export type ArtifactStatus = { name: string, reason: string, bytes: number | null, attempted_at_ms: number | null, };
+export type ArtifactStatus = { name: string, reason: string, bytes: number | null, attempted_at_ms: number | null,
+/**
+ * 끝난 thread의 전용 임시 자료를 지울 시각(FRONT_API 1.211, host가 채운다). 옛 host는 생략한다
+ */
+expires_at_ms?: number, };
+
+export type TempSlot = { path: string,
+/**
+ * agent 기록의 thread 실행 이름(`project/t-NNNN`). 기록이 없으면 None
+ */
+run: string | null, state: TempSlotState, bytes: number | null,
+/**
+ * 칸 안에서 가장 늦게 바뀐 시각
+ */
+changed_ms: number | null,
+/**
+ * 끝난 thread 칸을 지울 시각(host가 채운다)
+ */
+expires_at_ms: number | null, removed: boolean,
+/**
+ * 남긴 까닭이나 정리 실패
+ */
+note: string | null, };
+
+export type TempSlotState = "open" | "ended" | "orphan";
 
 export type ThreadView = {
 /**

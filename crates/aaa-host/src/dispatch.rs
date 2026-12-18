@@ -49,6 +49,15 @@ impl Host {
                 "머신 동시 thread 한도 변경은 사용자(웹 조작 기기·aaa 세션 밖 CLI)와 coordinator만 한다",
             ));
         }
+        if matches!(&req, FrontRequest::MachineTemp { apply: true, .. })
+            && !account_meta::shows_email(role, actor)
+            && self.coordinator_project_of_actor(actor).is_none()
+        {
+            return Err(err(
+                ErrorCode::Forbidden,
+                "주인 없는 임시 칸 삭제는 사용자(웹 조작 기기·aaa 세션 밖 CLI)와 coordinator만 한다",
+            ));
+        }
         // 계정 인증 파일을 넣고 빼는 것은 host의 세션 밖 터미널만 한다
         if matches!(&req, FrontRequest::AccountImport { .. } | FrontRequest::AccountRemove { .. })
             && (role != DeviceRole::Local || front::in_session(actor) || !actor.starts_with("local:"))
@@ -1470,6 +1479,7 @@ impl Host {
             FrontRequest::MachineMaxThreadsSet { machine, limit } => {
                 self.machine_max_threads_set(&machine, limit, actor)
             }
+            FrontRequest::MachineTemp { machine, apply } => self.machine_temp(&machine, apply, actor).await,
             FrontRequest::MachineRevoke { name } => {
                 // 웹에서는 host 머신 자신을 폐기하지 않는다(그 머신의 agent·화면이 함께 끊긴다: host 터미널에서 한다)
                 if actor.starts_with("device:")

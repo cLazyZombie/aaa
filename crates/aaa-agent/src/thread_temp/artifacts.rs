@@ -7,7 +7,7 @@ use aaa_common::{
 use aaa_proto::{ArtifactCheck, ArtifactCopy, ArtifactStatus};
 use std::{ffi::OsString, io, process::Command};
 
-const AREA: &str = ".aaa-artifacts";
+pub(super) const AREA: &str = ".aaa-artifacts";
 const NOTE: &str = "record.json";
 pub(super) const GUARD: &str = ".artifact-guard";
 const RAW: &str = "raw";
@@ -257,11 +257,45 @@ pub(super) fn size(path: &Path) -> Result<u64> {
 }
 
 fn status(name: String, path: &Path, reason: String, attempted: Option<u64>) -> ArtifactStatus {
-    ArtifactStatus { name, reason, bytes: size(path).ok(), attempted_at_ms: attempted }
+    ArtifactStatus { name, reason, bytes: size(path).ok(), attempted_at_ms: attempted, expires_at_ms: None }
 }
 
-fn reclaim(path: &Path, artifact: &Artifact) -> Result<()> {
+/// 기한이 지난 검증 checkout은 바뀐 소스·실패 기록이 있어도 지운다. 저장소의 이 worktree 기록만 함께 지운다.
+fn discard_verify(path: &Path, repo: &Path) -> Result<()> {
+    let source = path.join(SOURCE);
+    let base = dir(path)?.context("검증 공간이 없다")?;
+    let Some(meta) = dir(&source)? else { return Ok(()) };
+    ensure!(same_device(&base, &meta), "검증 checkout 아래 다른 볼륨이 있다");
+    check_tree(&source, &base)?;
+    unused(&source)?;
+    let admin = worktree_admin(repo, &source);
+    let removed = dir(repo)?.is_some()
+        && git(
+            repo,
+            &["worktree".as_ref(), "remove".as_ref(), "--force".as_ref(), "--force".as_ref(), source.as_os_str()],
+        )
+        .is_ok();
+    if !removed {
+        remove_tree(&source, &base)?;
+        if let Some(admin) = admin {
+            fs::remove_dir_all(&admin).with_context(|| format!("검증 worktree 기록 정리: {}", admin.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// `source/.git`이 가리키는 저장소 안 기록 폴더. 그 기록도 이 checkout을 가리킬 때만 돌려준다.
+fn worktree_admin(repo: &Path, source: &Path) -> Option<PathBuf> {
+    let text = fs::read_to_string(source.join(".git")).ok()?;
+    let admin = Path::new(text.strip_prefix("gitdir:")?.trim()).canonicalize().ok()?;
+    let back = fs::read_to_string(admin.join("gitdir")).ok()?;
+    let points_back = Path::new(back.trim()).canonicalize().ok()? == source.join(".git").canonicalize().ok()?;
+    (admin.parent()? == repo.join("worktrees") && points_back).then_some(admin)
+}
+
+fn reclaim(path: &Path, artifact: &Artifact, expired: bool) -> Result<()> {
     match &artifact.work {
+        Work::Verify { git_dir, done: false, .. } if expired => discard_verify(path, git_dir)?,
         Work::Verify { .. } => reclaim_verify(path, &artifact.work)?,
         Work::Capture { .. } => {
             let base = dir(path)?.context("촬영 공간이 없다")?;
@@ -277,6 +311,7 @@ fn artifact_status(
     owner: &str,
     copies: &[ArtifactCopy],
     needs: &mut Vec<ArtifactCopy>,
+    expired: bool,
 ) -> Result<Option<ArtifactStatus>> {
     let journal = path.join(NOTE);
     let mut artifact = crate::journal::read::<Artifact>(&journal)?.context("산출물 생성 기록이 없다")?;
@@ -297,11 +332,13 @@ fn artifact_status(
         }
         Work::Verify { done, .. } => ("검증 공간".into(), (!*done).then_some("검증 완료 기록 미확인")),
     };
-    if let Some(reason) = blocked {
+    if let Some(reason) = blocked
+        && !expired
+    {
         return Ok(Some(status(name, path, reason.into(), None)));
     }
     let attempt = now_ms();
-    let removed = reclaim(path, &artifact).and_then(|()| {
+    let removed = reclaim(path, &artifact, expired).and_then(|()| {
         for entry in fs::read_dir(path)? {
             ensure!(entry?.file_name() == NOTE, "산출물 폴더에 등록하지 않은 자료가 있다");
         }
@@ -323,6 +360,7 @@ pub(super) fn inspect_slot(
     owner: &str,
     copies: &[ArtifactCopy],
     needs: &mut Vec<ArtifactCopy>,
+    expired: bool,
 ) -> Result<Vec<ArtifactStatus>> {
     let data = slot.join(DATA);
     let area = data.join(AREA);
@@ -337,15 +375,30 @@ pub(super) fn inspect_slot(
         let mut check = || -> Result<Option<ArtifactStatus>> {
             ensure!(item.file_name().to_str().is_some_and(valid_id), "등록된 산출물 이름이 아니다");
             ensure!(on_work_volume(&path, slot)?, "등록된 산출물 폴더가 없다");
-            artifact_status(&path, owner, copies, needs)
+            artifact_status(&path, owner, copies, needs, expired)
         };
         match check() {
             Ok(Some(entry)) => remaining.push(entry),
             Ok(None) => {}
+            // 기한이 지나면 소유를 확인한 칸 안의 읽을 수 없는 산출물 폴더도 지운다.
+            Err(_) if expired && discard_unknown(&path, slot).is_ok() => {}
             Err(e) => remaining.push(status("산출물".into(), &path, format!("{e:#}"), Some(now_ms()))),
         }
     }
     Ok(remaining)
+}
+
+fn discard_unknown(path: &Path, slot: &Path) -> Result<()> {
+    let base = dir(slot)?.context("전용 임시 폴더가 없다")?;
+    let meta = path.symlink_metadata()?;
+    ensure!(same_device(&base, &meta), "산출물 아래 다른 볼륨이 있다");
+    if meta.is_dir() && !link(&meta) {
+        return remove_tree(path, &base);
+    }
+    if !link(&meta) {
+        unused(path)?;
+    }
+    Ok(fs::remove_file(path)?)
 }
 
 pub(super) fn ensure_empty(data: &Path) -> Result<()> {
@@ -390,18 +443,18 @@ impl Agent {
                     return Ok(check.clean_slot);
                 }
                 measured = Some(path.clone());
-                let entries = inspect_slot(&path, &slot.owner, &check.copies, &mut needs)?;
+                let expired = check.expired && check.clean_slot && !running;
+                let entries = inspect_slot(&path, &slot.owner, &check.copies, &mut needs, expired)?;
                 let blocked = !entries.is_empty();
                 remaining.extend(entries);
                 if check.clean_slot {
                     ensure!(!running, "임시 공간을 쓰는 세션이 실행 중이다");
                     if blocked {
-                        remaining.push(status(
-                            "전용 임시 공간".into(),
-                            &path,
-                            "등록 산출물이 남아 있다".into(),
-                            Some(attempt),
-                        ));
+                        let reason = match super::trim_slot(&path, &slot.owner) {
+                            Ok(()) => "등록 산출물이 남아 있다".into(),
+                            Err(e) => format!("등록 산출물이 남아 있다 · 나머지 자료 정리 실패: {e:#}"),
+                        };
+                        remaining.push(status("전용 임시 공간".into(), &path, reason, Some(attempt)));
                         return Ok(false);
                     }
                     remove_slot(&path, &slot.owner)?;
@@ -424,6 +477,7 @@ impl Agent {
                         reason: format!("{e:#}"),
                         bytes: measured.as_deref().and_then(|path| size(path).ok()),
                         attempted_at_ms: Some(attempt),
+                        expires_at_ms: None,
                     });
                     true
                 }
@@ -456,10 +510,125 @@ impl Agent {
                     reason: format!("{e:#}"),
                     bytes: None,
                     attempted_at_ms: Some(now_ms()),
+                    expires_at_ms: None,
                 }),
             }
         }
         needs.truncate(256);
         Ok((remaining, removed, needs))
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use aaa_proto::ThreadTempTarget;
+
+    fn sh_git(cwd: &Path, args: &[&str]) {
+        let out = Command::new("git").current_dir(cwd).args(args).capture_output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    fn add(area: &Path, owner: &str, work: Work) -> PathBuf {
+        let path = area.join(new_id());
+        fs::create_dir_all(&path).unwrap();
+        crate::journal::write(&path.join(NOTE), &Artifact { owner: owner.into(), work, status: None }).unwrap();
+        path
+    }
+
+    #[test]
+    fn resolved_slot_drops_links_and_unregistered_data_and_expiry_drops_unconfirmed_artifacts() {
+        let base = std::env::temp_dir().join(format!("aaa-art-expire-{}", new_id()));
+        let root = base.join("work");
+        let cwd = root.join("demo").join("t-0001");
+        fs::create_dir_all(&cwd).unwrap();
+        let cfg = ThreadsConfig { work_root: root, state_dir: Some(base.join("state")), ..Default::default() };
+        let mut spec = SpawnSpec {
+            name: "demo/t-0001".into(),
+            argv: Vec::new(),
+            cwd: Some(cwd.to_str().unwrap().into()),
+            env: vec![("AAA_PROJECT".into(), "demo".into()), ("AAA_THREAD".into(), "t-0001".into())],
+            cols: 80,
+            rows: 24,
+            role: Some(aaa_proto::Role::Worker),
+            harness: Some("custom".into()),
+            profile: None,
+            resolved_profile: None,
+        };
+        prepare(&cfg, &mut spec, false).unwrap();
+        let data = PathBuf::from(&spec.env.iter().find(|(k, _)| k == ENV).unwrap().1);
+        let slot = data.parent().unwrap().to_path_buf();
+        let owner: String = crate::journal::read(&slot.join(".owner")).unwrap().unwrap();
+        // Claude 하위 agent 출력처럼 칸 밖 기록을 가리키는 링크와 일반 자료
+        let transcript = base.join("agent.jsonl");
+        fs::write(&transcript, "keep").unwrap();
+        let tasks = data.join("claude-501/session/tasks");
+        fs::create_dir_all(&tasks).unwrap();
+        std::os::unix::fs::symlink(&transcript, tasks.join("a1.output")).unwrap();
+        std::os::unix::fs::symlink(&base, data.join("dir-link")).unwrap();
+        fs::write(data.join("frames.bin"), "frames").unwrap();
+        // 사본을 확인하지 못한 촬영과 실패한 검증 checkout
+        let area = data.join(AREA);
+        let capture = add(
+            &area,
+            &owner,
+            Work::Capture { output: "draft.png".into(), sha256: Some("00".into()), delivered: false },
+        );
+        fs::create_dir_all(capture.join(RAW)).unwrap();
+        fs::write(capture.join(RAW).join("0001.ppm"), "raw").unwrap();
+        let repo = base.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        sh_git(&repo, &["init", "-q", "-b", "main"]);
+        fs::write(repo.join("a.txt"), "a").unwrap();
+        sh_git(&repo, &["add", "."]);
+        sh_git(&repo, &["-c", "user.name=Demo", "-c", "user.email=demo@example.com", "commit", "-qm", "a"]);
+        let git_dir = repo.join(".git").canonicalize().unwrap();
+        let verify = add(&area, &owner, Work::Verify { git_dir: git_dir.clone(), commit: "HEAD".into(), done: false });
+        let source = verify.join(SOURCE);
+        sh_git(&repo, &["worktree", "add", "-q", "--detach", source.to_str().unwrap(), "HEAD"]);
+        fs::write(source.join("a.txt"), "changed").unwrap();
+        fs::write(base.join("state-check"), "").unwrap();
+
+        let agent = Agent::new(base.join("state"), "m".into(), "mac-a".into(), true, None).unwrap();
+        agent.configure_threads(cfg);
+        let mut check = ArtifactCheck {
+            target: ThreadTempTarget {
+                run: "demo/t-0001".into(),
+                cwd: cwd.to_str().unwrap().into(),
+                claude_session: None,
+                include_legacy: false,
+            },
+            copies: Vec::new(),
+            protected_worktree: None,
+            clean_slot: true,
+            resolved: true,
+            prune_account: false,
+            expired: false,
+        };
+        let (remaining, removed, _) = agent.check_thread_artifacts(&check).unwrap();
+        assert_eq!(removed, 0);
+        let reasons: Vec<_> = remaining.iter().map(|r| r.reason.as_str()).collect();
+        assert!(reasons.contains(&"최종 전달물 사본 미확인"), "{reasons:?}");
+        assert!(reasons.contains(&"검증 완료 기록 미확인"), "{reasons:?}");
+        assert!(reasons.contains(&"등록 산출물이 남아 있다"), "{reasons:?}");
+        // 남은 산출물 폴더만 두고 링크·일반 자료는 지운다. 링크가 가리키던 것은 남는다.
+        let left: Vec<_> = fs::read_dir(&data).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left, [std::ffi::OsString::from(AREA)]);
+        assert_eq!(fs::read_to_string(&transcript).unwrap(), "keep");
+        assert!(base.join("state-check").is_file());
+        assert!(capture.join(RAW).join("0001.ppm").is_file());
+
+        check.expired = true;
+        let (remaining, removed, _) = agent.check_thread_artifacts(&check).unwrap();
+        assert_eq!((remaining, removed), (Vec::new(), 1));
+        assert!(!slot.exists());
+        assert_eq!(fs::read_to_string(&transcript).unwrap(), "keep");
+        assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "a");
+        let list = String::from_utf8(
+            Command::new("git").current_dir(&repo).args(["worktree", "list", "--porcelain"]).output().unwrap().stdout,
+        )
+        .unwrap();
+        assert_eq!(list.matches("worktree ").count(), 1, "{list}");
+        fs::remove_dir_all(base).unwrap();
     }
 }

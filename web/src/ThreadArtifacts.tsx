@@ -21,8 +21,9 @@ export function ThreadArtifacts({ items }: { items: ArtifactStatus[] }) {
               <div className="muted">{item.reason}</div>
             </div>
             <span className="muted">
-              {sizeLabel(item.bytes)}
+              <span>{sizeLabel(item.bytes)}</span>
               {item.attempted_at_ms != null && <> · 정리 시도 {when(item.attempted_at_ms)}</>}
+              {item.expires_at_ms != null && <> · 삭제 예정 {when(item.expires_at_ms)}</>}
             </span>
           </li>
         ))}

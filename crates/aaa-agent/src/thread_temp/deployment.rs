@@ -99,6 +99,7 @@ fn inspect(entry: Entry, pins: &DeployArtifactPins, now: u64, deadline: Instant)
         reason,
         bytes: artifacts::size(active_path).ok(),
         attempted_at_ms,
+        expires_at_ms: None,
     };
     let mut candidate = entry.candidate;
     if let Some(marker) = crate::journal::read::<Candidate>(&active_path.join(MANIFEST))? {
@@ -179,6 +180,7 @@ fn sweep(
                 reason: format!("{e:#}"),
                 bytes: None,
                 attempted_at_ms: Some(now),
+                expires_at_ms: None,
             }),
         }
     }

@@ -373,7 +373,10 @@ pub const AGENT_LINK: Version = Version { major: 1, minor: 11 };
 // 1.210: 머신별 최대 동시 Worker thread 수 설정(MachineMaxThreadsSet·MachineThreadLimit·MachineView.worker_threads·max_threads·
 //        ThreadStartPreview.machine_slots·UnparkOption.open/limit)과 프로젝트 전체 max_parallel_threads 집행 제거.
 // 같은 1.210에 자동 결정의 근거 참조(AutoDecision.report_id·title·review, 선택)를 더한다. 옛 host는 생략한다.
-pub const FRONT_API: Version = Version { major: 1, minor: 210 };
+// 1.211: 머신 `.t/` 칸 목록·주인 없는 칸 삭제(MachineTemp·TempSlot)와 끝난 thread 임시 자료의 삭제 예정 시각
+//        (ArtifactStatus.expires_at_ms, 선택). AGENT_LINK 1.11의 선택 기능 thread_temp_sweep.v1(ThreadTempSweep)·
+//        ArtifactCheck.expired(선택 칸, 옛 agent는 버린다)를 함께 쓴다.
+pub const FRONT_API: Version = Version { major: 1, minor: 211 };
 /// agent ↔ session host(내부). 세션이 몇 주 이어질 수 있으므로 이전 session host와 호환해야 한다.
 /// 1.1: `SessionRequest::Detect`(harness 상태 감지 입력). agent는 1.0 session host에 보내지 않고 `Screen`을 쓴다.
 /// 1.2: `SessionRequest::Colors`(색 질의에 답할 화면 색, plan §8.187). agent는 1.1 이하 session host에 보내지 않는다.

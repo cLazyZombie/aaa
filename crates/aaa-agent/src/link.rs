@@ -193,6 +193,7 @@ pub fn hello(agent: &Agent) -> AgentHello {
             "thread_journal.v1".into(),
             aaa_proto::THREAD_TEMP_FEATURE.into(),
             aaa_proto::ARTIFACT_FEATURE.into(),
+            aaa_proto::THREAD_TEMP_SWEEP_FEATURE.into(),
             aaa_proto::DEPLOY_ARTIFACT_FEATURE.into(),
             "launch_safety.v1".into(),
             "file.v1".into(),

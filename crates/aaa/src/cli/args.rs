@@ -764,6 +764,12 @@ pub(super) enum MachineCmd {
         name: String,
         value: String,
     },
+    /// 작업 root의 thread 임시 칸(`.t/`) 목록과 크기. --apply는 어느 thread 기록에도 없는 칸을 지운다(최근 1시간 안에 바뀐 칸·열린 파일이 있는 칸은 남긴다). 사용자와 coordinator가 지운다
+    Temp {
+        name: String,
+        #[arg(long)]
+        apply: bool,
+    },
     Revoke {
         name: String,
     },

@@ -313,6 +313,8 @@ pub fn typescript_bindings() -> String {
         ThreadStage::decl(&cfg),
         ThreadFollowup::decl(&cfg),
         ArtifactStatus::decl(&cfg),
+        TempSlot::decl(&cfg),
+        TempSlotState::decl(&cfg),
         ThreadView::decl(&cfg),
         ThreadListQuery::decl(&cfg),
         ThreadLimitOverride::decl(&cfg),

@@ -464,6 +464,9 @@ pub(crate) struct TaskClean {
     pub temp_park_copy: bool,
     #[serde(default)]
     pub judged_ms: Option<u64>,
+    /// 마지막으로 끝낸 시각. 전용 임시 자료의 보존 기한(3일)이 여기서 시작한다. 옛 기록은 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_ms: Option<u64>,
     /// repo 머신 agent가 실제 origin/main의 조상으로 확인한 커밋.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merged_main: Option<String>,

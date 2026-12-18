@@ -7,6 +7,8 @@ use super::*;
 pub const THREAD_TEMP_FEATURE: &str = "thread_temp.v1";
 pub const ARTIFACT_FEATURE: &str = "thread_artifacts.v1";
 pub const DEPLOY_ARTIFACT_FEATURE: &str = "deploy_artifacts.v1";
+/// `.t/` 칸 목록과 주인 없는 칸 정리(ThreadTempSweep, t-3119). 알린 agent에만 보낸다.
+pub const THREAD_TEMP_SWEEP_FEATURE: &str = "thread_temp_sweep.v1";
 pub const CODEX_RESUME_RECEIPT_FEATURE: &str = "codex_resume_receipt.v1";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +34,22 @@ pub struct ArtifactCheck {
     pub clean_slot: bool,
     pub resolved: bool,
     pub prune_account: bool,
+    /// 끝난 뒤 보존 기한(3일)이 지났다: 사본을 확인하지 못한 산출물과 칸도 지운다. 옛 host는 보내지 않는다.
+    #[serde(default)]
+    pub expired: bool,
+}
+
+/// host가 아는 thread 이름으로 agent가 `.t/` 칸을 가른다. thread 기록 하나라도 읽지 못한 host는 보내지 않는다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadTempSweep {
+    /// host의 모든 thread 실행 이름(`project/t-NNNN`)
+    pub known: Vec<String>,
+    /// 끝나지 않았거나 정리 중인 thread. 이 칸은 지우지 않는다
+    pub open: Vec<String>,
+    /// 주인 없는 칸을 지운다(아니면 목록만)
+    pub apply: bool,
+    /// 이 시간 동안 바뀐 것이 없는 주인 없는 칸만 지운다
+    pub min_idle_ms: u64,
 }
 
 /// host가 종료·사본을 확인한 한 머신의 한 작업 자리. agent가 실제 삭제 경로를 구한다.
@@ -539,6 +557,7 @@ pub enum AgentRequest {
     },
     ThreadTempClean(ThreadTempTarget),
     ThreadArtifacts(ArtifactCheck),
+    ThreadTempSweep(ThreadTempSweep),
     DeployArtifactInventory,
     DeployArtifactSweep(DeployArtifactPins),
     /// thread 정리: worktree를 force 없이 지우고 현재 branch 끝이 main에 포함됐음을 확인했을 때 branch를 지운다.
@@ -773,6 +792,9 @@ pub enum AgentResponse {
     },
     ThreadTempCleaned {
         removed: u64,
+    },
+    ThreadTempSwept {
+        slots: Vec<crate::TempSlot>,
     },
     ReviewFinished(crate::ReviewExecution),
     WorkspaceMetrics(crate::WorkspaceCollected),

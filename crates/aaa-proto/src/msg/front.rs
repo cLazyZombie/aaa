@@ -707,6 +707,12 @@ pub enum FrontRequest {
         machine: String,
         limit: crate::MachineThreadLimit,
     },
+    /// FRONT_API 1.211. 머신 작업 root의 `.t/` 칸 목록. `apply`면 주인 없는 칸을 지운다(사용자·coordinator)
+    MachineTemp {
+        machine: String,
+        #[serde(default)]
+        apply: bool,
+    },
     /// pairing 코드를 만든다. 아직 쓰지 않은 앞 코드는 버린다(herdr-web-ui `startPairing`). 웹 기기는 controller 코드만(D6)
     WebPair {
         role: DeviceRole,
@@ -2444,6 +2450,11 @@ pub enum FrontResponse {
         next: Option<String>,
     },
     Status(HostStatus),
+    /// FRONT_API 1.211
+    MachineTemp {
+        machine: String,
+        slots: Vec<crate::TempSlot>,
+    },
     Machines {
         machines: Vec<MachineView>,
     },
