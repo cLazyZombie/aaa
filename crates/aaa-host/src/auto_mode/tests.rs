@@ -564,3 +564,96 @@ async fn old_decisions_expire_like_answered_records_but_never_reopen_an_auto_res
     assert!(h.auto_document("demo").unwrap().forgotten.is_empty());
     assert!(answer(&h, &open, COORD).await.is_err());
 }
+
+/// 기본 검수 카드 자동 답(t-3114): 그때 보고 판·thread 제목·기본 검수 표지를 원장에 남기고 보고 사본을 떠 둔다. 그 판은 판 정리에서 남는다.
+#[tokio::test]
+async fn automatic_review_answer_keeps_the_report_version_and_title_for_the_card() {
+    let (h, _lab) = coordinator_host();
+    let body = "[검수 대기] 시안을 다듬었다\n\n가장자리를 다듬고 스크롤을 유지했다.\n";
+    let mut rec = crate::orch::ThreadRec::starting("demo", "글자 시안", "m", "fake", Role::Worker, ThreadKind::Dir, 1);
+    rec.id = "t-0001".into();
+    rec.status = ThreadStatus::Open;
+    rec.brief = aaa_proto::BriefState::Delivered;
+    rec.pane = Some("worker-pane".into());
+    rec.report_hash = Some("h1".into());
+    rec.questions = crate::report_mark::questions(body);
+    let threads_dir = h.project_dir("demo").unwrap().join("threads");
+    std::fs::create_dir_all(&threads_dir).unwrap();
+    std::fs::write(threads_dir.join("t-0001.md"), body).unwrap();
+    let source = h.project_dir("demo").unwrap().join("report-source");
+    std::fs::create_dir_all(&source).unwrap();
+    let meta =
+        crate::db::LibraryReportRow { project: "demo".into(), name: "t-0001".into(), updated: 1, ..Default::default() };
+    let version =
+        h.snapshot_report_version("demo", "t-0001", "h1", &source, &[], Some(body.as_bytes()), &meta).unwrap();
+    assert_eq!(version, "r-0001");
+    h.db.thread_import("demo", "t-0001", "open", &serde_json::to_string(&rec).unwrap()).unwrap();
+    let shown = h.thread_show("demo", "t-0001").unwrap();
+    assert_eq!(shown.report_id.as_deref(), Some("r-0001"));
+    let q = shown.questions.unwrap();
+    assert!(q.review);
+    let id = q.items[0].id.clone().unwrap();
+    h.thread_auto_mode_set("demo", "t-0001", true, None, "local:cli").unwrap();
+    h.call(
+        DeviceRole::Local,
+        COORD,
+        FrontRequest::QuestionAutoAnswer {
+            project: "demo".into(),
+            id: id.clone(),
+            choice: Some("A".into()),
+            text: None,
+            reason: "보고의 결과가 할 일과 맞다".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let d = h.auto_decisions("demo").unwrap().remove(0);
+    assert_eq!(d.outcome, "answered");
+    assert_eq!(d.report_id.as_deref(), Some("r-0001"));
+    assert_eq!(d.title.as_deref(), Some("글자 시안"));
+    // 답 기록에서 채운 값이 아니라 원장에 저장한 값이다.
+    assert!(h.db.meta(&key("demo")).unwrap().unwrap().contains(r#""report_id":"r-0001""#));
+    assert!(d.review);
+    let copy = h.project_dir("demo").unwrap().join("asks").join(&d.id).join("report.md");
+    assert_eq!(std::fs::read_to_string(copy).unwrap(), body);
+    assert_eq!(d.files_base.as_deref(), Some(format!("/api/v1/projects/demo/asks/{}/", d.id).as_str()));
+    // 답 기록을 지워도(묶음 일부만 자동 답한 경우처럼) 자동 결정이 가리키는 판은 남긴다.
+    h.db.ask_delete("demo", None).unwrap();
+    let kept = crate::library_inventory::referenced_versions(&h, "demo", now_ms()).unwrap();
+    assert!(kept.contains("r-0001"), "{kept:?}");
+}
+
+/// 보고 판을 기록하기 전 모양의 원장도 그대로 읽고, 같은 질문 ID의 답 기록에서 판·제목을 채운다(원장은 그대로).
+#[tokio::test]
+async fn old_ledger_without_report_fields_decodes_and_fills_from_answer_records() {
+    let (h, _lab) = coordinator_host();
+    let decision = |id: &str, q: &str| {
+        serde_json::json!({
+            "id": id, "run": 0, "subject": "t-0001",
+            "question": { "id": q, "text": "검수", "body": "보고서 열기에서 결과를 확인하고 답한다.", "after": null, "choices": [] },
+            "choice": "A", "pick": null, "reason": "근거", "action": "질문 답을 기록함", "reversible": null,
+            "decided_by": "coordinator(auto)", "at_ms": 1, "outcome": "answered", "error": null, "reviewed": false,
+            "reconsideration": null, "files_base": null
+        })
+    };
+    let raw =
+        serde_json::json!({ "decisions": [decision("auto-q-0007", "q-0007"), decision("auto-q-0008", "q-0008")] });
+    h.db.set_meta(&key("demo"), &raw.to_string()).unwrap();
+    let record: aaa_proto::AskRecord = serde_json::from_value(serde_json::json!({
+        "id": "a-1", "kind": "question", "subject": "t-0001", "title": "옛 제목", "report_id": "r-0007",
+        "asked_ms": 1, "done_ms": 2, "by": "coordinator", "summary": "1A",
+        "items": [{ "id": "q-0007", "text": "검수", "body": null, "after": null, "choices": [] }]
+    }))
+    .unwrap();
+    h.db.ask_put("demo", &record).unwrap();
+    let records = h.auto_decisions("demo").unwrap();
+    let filled = records.iter().find(|d| d.id == "auto-q-0007").unwrap();
+    assert_eq!(filled.report_id.as_deref(), Some("r-0007"));
+    assert_eq!(filled.title.as_deref(), Some("옛 제목"));
+    assert!(!filled.review);
+    let other = records.iter().find(|d| d.id == "auto-q-0008").unwrap();
+    assert_eq!(other.report_id, None);
+    assert_eq!(other.title, None);
+    // 원장 자체는 고치지 않는다.
+    assert!(!h.db.meta(&key("demo")).unwrap().unwrap().contains("r-0007"));
+}

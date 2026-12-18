@@ -2,7 +2,7 @@
 // 질문·답할 것 열쇠는 답한 뒤에도 그때 남긴 기록으로 이어진다(새 보고 뒤의 칩·「답함으로 표시」 뒤의 카드).
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { answeredNow, askFileUrl, choicePicture, correctionDiff, doneCardKey, doneOf, freshAuto, openAsks, questionKey, questionRefLook, shortAnswer } from "../src/asksModel.ts";
+import { answeredNow, askFileUrl, choicePicture, correctionDiff, doneCardKey, doneOf, freshAuto, openAsks, questionKey, questionRefLook, reportHead, shortAnswer } from "../src/asksModel.ts";
 
 const BASE = "/api/v1/projects/demo/questions/t-1/abc/";
 const thread = (id, questions) => ({ id, title: id, updated_at_ms: 1, questions });
@@ -165,5 +165,19 @@ describe("답 고치기 차이", () => {
     assert.deepEqual(correctionDiff(items, now, { picks: [null, 0], comments: ["둘 다", ""], text: "" }).arrows, ["1A→1직접"]);
     assert.deepEqual(correctionDiff(items, now, { picks: [0, 0], comments: ["", ""], text: "메모" }).arrows, ["직접 쓴 답 고침"]);
     assert.equal(shortAnswer(items[0], 0, null, null), "1직접", "공통 직접 답이 대신한 질문");
+  });
+});
+
+// 자동 결정 카드의 그때 보고 머리(t-3114): 첫 줄(표지와 결론)과 바로 아래 첫 단락만 뽑는다.
+describe("reportHead", () => {
+  it("첫 줄과 첫 단락을 뽑고 빈 줄·절 머리·code 울타리에서 멈춘다", () => {
+    assert.deepEqual(reportHead("\n[검수 대기] 시안을 다듬었다\n\n가장자리를 다듬었다.\n[웹](library/index.html)에서 본다.\n\n## Report\n- 남음\n"),
+      { line: "[검수 대기] 시안을 다듬었다", lead: "가장자리를 다듬었다.\n[웹](library/index.html)에서 본다." });
+    assert.deepEqual(reportHead("[완료] 끝\r\n\r\n원인 줄\r\n## Next\r\n"), { line: "[완료] 끝", lead: "원인 줄" });
+    assert.deepEqual(reportHead("[진행 중] 작업\n원인\n```\ncode\n```\n"), { line: "[진행 중] 작업", lead: "원인" });
+  });
+  it("첫 단락이 없거나 보고가 비면 그만큼만 준다", () => {
+    assert.deepEqual(reportHead("# 보고\n\n## Questions\n### 1. 색\n"), { line: "보고", lead: "" });
+    assert.equal(reportHead("\n  \n"), null);
   });
 });

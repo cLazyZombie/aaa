@@ -58,7 +58,7 @@ fn disk_files(root: &Path, out: &mut Vec<(FileKey, u64)>) -> std::io::Result<()>
 }
 
 /// 보고 판을 가리키는 것(답한 질문 카드, 자동 결정 카드, 만료·폐기 안 된 공유 링크). 진행 중 thread의 판 수 상한에서 남긴다.
-fn referenced_versions(host: &Host, project: &str, now: u64) -> Result<HashSet<String>, ErrorBody> {
+pub(crate) fn referenced_versions(host: &Host, project: &str, now: u64) -> Result<HashSet<String>, ErrorBody> {
     let mut names: HashSet<String> =
         host.db.ask_list(project).map_err(internal)?.into_iter().filter_map(|a| a.report_id).collect();
     // 자동 결정 카드의 「보고서 열기」(묶음 질문 일부만 자동 답했으면 답 기록이 아직 없다).

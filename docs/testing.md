@@ -1,3 +1,4 @@
+- t-3114 [자동 결정 카드의 그때 보고 근거 검증](testing-auto-decision-evidence-t-3114.md)
 - t-3077 [agy 긴 초안의 가운데 행 대조와 지워진 입력창 회복 검증](testing-agy-middle-rows-t-3077.md)
 - t-3059 [머신별 최대 동시 thread 수 설정과 프로젝트 전체 한도 제거 검증](testing-machine-max-threads-t-3059.md)
 - t-3046 [작업 중 구현 모델을 바꾼 카드 답 검증](testing-busy-implementation-model-t-3046.md)

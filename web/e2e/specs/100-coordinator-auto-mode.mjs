@@ -225,7 +225,14 @@ export default async function () {
       await desktop.evaluate(id => { location.hash = `question=${id}`; }, ids[0]);
       await desktop.getByTestId("auto-decision-card").waitFor();
       assert.match(await desktop.getByTestId("auto-decision-card").textContent(), /coordinator가 고름/);
+      // 묶음 일부만 자동 답해 답 기록이 없어도 그때 보고 판과 보고 머리가 보인다(t-3114)
+      const firstReport = aaa("thread", "show", "demo", threadId).report_id;
+      assert.match(firstReport, /^r-\d{4}$/);
+      await desktop.getByTestId("auto-decision-card").getByTestId("question-report-open").getByText(firstReport).waitFor();
+      await desktop.getByTestId("auto-decision-report-head").getByText("[결정 필요] 질문 2개: 렌더 방식과 사용자 승인").waitFor();
       await desktop.getByRole("button", { name: "다른 답으로 다시 정하기" }).click();
+      // 다시 정하는 동안에도 근거가 그대로 있다
+      assert.ok(await desktop.getByTestId("auto-decision-report-head").isVisible());
       await desktop.getByLabel("새 답", { exact: true }).fill("A를 다시 검토해라");
       await desktop.getByRole("button", { name: "새 답 보내기" }).click();
       await desktop.getByText("다시 정한 답: A를 다시 검토해라 · coordinator에 전달함").waitFor();
@@ -234,7 +241,7 @@ export default async function () {
       assert.equal(record.reviewed, true);
       assert.equal(record.reconsideration, "A를 다시 검토해라");
 
-      // 기본 검수 카드 자동 답(t-3114): 카드에 그때 보고 첫 줄·첫 단락, 웹 보고서 열기, 기본 검수 표지가 보인다
+      // 기본 검수 카드 자동 답(t-3114): 카드에 그때 보고 첫 줄·첫 단락, 웹 보고서 열기, 기본 검수 표지, 본문 그림이 보인다
       fs.writeFileSync(`${root}/review-task.md`, "글자 렌더 시안\n");
       const review = aaa("thread", "start", "demo", "--title", "글자 렌더 시안", "--machine", "labA", "--profile", "fake-worker", "--kind", "dir", "--task-file", `${root}/review-task.md`);
       await until("검수 thread brief 전달", () => aaa("thread", "show", "demo", review.id).brief === "delivered");
@@ -242,21 +249,47 @@ export default async function () {
       const reviewDir = aaa("thread", "show", "demo", review.id).work_dir;
       fs.mkdirSync(`${reviewDir}/library`, { recursive: true });
       fs.writeFileSync(`${reviewDir}/library/index.html`, "<!doctype html><meta charset=utf-8><title>시안</title><h1>글자 렌더 시안</h1><p>Canvas와 WebGL 보정 비교</p>");
-      fs.writeFileSync(`${reviewDir}/report.md`, "[검수 대기] 글자 렌더 시안을 WebGL 보정으로 만들었다\n\nWebGL 보정으로 거친 가장자리가 사라졌고 스크롤 60fps를 유지한다. [웹 보고서](library/index.html)에서 비교 그림을 본다.\n\n## Report\n- 남은 것 없음\n\n## 진행\n- [x] 시안\n\n## Next\n");
+      fs.copyFileSync(`${root}/pic.png`, `${reviewDir}/library/compare.png`);
+      fs.writeFileSync(`${reviewDir}/report.md`, "[검수 대기] 글자 렌더 시안을 WebGL 보정으로 만들었다\n\nWebGL 보정으로 거친 가장자리가 사라졌고 스크롤 60fps를 유지한다. [웹 보고서](library/index.html)에서 비교 그림을 본다.\n\n![비교 그림](library/compare.png)\n\n## Report\n- 남은 것 없음\n\n## 진행\n- [x] 시안\n\n## Next\n");
       await until("기본 검수 카드", () => aaa("thread", "show", "demo", review.id).questions?.review === true);
-      const reviewId = aaa("thread", "show", "demo", review.id).questions.items[0].id;
+      const reviewShown = aaa("thread", "show", "demo", review.id);
+      const reviewId = reviewShown.questions.items[0].id;
       fs.writeFileSync(`${root}/auto-review.txt`, "비교 그림에서 가장자리 개선을 확인했다.");
       assert.equal((await run(["question", "answer", reviewId, "A", "--auto", "--reason-file", `${root}/auto-review.txt`])).complete, true);
-      for (const [p, name] of [[desktop, "1280"], [mirror, "390"]]) {
+      const reviewDecision = (await call(desktop, { op: "asks" })).ok.auto_decisions.find(d => d.question.id === reviewId);
+      assert.equal(reviewDecision.report_id, reviewShown.report_id);
+      assert.equal(reviewDecision.title, "글자 렌더 시안");
+      assert.equal(reviewDecision.review, true);
+      assert.equal(await desktop.evaluate(async url => (await fetch(url)).status, `${reviewDecision.files_base}report.md`), 200);
+      const head = "글자 렌더 시안을 WebGL 보정으로 만들었다";
+      const checkCard = async (p, name) => {
         await p.evaluate(id => { location.hash = `question=${id}`; }, reviewId);
         const card = p.getByTestId("auto-decision-card");
-        await card.getByTestId("auto-decision-report-head").getByText("글자 렌더 시안을 WebGL 보정으로 만들었다", { exact: false }).waitFor();
+        await card.getByTestId("auto-decision-report-head").getByText(head, { exact: false }).waitFor();
         await card.getByTestId("auto-decision-default-review").waitFor();
-        await shot(p, `100-auto-decision-review-${name}`);
-        await card.getByTestId("question-report-open").click();
+        await card.getByTestId("auto-decision-thread").getByText(`${review.id} · 글자 렌더 시안`).waitFor();
+        // 기본 검수 카드 본문에 붙은 대표 그림이 사본에서 실제로 읽힌다
+        await domIs(p, "검수 본문 그림 로드", () => [...document.querySelectorAll('[data-testid="auto-decision-card"] > .ask-markdown img')].some(i => i.complete && i.naturalWidth > 0));
+        if (name) await shot(p, `100-auto-decision-review-${name}`);
+        await card.getByTestId("question-report-open").getByText(reviewShown.report_id).click();
         await card.getByTestId("question-report-frame").waitFor();
-        await shot(p, `100-auto-decision-report-open-${name}`);
-      }
+        assert.equal(await card.getByTestId("question-report-frame").contentFrame().locator("h1").textContent(), "글자 렌더 시안");
+        if (name) await shot(p, `100-auto-decision-report-open-${name}`);
+        await card.getByTestId("auto-decision-report-toggle").click();
+        await card.getByTestId("auto-decision-report-full").getByText("남은 것 없음").waitFor();
+        // 다음 확인이 같은 카드를 닫힌 상태에서 시작하게 되돌린다
+        await card.getByRole("button", { name: "미리보기 닫기" }).click();
+        await card.getByTestId("auto-decision-report-toggle").click();
+        await card.getByTestId("auto-decision-report-full").waitFor({ state: "detached" });
+      };
+      await checkCard(desktop, "1280");
+      await checkCard(mirror, "390");
+      // 새 보고가 와도 카드는 결정할 때의 보고를 보인다
+      const nextReport = "[진행 중] 다음 단계로 스크롤 측정을 시작했다\n\n## 진행\n- [~] 측정\n\n## Next\n";
+      fs.writeFileSync(`${reviewDir}/report.md`, nextReport);
+      const nextHash = crypto.createHash("sha256").update(nextReport).digest("hex");
+      await until("검수 thread 새 보고 수집", () => aaa("thread", "show", "demo", review.id).report_hash === nextHash);
+      await checkCard(desktop, null);
 
       // 끄면 자동 답 거부, 이전 기록은 보존
       aaa("thread", "auto-mode", threadId, "off");
