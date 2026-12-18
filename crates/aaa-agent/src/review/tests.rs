@@ -110,8 +110,8 @@ impl Lab {
             model: "review-codex-model".into(),
             effort: String::new(),
             auth: ReviewAuth::Codex {
-                access_token: SecretText("fixture-access".into()),
-                account_id: SecretText("fixture-account".into()),
+                access_token: SecretText(aaa_test_support::token("review-big-access")),
+                account_id: SecretText(aaa_test_support::token("review-big-account")),
                 plan: None,
             },
         }
