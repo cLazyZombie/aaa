@@ -436,3 +436,54 @@ fn thread_temp_routes_new_sessions_and_keeps_the_slot_while_in_use() {
     assert!(!slot.exists());
     fs::remove_dir_all(base).unwrap();
 }
+
+#[cfg(all(test, windows))]
+#[test]
+fn thread_temp_windows_removes_junctions_without_touching_their_targets() {
+    let base = std::env::temp_dir().join(format!("aaa-temp-junction-{}", aaa_common::util::new_id()));
+    let root = base.join("work");
+    let cwd = root.join("demo").join("t-0001");
+    fs::create_dir_all(&cwd).unwrap();
+    let cfg = ThreadsConfig { work_root: root, state_dir: Some(base.join("state")), ..Default::default() };
+    let mut spec = SpawnSpec {
+        name: "demo/t-0001".into(),
+        argv: Vec::new(),
+        cwd: Some(cwd.to_str().unwrap().into()),
+        env: vec![("AAA_PROJECT".into(), "demo".into()), ("AAA_THREAD".into(), "t-0001".into())],
+        cols: 80,
+        rows: 24,
+        role: Some(aaa_proto::Role::Worker),
+        harness: Some("custom".into()),
+        profile: None,
+        resolved_profile: None,
+    };
+    prepare(&cfg, &mut spec, true).unwrap();
+    let data = PathBuf::from(&spec.env.iter().find(|(k, _)| k == ENV).unwrap().1);
+    let slot = data.parent().unwrap().to_path_buf();
+    let owner: String = crate::journal::read(&slot.join(".owner")).unwrap().unwrap();
+    // 칸 밖 폴더를 가리키는 junction: 지울 때 그 안을 지우지 않는다
+    let outside = base.join("transcripts");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("agent.jsonl"), "keep").unwrap();
+    let junction = |at: &Path| {
+        let status =
+            std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(at).arg(&outside).status().unwrap();
+        assert!(status.success());
+    };
+    fs::create_dir_all(data.join("tasks")).unwrap();
+    junction(&data.join("tasks").join("nested"));
+    junction(&data.join("top"));
+    fs::write(data.join("frames.bin"), "frames").unwrap();
+    // 등록 산출물이 남은 칸은 그 폴더만 남긴다
+    fs::create_dir_all(data.join(artifacts::AREA).join("held")).unwrap();
+    trim_slot(&slot, &owner).unwrap();
+    let left: Vec<_> = fs::read_dir(&data).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(left, [std::ffi::OsString::from(artifacts::AREA)]);
+    assert_eq!(fs::read_to_string(outside.join("agent.jsonl")).unwrap(), "keep");
+    fs::remove_dir_all(data.join(artifacts::AREA)).unwrap();
+    junction(&data.join("again"));
+    assert!(remove_slot(&slot, &owner).unwrap());
+    assert!(!slot.exists());
+    assert_eq!(fs::read_to_string(outside.join("agent.jsonl")).unwrap(), "keep");
+    fs::remove_dir_all(base).unwrap();
+}

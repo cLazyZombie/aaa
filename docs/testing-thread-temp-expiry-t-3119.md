@@ -40,7 +40,9 @@
 - 웹 E2E 152: 칸 밖 파일을 가리키는 링크는 링크만 회수되고 대상은 남는다. 「정리 시도」는 pane이 연 원본으로 확인한다.
   끝낸 뒤 미확인 행에만 3일 뒤 삭제 예정 시각이 붙고 웹 카드에 보인다. `aaa machine temp`는 끝난 thread 칸과 주인 없는
   칸을 가른다. `--apply`는 2시간 전 옛 이름 폴더만 지우고 방금 만든 칸과 끝난 thread 칸, 링크 대상은 남긴다.
-- RED: agent의 링크 건너뛰기를 옛 거부로 되돌리면 agent 시험 둘이 실패한다.
+- Windows(pc-main, 격리 TEMP·TMP) `thread_temp_windows_removes_junctions_without_touching_their_targets`: 칸 밖 폴더를
+  가리키는 junction이 든 칸을 trim·삭제해도 대상 폴더의 파일이 남는다. 같은 실행에서 기존 Windows 임시 칸 시험 5개도 통과했다.
+- RED: agent의 링크 건너뛰기를 옛 거부로 되돌리면 macOS agent 시험 둘과 Windows junction 시험이 실패한다.
 
 ## 독립 리뷰 1라운드
 
