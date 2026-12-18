@@ -657,6 +657,7 @@ mod runtime_tests {
                             lines: text.lines().map(str::to_owned).collect(),
                             cursor_row: 1,
                             cursor_col: 2,
+                            cursor_visible: None,
                             ansi: text,
                         })
                     }

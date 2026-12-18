@@ -31,6 +31,7 @@ fn coordinator_host() -> (Arc<Host>, Lab) {
                         ansi: screen.into(),
                         cursor_row: 0,
                         cursor_col: 0,
+                        cursor_visible: None,
                     }))
                 }
                 aaa_proto::AgentRequest::Input { data, .. } => {

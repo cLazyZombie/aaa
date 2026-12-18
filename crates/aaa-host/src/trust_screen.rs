@@ -310,6 +310,7 @@ mod tests {
                 lines: ansi.lines().map(str::to_string).collect(),
                 cursor_row: 0,
                 cursor_col: 0,
+                cursor_visible: None,
                 ansi,
             };
             agy_workspace(&screen).map(|(path, selected)| (path.to_string(), selected))

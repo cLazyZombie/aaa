@@ -328,6 +328,11 @@ export type ScreenText = { session: string, cols: number, rows: number,
  */
 lines: Array<string>, cursor_row: number, cursor_col: number,
 /**
+ * 터미널 커서가 보이는지(DECTCEM). 프로그램이 커서를 숨기면 위치는 마지막으로 그린 칸이라 입력칸 초점의 근거가
+ * 아니다(Codex 사이드바 목록 초점, t-3140). 옛 agent는 보내지 않는다(모른다).
+ */
+cursor_visible?: boolean,
+/**
  * 보이는 화면을 SGR(굵게·흐리게·반전·색) escape와 함께 한 글로(`Vt::read` Visible·Ansi). herdr `agent read --format ansi`와 같은
  * 모양이라 herdr-projects `prompt_box`가 흐린 placeholder와 사람이 친 글을 가른다(plan §8.77). 옛 agent는 비워 보낸다.
  */

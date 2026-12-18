@@ -528,6 +528,7 @@ async fn card_answers_wait_for_the_same_report_and_pane_and_start_input_once() {
                             lines: lines(&screen),
                             cursor_row: 0,
                             cursor_col: 0,
+                            cursor_visible: None,
                             ansi: screen,
                         })
                     }
@@ -793,6 +794,7 @@ async fn restarted_input_waits_for_its_transcript_and_is_written_once() {
                             lines: lines(&s),
                             cursor_row: 0,
                             cursor_col: 0,
+                            cursor_visible: None,
                             ansi: s,
                         })
                     }
@@ -1037,6 +1039,7 @@ async fn windows_codex_flushes_the_paste_before_one_enter_and_rechecks_a_modal()
                             lines: lines(text),
                             cursor_row: 0,
                             cursor_col: 0,
+                            cursor_visible: None,
                             ansi: text.into(),
                         })
                     }
@@ -1117,6 +1120,7 @@ async fn a_busy_submission_requires_its_new_receipt_instead_of_the_previous_work
                             lines: lines(text),
                             cursor_row: 0,
                             cursor_col: 0,
+                            cursor_visible: None,
                             ansi: text.into(),
                         })
                     }
@@ -1199,6 +1203,7 @@ async fn late_message_receipts_update_the_original_alert_without_writing_again()
                             lines: lines(text),
                             cursor_row: 0,
                             cursor_col: 0,
+                            cursor_visible: None,
                             ansi: text.into(),
                         })
                     }
@@ -1373,6 +1378,7 @@ async fn unhooked_submission_rechecks_output_without_accepting_an_unchanged_scre
                             lines: lines(screen),
                             cursor_row: 0,
                             cursor_col: 0,
+                            cursor_visible: None,
                             ansi: screen.into(),
                         }),
                         "screen",
@@ -1461,6 +1467,7 @@ async fn unknown_brief_keeps_the_accept_deadline_and_never_retypes_without_a_per
                     lines: lines("mute>"),
                     cursor_row: 0,
                     cursor_col: 5,
+                    cursor_visible: None,
                     ansi: "mute>".into(),
                 }),
                 AgentRequest::Input { data, .. } => {
@@ -1662,6 +1669,7 @@ async fn thread_keys_separates_paste_from_enter() {
                             lines: lines(screen),
                             cursor_row: 0,
                             cursor_col: 0,
+                            cursor_visible: None,
                             ansi: screen.into(),
                         })
                     }
@@ -1750,6 +1758,7 @@ async fn codex_message_and_next_do_not_revive_previous_waiting_report() {
                             lines: lines(&screen),
                             cursor_row: 0,
                             cursor_col: 0,
+                            cursor_visible: None,
                             ansi: screen.clone(),
                         }),
                         AgentRequest::Input { data, .. } => {
@@ -1975,6 +1984,7 @@ async fn a_late_first_trust_observation_keeps_the_answered_brief_question() {
                         lines: lines(screen),
                         cursor_row: 0,
                         cursor_col: 0,
+                        cursor_visible: None,
                         ansi: screen.into(),
                     }),
                     AgentRequest::Input { data, .. } => {
@@ -2482,6 +2492,7 @@ impl FakeAgyEditor {
             lines,
             cursor_row: cursor_row as u16,
             cursor_col: 2,
+            cursor_visible: None,
             ansi,
         }
     }
@@ -2796,6 +2807,7 @@ fn agy_test_snapshot(ansi: String) -> aaa_proto::ScreenText {
         lines: lines(&ansi),
         cursor_row: 0,
         cursor_col: 0,
+        cursor_visible: None,
         ansi,
     }
 }
@@ -2999,6 +3011,145 @@ async fn agy_defers_unwritten_input_until_the_same_empty_pane() {
             assert_eq!(writes.len(), usize::from(case == Case::ManualAnswer), "{case:?}");
             let notice = h.inbox("demo", true, true).unwrap().items;
             assert!(notice.iter().any(|n| n.event == "question answer held"), "{case:?}");
+        }
+        fake.abort();
+    }
+}
+
+/// Codex 0.179 사이드 대화 화면(t-3140, `codex_focus/tests.rs`와 같은 배치). 100칸이면 63칸 분할선 오른쪽이 사이드 칸이고
+/// 커서가 초점이 있는 입력칸 끝에 있다. 99칸이면 사이드는 초점이 있을 때만 화면 전체를 쓰고, 아니면 숨는다.
+fn codex_side_screen(cols: u16, main: &str, side: &str, side_focus: bool) -> aaa_proto::ScreenText {
+    let width = |s: &str| s.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum::<u16>();
+    let mut bytes = String::from("\x1b[2J");
+    let at = |row: u16, col: u16, text: &str| format!("\x1b[{};{}H{text}", row + 1, col + 1);
+    let cursor = if cols >= 100 {
+        for row in 0..18 {
+            bytes.push_str(&format!("\x1b[{};64H\x1b[2m│\x1b[m", row + 1));
+        }
+        bytes.push_str(&at(0, 0, "parent-24"));
+        bytes.push_str(&at(14, 0, &format!("› {main}")));
+        bytes.push_str(&at(16, 0, "  gpt default · Main [default]"));
+        bytes.push_str(&at(0, 64, " Side chat  ×                 +  ›"));
+        bytes.push_str(&at(14, 64, &format!("› {side}")));
+        bytes.push_str(&at(16, 64, "  gpt default"));
+        if side_focus { (14, 66 + width(side)) } else { (14, 2 + width(main)) }
+    } else if side_focus {
+        bytes.push_str(&at(0, 0, " Side chat            ×                                   +  ›"));
+        bytes.push_str(&at(13, 0, &format!("› {side}")));
+        bytes.push_str(&at(16, 0, "  Side from main thread · ⌃/ to switch · ⌃c to close"));
+        (13, 2 + width(side))
+    } else {
+        bytes.push_str(&at(0, cols - 2, "‹"));
+        bytes.push_str(&at(13, 0, &format!("› {main}")));
+        bytes.push_str(&at(15, 0, "  gpt default · Main [default]"));
+        (13, 2 + width(main))
+    };
+    bytes.push_str(&format!("\x1b[{};{}H\x1b[?25h", cursor.0 + 1, cursor.1 + 1));
+    let mut vt = aaa_vt::Vt::new(18, cols);
+    vt.feed(bytes.as_bytes());
+    vt.text("s")
+}
+
+/// 사이드 대화가 초점을 가졌으면 기록하기 전에 거부하고 아무 키도 쓰지 않는다. 본 작업 입력칸에 초점이 있으면 사이드에 남은 글과
+/// 상관없이 보내고, 붙여넣은 뒤 초점이 사이드로 옮겨 가면 Enter를 보내지 않는다(t-3140, 12-18 t-3118 사고).
+#[tokio::test]
+async fn codex_side_conversation_holds_input_until_the_main_composer_has_focus() {
+    use aaa_common::conn::{FrameRx, spawn_writer};
+    use aaa_proto::{AgentResponse, LinkMsg, Role, ThreadKind};
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Case {
+        SideFocused,
+        MainFocusedSideDraft,
+        FocusMovesAfterPaste,
+        NarrowSide,
+        NarrowHidden,
+    }
+    for case in [
+        Case::SideFocused,
+        Case::MainFocusedSideDraft,
+        Case::FocusMovesAfterPaste,
+        Case::NarrowSide,
+        Case::NarrowHidden,
+    ] {
+        let (h, _tmp) = host_with_pane();
+        h.project_create("demo", Default::default(), "test").unwrap();
+        let mut r = ThreadRec::starting("demo", "사이드", "m", "codex", Role::Worker, ThreadKind::Dir, 1);
+        r.id = "t-0001".into();
+        r.pane = Some("s".into());
+        // 실제 thread처럼 실행 기록이 있어야 입력칸 글 검사(`draft_in_box`)도 Codex 화면으로 읽는다
+        r.launch = Some(aaa_proto::Launch {
+            profile: "model-b".into(),
+            harness: "codex".into(),
+            argv: vec!["codex".into()],
+            env: vec![],
+            resume_argv: vec![],
+            session_key: None,
+        });
+        r.status = ThreadStatus::Open;
+        r.brief = BriefState::Delivered;
+        h.db.thread_import("demo", &r.id, "open", &serde_json::to_string(&r).unwrap()).unwrap();
+        h.on_harness("m", codex_event("idle", 1));
+        let (writer, reader) = tokio::io::duplex(65536);
+        let conn = crate::AgentConn::new(spawn_writer(writer, aaa_proto::MAX_FRAME), 1);
+        submission_machine(&h, conn.clone(), "macos", vec![]);
+        let cols = if matches!(case, Case::NarrowSide | Case::NarrowHidden) { 99 } else { 100 };
+        let side_focus = matches!(case, Case::SideFocused | Case::NarrowSide);
+        let side = if case == Case::NarrowHidden { "" } else { "coordinator: 이전 글" };
+        let state = Arc::new(std::sync::Mutex::new((String::new(), side_focus)));
+        let writes = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+        let (fake_host, fake_state, fake_writes) = (h.clone(), state.clone(), writes.clone());
+        let fake = tokio::spawn(async move {
+            let mut rx = FrameRx::new(reader, aaa_proto::MAX_FRAME);
+            while let Ok(LinkMsg::Req { id, body, .. }) = rx.control::<LinkMsg>().await {
+                let reply = match body {
+                    AgentRequest::Screen { .. } => {
+                        let (main, side_focus) = fake_state.lock().unwrap().clone();
+                        AgentResponse::Screen(codex_side_screen(cols, &main, side, side_focus))
+                    }
+                    AgentRequest::Input { data, .. } => {
+                        fake_writes.lock().unwrap().push(data.0.clone());
+                        if data.0 == b"\r" {
+                            fake_host.on_harness("m", codex_event("working", 4));
+                        } else {
+                            let mut state = fake_state.lock().unwrap();
+                            state.0 = String::from_utf8_lossy(&data.0).into_owned();
+                            // 붙여넣은 뒤 사람이 ⌃/로 사이드에 들어갔다
+                            state.1 |= case == Case::FocusMovesAfterPaste;
+                        }
+                        AgentResponse::Done
+                    }
+                    _ => AgentResponse::Done,
+                };
+                if let Some(tx) = conn.pending.lock().unwrap().remove(&id) {
+                    tx.send(aaa_proto::Outcome::Ok(reply)).unwrap();
+                }
+            }
+        });
+        let result = h.thread_message("demo", &r.id, "착지한다".into(), MessageMode::Queue, "test").await;
+        let writes = writes.lock().unwrap().clone();
+        match case {
+            Case::SideFocused | Case::NarrowSide => {
+                let error = result.unwrap_err().message;
+                assert!(
+                    error.starts_with("side_conversation:") && error.contains("사이드 대화에 초점"),
+                    "{case:?}: {error}"
+                );
+                assert!(writes.is_empty(), "{case:?}: Esc·글·Enter 어느 것도 쓰지 않는다");
+                assert!(h.db.rec_list("messages", None).unwrap().is_empty(), "{case:?}: 기록하지 않는다");
+            }
+            Case::MainFocusedSideDraft | Case::NarrowHidden => {
+                assert_eq!(result.unwrap().state, DeliveryState::Accepted, "{case:?}");
+                assert_eq!(writes, vec!["착지한다".as_bytes().to_vec(), b"\r".to_vec()], "{case:?}");
+            }
+            Case::FocusMovesAfterPaste => {
+                let m = result.unwrap();
+                assert_eq!((m.state, m.input), (DeliveryState::Unknown, Some(MessageInput::DraftWritten)));
+                assert_eq!(
+                    writes,
+                    vec!["착지한다".as_bytes().to_vec()],
+                    "붙여넣은 글은 그대로 두고 Enter를 보내지 않는다"
+                );
+            }
         }
         fake.abort();
     }

@@ -40,6 +40,7 @@ mod caller;
 mod chat_rest;
 mod chatwatch;
 mod ci;
+mod codex_focus;
 mod colors;
 mod coord;
 mod ctrl_enter;

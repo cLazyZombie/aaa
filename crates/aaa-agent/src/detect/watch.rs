@@ -222,6 +222,7 @@ mod tests {
             lines: CLAUDE_WORKING.lines().map(str::to_string).collect(),
             cursor_row: 3,
             cursor_col: 2,
+            cursor_visible: None,
             ansi: String::new(),
         };
         assert!(w.owns(&id));

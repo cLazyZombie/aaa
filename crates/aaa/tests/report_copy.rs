@@ -186,6 +186,7 @@ async fn report_copy_recovers(fail_library: bool, fail_history: bool, interleave
                             lines: vec!["Working".into()],
                             cursor_row: 0,
                             cursor_col: 0,
+                            cursor_visible: None,
                             ansi: "Working".into(),
                         })),
                         _ => Outcome::Ok(AgentResponse::Done),

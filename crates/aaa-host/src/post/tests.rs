@@ -752,6 +752,7 @@ async fn question_guard_nudges_the_empty_coordinator_once_without_the_regular_id
                             lines: vec![text.into()],
                             cursor_row: 0,
                             cursor_col: 0,
+                            cursor_visible: None,
                             ansi: text.into(),
                         })
                     }

@@ -5279,3 +5279,4 @@ E2E 134의 Codex 초기 사용량 응답·native press 경합 대조와 수리�
 - [큰 할 일 보드의 편집 응답과 조회 페이지 검증](testing-task-board-pages-t-2939.md)
 
 - [Claude 재개 시험의 pane 종료 대기](testing-claude-resume-exit-t-2939.md)
+- [Codex 사이드 대화 초점 검증](testing-codex-side-t-3140.md)

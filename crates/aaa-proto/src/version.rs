@@ -57,6 +57,8 @@ impl std::fmt::Display for Version {
 // 같은 1.11의 선택 기능 agy_login.v1: 실행 머신의 공식 agy OAuth를 로컬 CLI에서 조작한다(t-2578).
 // agy_usage_account.v1: 같은 Gemini 구독을 쓰는 머신의 조회 결과를 한 계정으로 묶는다.
 // 같은 1.11의 AgyUsage 응답 선택 칸 login_matches: 머신의 최근 등록 계정 대조 결과만 보낸다.
+// 같은 1.11에 ScreenText.cursor_visible(선택, t-3140)을 더한다. 옛 agent는 보내지 않고(host는 사이드 칸이 열린 Codex
+// 입력을 보류한다) 옛 host는 버린다.
 pub const AGENT_LINK: Version = Version { major: 1, minor: 11 };
 /// front ↔ host. 1.4: CLI pane·tab·workspace(plan §8.75), 1.5: 새 탭 이름(`NewTab.label`)·cwd 따라가기(`NewTab.from`)(plan §8.76),
 /// 1.6: `routine_toggle`·`ThreadView.pr`(plan §8.80), 1.7: `devices`·`device_rename`·`device_revoke`, 웹 기기의 `web_pair`(plan §8.81),
@@ -376,6 +378,7 @@ pub const AGENT_LINK: Version = Version { major: 1, minor: 11 };
 // 1.211: 머신 `.t/` 칸 목록·주인 없는 칸 삭제(MachineTemp·TempSlot)와 끝난 thread 임시 자료의 삭제 예정 시각
 //        (ArtifactStatus.expires_at_ms, 선택). AGENT_LINK 1.11의 선택 기능 thread_temp_sweep.v1(ThreadTempSweep)·
 //        ArtifactCheck.expired(선택 칸, 옛 agent는 버린다)를 함께 쓴다.
+// 같은 1.211에 ScreenText.cursor_visible(선택, t-3140)을 더한다. 웹은 읽지 않는다.
 pub const FRONT_API: Version = Version { major: 1, minor: 211 };
 /// agent ↔ session host(내부). 세션이 몇 주 이어질 수 있으므로 이전 session host와 호환해야 한다.
 /// 1.1: `SessionRequest::Detect`(harness 상태 감지 입력). agent는 1.0 session host에 보내지 않고 `Screen`을 쓴다.

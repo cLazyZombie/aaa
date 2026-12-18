@@ -105,6 +105,7 @@ async fn codex_trust_detection_question_and_answer_share_the_front_path() {
                                 lines: screen.lines().map(str::to_string).collect(),
                                 cursor_row: 0,
                                 cursor_col: 0,
+                                cursor_visible: None,
                                 ansi: screen.clone(),
                             }),
                             AgentRequest::Input { data, .. } => {
@@ -478,6 +479,7 @@ async fn codex_hook_cli_reaches_host_and_returns_guidance() {
                         lines: vec![],
                         cursor_row: 0,
                         cursor_col: 0,
+                        cursor_visible: None,
                         ansi: String::new(),
                     }),
                     _ => AgentResponse::Done,
