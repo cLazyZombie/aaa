@@ -1,7 +1,5 @@
 //! Codex app-server를 격리 홈에서 열고 host 금고의 access token으로 한 turn만 실행한다.
-use super::{
-    INSTRUCTIONS, Runner, Timeline, command, controlled, provider_error, result, schema, workspace::Workspace,
-};
+use super::{INSTRUCTIONS, PART_MAX, Runner, Timeline, command, controlled, provider_error, result, schema};
 use aaa_common::{child_process::TokioCommandExt as _, util};
 use aaa_proto::{ReviewAuth, ReviewResult, ReviewRun, ReviewStage};
 use anyhow::{Context, Result, bail, ensure};
@@ -11,6 +9,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout};
 
 const PROVIDER: &str = "aaa-review";
+/// app-server 출력 한 줄 상한(메모리 보호). userMessage 사건이 입력 글을 JSON으로 다시 싣는다: 한 바이트가 많아야
+/// `\u00XX` 6바이트이고(한글은 그대로라 실측 1.02배), 입력은 조각 하나와 짧은 안내다.
+const RPC_LINE_MAX: usize = PART_MAX * 6 + 64 * 1024;
 const CONFIG: &str = r#"
 model_provider = "aaa-review"
 cli_auth_credentials_store = "file"
@@ -56,7 +57,8 @@ recommended_plugins = false
 
 pub(super) async fn run(
     runner: &mut Runner,
-    ws: &Workspace,
+    tree: &Path,
+    home: &Path,
     exe: &Path,
     request: &ReviewRun,
     input: &str,
@@ -64,9 +66,9 @@ pub(super) async fn run(
     let ReviewAuth::Codex { access_token, account_id, plan } = &request.auth else {
         bail!("Codex 검수 인증 형식 오류");
     };
-    util::write_private(&ws.home.join("config.toml"), CONFIG.as_bytes()).context("Codex 검수 설정 쓰기")?;
-    let mut child = command(exe, &ws.home, &ws.home)?
-        .env("CODEX_HOME", &ws.home)
+    util::write_private(&home.join("config.toml"), CONFIG.as_bytes()).context("Codex 검수 설정 쓰기")?;
+    let mut child = command(exe, home, home)?
+        .env("CODEX_HOME", home)
         .args(["app-server", "--stdio", "--strict-config"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -101,7 +103,7 @@ pub(super) async fn run(
                 3,
                 "thread/start",
                 json!({
-                    "model": request.model, "cwd": ws.tree, "ephemeral": true,
+                    "model": request.model, "cwd": tree, "ephemeral": true,
                     "approvalPolicy": "never", "sandbox": "read-only", "baseInstructions": INSTRUCTIONS,
                 }),
             )
@@ -149,8 +151,7 @@ impl Rpc {
             let bytes = self.output.fill_buf().await.context("Codex 검수 RPC 수신 실패")?;
             ensure!(!bytes.is_empty(), "Codex 검수 실행기와 연결이 끝났다");
             let count = bytes.iter().position(|b| *b == b'\n').map_or(bytes.len(), |i| i + 1);
-            // app-server의 userMessage 사건이 escape된 원본 patch를 다시 싣기도 한다.
-            ensure!(line.len() + count <= aaa_proto::MAX_FRAME, "Codex 검수 RPC 출력 상한을 넘었다");
+            ensure!(line.len() + count <= RPC_LINE_MAX, "Codex 검수 RPC 출력 한 줄이 {RPC_LINE_MAX}바이트를 넘었다");
             line.extend_from_slice(&bytes[..count]);
             self.output.consume(count);
             if line.ends_with(b"\n") {
