@@ -181,7 +181,7 @@ mod tests {
         let a = file("a.md", "@@ -1,1 +1,1 @@\n-가\n+나\n");
         let b = file("b.md", "@@ -1,1 +1,1 @@\n-다\n+라\n");
         let patch = format!("{a}{b}");
-        assert_eq!(parts(&patch, patch.len()).unwrap(), [patch.clone()]);
+        assert_eq!(parts(&patch, patch.len()).unwrap(), [patch.as_str()]);
         assert_eq!(parts(&patch, patch.len() - 1).unwrap(), [a, b]);
         assert_eq!(parts("", 10).unwrap(), [""]);
     }
