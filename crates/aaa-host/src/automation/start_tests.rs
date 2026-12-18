@@ -170,6 +170,7 @@ impl Lab {
                             lines: ansi.lines().map(str::to_string).collect(),
                             cursor_row: 0,
                             cursor_col: 0,
+                            cursor_visible: None,
                             ansi,
                         })
                     }

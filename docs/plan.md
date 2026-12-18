@@ -1778,7 +1778,7 @@ Claude·Codex pane을 터미널 대신 대화 기록으로도 본다. 휴대폰�
   - herdr는 모든 agent 상태를 화면으로 안다. ~~aaa는 hook으로만 안다(화면 감지는 D8 thread).~~ → 10-18부터 aaa도 Claude·Codex 상태를 화면으로 안다(§8.110). 상태가 없는 harness는 입력을 받을 상태로 보고 화면이 멈추기만 기다린다(전과 같다).
   - 확인창(`harness::modal_of`)이 보이면 질문으로 올린다(§8.15 원격 응답). 참고는 coordinator가 `thread read`·`keys`로 답한다.
   - §8.14의 「unknown은 자동으로 다시 보내지 않는다(1회)」와 §8.5 (a)의 brief 줄은 이 절로 바뀐다. 재입력은 화면이 「남았다·사라졌다」를 보일 때만 하므로 (a)의 뜻(모르는 채 다시 치지 않기)은 지킨다.
-- **메시지 보내기 전 검사(차이 목록 E2 남은 것).** 참고 threads.rs `prompt`처럼, 신뢰 창이면 거부하고(누가 답하는지 `trust_screens`로 알린다) 입력창에 사람이 쓰던 글이 있으면 `draft_in_box`로 거부한다. 기록·대기열에 넣기 전에 거부한다.
+- **메시지 보내기 전 검사(차이 목록 E2 남은 것).** 참고 threads.rs `prompt`처럼, 신뢰 창이면 거부하고(누가 답하는지 `trust_screens`로 알린다) 입력창에 사람이 쓰던 글이 있으면 `draft_in_box`로 거부한다. Codex 사이드 대화가 초점을 가졌거나 초점을 가릴 수 없으면 `side_conversation`으로 거부한다(t-3140). 기록·대기열에 넣기 전에 거부한다.
 - **프로젝트 설정 한곳(`crates/aaa-host/src/project.rs`).** project.toml에서 `goal`·`[[repos]] path/machine`·`thread_profile`·`max_parallel_threads`(기본 10)·`auto_resolve_days`(기본 7)·`start_threads`·`trust_screens`(기본 user)를 읽는다(참고 `Settings`·`Safety`). 값이 잘못된 key만 기본값을 쓴다. 이 파일을 쓰는 CLI는 세션·CLI thread 몫이다.
 - **시험.** host 유닛: prompt_box 참고 시험 전부 + vt 다시 그리기, trust_screen, brief `step` 판정(준비·입력창·Enter만·다시 치기·시도 상한·읽을 수 없는 입력창·신뢰 창), project 설정. m13: `unknown_brief_is_not_resent`(입력창을 못 읽는 harness는 한 번 보내고 멈춤, 사람이 보내면 한 번 더), `brief_left_in_box_is_submitted_not_retyped`(Claude 모양 입력창에 남은 줄을 ticker가 Enter만으로 보냄, `시도 2번`). 둘 다 흐름 사건을 따라 읽어(`lab::Follow`) 기다린다(고정 sleep 없음).
 

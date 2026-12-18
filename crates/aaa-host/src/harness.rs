@@ -80,6 +80,10 @@ pub(crate) struct NudgeInput {
     pub(crate) entered: Option<Instant>,
 }
 
+/// 기록하기 전에 입력하지 않고 거부한 메시지의 머리말. 보낸 쪽(자동화 포함)이 그 화면이 풀린 뒤 다시 보낸다.
+pub(crate) const HELD_BEFORE_INPUT: [&str; 4] =
+    ["agent_blocked:", "draft_in_box:", "trust_screen:", "side_conversation:"];
+
 /// 질문에 답할 때 선택 창이 화면에 그려지기를 기다리는 시간
 const MENU_WAIT: Duration = Duration::from_secs(3);
 /// 선택 창 답: 옮긴 커서가 화면에 보이기를 기다리는 상한(참고 herdr-web-ui `SETTLE_MS`)과 키 사이 틈(참고 30ms)

@@ -174,6 +174,7 @@ impl Lab {
                             ansi: text.into(),
                             cursor_row: 0,
                             cursor_col: 0,
+                            cursor_visible: None,
                         }))
                     }
                     AgentRequest::Input { data, .. } if brief.is_some() => {

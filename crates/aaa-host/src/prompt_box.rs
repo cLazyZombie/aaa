@@ -1,7 +1,8 @@
 //! herdr-projects 0.2.35(`1f05c00`) `src/prompt_box.rs`를 그대로 옮겼다(MIT, Copyright (c) 2026 Elias Stravik).
 //! 바꾼 것: 이 머리말, 저장소 rustfmt가 나눈 긴 줄 둘, fixture를 aaa vt로 다시 그려도 같게 읽는지 보는 시험 하나(fixture도 같은 상대 경로
 //! `tests/fixtures/prompt_box/`에 그대로 옮겼다). `input_box`가 상자 첫 줄의 번호도 돌려주게 하고, 그 번호로 흐린 글만 있는 입력 줄에
-//! 표지를 다는 `mark_dim_box`(t-1940: Claude 다음 입력 예측을 색 없는 글에서 친 글로 오인)를 더했다. 화면은 agent session host가 `ScreenText.ansi`(herdr `agent read --format ansi`와 같은 모양)로 보낸다
+//! 표지를 다는 `mark_dim_box`(t-1940: Claude 다음 입력 예측을 색 없는 글에서 친 글로 오인)를 더했다. Codex 사이드 칸이 열린 화면은
+//! 분할선 왼쪽만 읽는다(`kind_lines`, t-3140). 화면은 agent session host가 `ScreenText.ansi`(herdr `agent read --format ansi`와 같은 모양)로 보낸다
 //! (plan §8.77). kind는 thread launch의 harness(`claude`·`codex` …)다.
 //!
 //! Is an agent's input box empty? Read from the pane's screen (`agent read
@@ -512,6 +513,32 @@ fn agy_hidden_rows(row: &str, arrow: char) -> Option<usize> {
     (matches!(label, "more line" | "more lines") && count > 0).then_some(usize::from(count))
 }
 
+/// Codex가 사이드 칸을 열었으면(t-3140) 분할선 왼쪽 본 작업 칸만 읽는다. 한 줄에 두 입력칸(`› 본 작업 … │› 사이드`)이 함께
+/// 있어 사이드에 남은 글을 본 작업 입력칸의 글로 읽었다. 칸 자리는 화면을 다시 놓아 센다(줄여 쓴 빈 칸·넓은 글자).
+fn kind_lines(kind: &str, screen: &str) -> Vec<Line> {
+    if kind == "codex" {
+        let grid = aaa_vt::screen_grid(screen);
+        if let Some(end) = crate::codex_focus::main_pane_end(&grid) {
+            return grid
+                .iter()
+                .map(|row| {
+                    row[..end]
+                        .iter()
+                        .filter(|c| !c.wide_tail)
+                        .map(|c| Cell {
+                            ch: c.text.chars().next().unwrap_or(' '),
+                            dim: c.dim,
+                            reverse: c.inverse,
+                            bg: String::new(),
+                        })
+                        .collect()
+                })
+                .collect();
+        }
+    }
+    parse(screen)
+}
+
 /// Reads the input box of an agent of `kind` from its screen, as `agent read
 /// --source visible --format ansi` prints it.
 pub fn check(kind: &str, screen: &str) -> Draft {
@@ -525,7 +552,7 @@ pub fn check(kind: &str, screen: &str) -> Draft {
 /// The text typed in the input box, its lines joined by spaces (empty for an
 /// empty box), or `None` when the box is not on the screen.
 pub fn box_text(kind: &str, screen: &str) -> Option<String> {
-    let lines = parse(screen);
+    let lines = kind_lines(kind, screen);
     let (_, rows) = input_box(kind, &lines)?;
     let typed: Vec<String> = rows.iter().map(|row| typed(row).trim().to_string()).filter(|t| !t.is_empty()).collect();
     match typed.as_slice() {
@@ -547,7 +574,7 @@ pub fn mark_dim_box(kind: &str, text: &str, ansi: &str) -> String {
         "cursor" => '→',
         _ => return text.to_string(),
     };
-    let lines = parse(ansi);
+    let lines = kind_lines(kind, ansi);
     let Some((at, rows)) = input_box(kind, &lines) else { return text.to_string() };
     if rows.iter().any(|row| !typed(row).trim().is_empty()) {
         return text.to_string();
@@ -687,6 +714,7 @@ mod tests {
             lines: screen.lines().map(str::to_owned).collect(),
             cursor_row: 0,
             cursor_col: 0,
+            cursor_visible: None,
             ansi: screen,
         })
         .unwrap();
@@ -709,6 +737,7 @@ mod tests {
                     lines: screen.lines().map(str::to_owned).collect(),
                     cursor_row: 0,
                     cursor_col: 0,
+                    cursor_visible: None,
                     ansi: screen,
                 })
                 .unwrap();

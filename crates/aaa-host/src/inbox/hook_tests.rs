@@ -114,6 +114,7 @@ fn coordinator_observed(
                         lines: vec![text.clone()],
                         cursor_row: 0,
                         cursor_col: 0,
+                        cursor_visible: None,
                         ansi: text,
                     })
                 }

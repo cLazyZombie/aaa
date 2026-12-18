@@ -296,6 +296,7 @@ impl Vt {
             lines,
             cursor_row: cr,
             cursor_col: cc,
+            cursor_visible: Some(!screen.hide_cursor()),
             // herdr `agent read --source visible --format ansi`와 같은 글(`read`의 Visible·Ansi). prompt_box가 읽는다
             ansi: rows_text(screen.rows_formatted(0, cols).map(ansi_row).collect()),
         }
@@ -467,6 +468,75 @@ pub struct ReadText {
 /// Recent 기본 줄 수와 읽기 상한(herdr `read_terminal_snapshot`과 같다)
 pub const READ_RECENT_LINES: usize = 80;
 pub const READ_MAX_LINES: usize = 1000;
+
+/// `ScreenText.ansi`를 다시 놓은 화면 칸 하나. 빈 칸은 `text`가 비었다.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GridCell {
+    pub text: String,
+    pub dim: bool,
+    pub inverse: bool,
+    /// 앞 칸의 넓은 글자가 차지한 뒤 칸
+    pub wide_tail: bool,
+}
+
+/// `ScreenText.ansi`(줄마다 `rows_formatted`, 빈 칸은 `CSI n C`·`CSI n X`로 줄인다)를 같은 vt100에 다시 놓아 칸 자리
+/// 그대로 읽는다. 줄의 글자 번호는 넓은 글자·묶음 글자 뒤에서 칸 번호와 어긋나므로, 세로로 맞춘 그림(분할선)은 이것으로 본다.
+/// 줄마다 첫 칸에서 시작하고 모든 줄의 길이가 같다(가장 긴 줄이 들어갈 만큼).
+pub fn screen_grid(ansi: &str) -> Vec<Vec<GridCell>> {
+    let rows: Vec<&str> = ansi.strip_suffix('\n').unwrap_or(ansi).split('\n').collect();
+    if ansi.is_empty() {
+        return Vec::new();
+    }
+    // 칸 수 위쪽 끝: 글자마다 두 칸과 줄인 빈 칸 수. 칸이 남아도 자리는 그대로다.
+    let cols = rows.iter().map(|row| grid_cols(row)).max().unwrap_or(1).clamp(1, usize::from(u16::MAX));
+    let mut parser = vt100::Parser::new(u16::try_from(rows.len()).unwrap_or(u16::MAX), cols as u16, 0);
+    for (i, row) in rows.iter().enumerate() {
+        parser.process(format!("\x1b[{};1H\x1b[m", i + 1).as_bytes());
+        parser.process(row.as_bytes());
+    }
+    let screen = parser.screen();
+    (0..rows.len() as u16)
+        .map(|r| {
+            (0..cols as u16)
+                .map(|c| {
+                    screen.cell(r, c).map_or_else(GridCell::default, |cell| GridCell {
+                        text: cell.contents().to_string(),
+                        dim: cell.dim(),
+                        inverse: cell.inverse(),
+                        wide_tail: cell.is_wide_continuation(),
+                    })
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn grid_cols(row: &str) -> usize {
+    let mut cols = 0usize;
+    let mut it = row.chars().peekable();
+    while let Some(c) = it.next() {
+        if c != '\x1b' {
+            cols += if c.is_control() { 0 } else { 2 };
+            continue;
+        }
+        if it.peek() != Some(&'[') {
+            it.next();
+            continue;
+        }
+        it.next();
+        let mut params = String::new();
+        for d in it.by_ref() {
+            if ('\u{40}'..='\u{7e}').contains(&d) {
+                if matches!(d, 'C' | 'X') {
+                    cols += params.parse::<usize>().unwrap_or(1).max(1);
+                }
+                break;
+            }
+            params.push(d);
+        }
+    }
+    cols
+}
 
 /// 줄들을 `\n`으로 잇고 끝에 `\n`(herdr `lines_to_text`·`recent_text_from_rows`). Visible은 끝 빈 줄을 뺀다.
 fn rows_text(mut rows: Vec<String>) -> String {

@@ -987,3 +987,24 @@ fn reflow_keeps_clusters_as_they_were_placed() {
     v.resize(3, 12);
     assert_eq!(all_clusters(&v), before);
 }
+
+#[test]
+fn screen_grid_puts_cells_back_where_the_screen_drew_them() {
+    let mut v = Vt::new(3, 20);
+    // 넓은 글자 뒤와 줄인 빈 칸 뒤의 `│`가 같은 칸(10)에 있다. 줄의 글자 번호로는 줄마다 다르다.
+    v.feed("가나다라\x1b[1;11H\x1b[2m│\x1b[m\x1b[2;11H│x\x1b[3;3H한국\x1b[3;11H│\x1b[?25l".as_bytes());
+    let screen = v.text("s");
+    assert_eq!(screen.cursor_visible, Some(false));
+    let grid = screen_grid(&screen.ansi);
+    assert_eq!(grid.len(), 3);
+    for row in &grid {
+        assert_eq!(row[10].text, "│");
+    }
+    assert!(grid[0][10].dim && !grid[1][10].dim);
+    assert_eq!((grid[0][0].text.as_str(), grid[0][1].wide_tail, grid[0][2].text.as_str()), ("가", true, "나"));
+    assert_eq!(grid[1][11].text, "x");
+    assert_eq!((grid[2][0].text.as_str(), grid[2][2].text.as_str()), ("", "한"));
+    v.feed(b"\x1b[?25h");
+    assert_eq!(v.text("s").cursor_visible, Some(true));
+    assert!(screen_grid("").is_empty());
+}

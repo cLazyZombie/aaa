@@ -280,6 +280,7 @@ impl Host {
         let agy = self.pane_agent(pane).is_some_and(|a| a.harness == "agy")
             || self.inner.lock().unwrap().panes.get(pane).is_some_and(|p| p.info.harness.as_deref() == Some("agy"));
         let watch = nudge_watch.or_else(|| agy.then(|| conn.watch_input(pane, true)));
+        let codex = !agy && self.codex_pane(pane);
         let agy_pane = if agy { Some(self.delivery_pane(mid, pane).map_err(|e| before(e.message))?) } else { None };
         let message_thread = submission.message_thread;
         let input_stamp = (agy && message_thread.is_some()).then(|| conn.input_stamp(pane));
@@ -366,6 +367,12 @@ impl Host {
         if agent.as_ref().is_some_and(|a| a.activity == AgentActivity::Question) {
             submission.nudge_input.reason = Some("agent_question");
             return Err(before("확인창이 떠 있어 입력하지 않았다".into()));
+        }
+        // 사이드 대화 초점(t-3140)은 카드 답·대기 메시지를 차지하기 전에 본다. 화면을 읽지 못했으면 쓰기 직전 확인이 막는다.
+        if codex && let Some(why) = screen.as_ref().and_then(|s| crate::codex_focus::focus(s).refusal()) {
+            submission.nudge_input.reason = Some("side_conversation");
+            self.input_event(pane, trace, "codex_focus_blocked", "stage=initial");
+            return Err(before(format!("{why}: 입력하지 않았다")));
         }
         if agy {
             let activity = agent.as_ref().map(|a| a.activity);
@@ -577,6 +584,12 @@ impl Host {
             }
             submission.resume_claimed = true;
         }
+        // 사이드 대화가 초점을 가졌으면 Esc·글·Enter가 모두 그쪽으로 간다(t-3140). 창은 그대로 두고 아무 키도 쓰지 않는다.
+        if codex && let Some(why) = self.codex_side(mid, pane).await {
+            submission.nudge_input.reason = Some("side_conversation");
+            self.input_event(pane, trace, "codex_focus_blocked", "stage=before_input");
+            return Err(before(format!("{why}: 입력하지 않았다")));
+        }
         if let Some((target, _)) = restart_input
             && fresh_screen.is_some()
             && should_interrupt()
@@ -587,6 +600,10 @@ impl Host {
             fresh_screen = self.screen(mid, pane).await.filter(|s| self.restart_screen_ready(target, s, false));
             if !restart_current() || fresh_screen.is_none() {
                 return Err(before("작업을 중단한 뒤 빈 입력창을 찾지 못했다".into()));
+            }
+            if codex && let Some(why) = fresh_screen.as_ref().and_then(|s| crate::codex_focus::focus(s).refusal()) {
+                self.input_event(pane, trace, "codex_focus_blocked", "stage=after_interrupt");
+                return Err(before(format!("{why}: 작업을 중단한 뒤 입력하지 않았다")));
             }
         }
         let shown = fresh_screen.as_ref().map(|s| s.lines.as_slice()).or(shown);
@@ -669,6 +686,11 @@ impl Host {
             if !restart_current() {
                 return Err(after("입력이나 실행이 바뀌어 붙여넣기를 확정하지 않았다".into()));
             }
+            if let Some(why) = self.codex_side(mid, pane).await {
+                submission.nudge_input.reason = Some("side_conversation_after_paste");
+                self.input_event(pane, trace, "codex_focus_blocked", "stage=before_boundary");
+                return Err(after(format!("치는 동안 {why}: 붙여넣기를 확정하지 않았다")));
+            }
             // ConPTY의 실제 Codex는 긴 입력을 key burst로 읽는다. 비문자 키가 버퍼와
             // Enter 억제 상태를 확정한다. 새 입력 끝의 Right는 본문을 바꾸지 않으며 제출하지 않는다.
             let boundary = modes.key("right").unwrap();
@@ -713,6 +735,15 @@ impl Host {
         {
             self.input_event(pane, trace, "agy_draft_blocked", "activity_changed");
             return Err(after("Enter를 보내기 전에 agy 상태나 pane이 바뀌었다".into()));
+        }
+        if codex && let Some(why) = self.codex_side(mid, pane).await {
+            submission.nudge_input.reason = Some("side_conversation_after_paste");
+            self.input_event(pane, trace, "codex_focus_blocked", "stage=before_enter");
+            return Err(if text.is_some() {
+                after(format!("치는 동안 {why}: Enter를 보내지 않았다"))
+            } else {
+                before(format!("{why}: Enter를 보내지 않았다"))
+            });
         }
         let left = || deadline.saturating_duration_since(tokio::time::Instant::now());
         // 받음은 Enter가 일으킨 사건으로만 센다: 보내기 바로 전에 기다린다. 치는 동안 뜬 확인창(질문)도 받음 사건이라
@@ -1029,6 +1060,19 @@ impl Host {
         );
     }
 
+    fn codex_pane(&self, pane: &str) -> bool {
+        self.pane_agent(pane).is_some_and(|a| a.harness == "codex")
+            || self.inner.lock().unwrap().panes.get(pane).is_some_and(|p| p.info.harness.as_deref() == Some("codex"))
+    }
+
+    /// Codex 본 작업 입력칸에 초점이 없으면 그 까닭(t-3140). 화면을 읽지 못해도 초점을 모르니 보류한다.
+    async fn codex_side(&self, mid: &str, pane: &str) -> Option<&'static str> {
+        match self.screen(mid, pane).await {
+            Some(screen) => crate::codex_focus::focus(&screen).refusal(),
+            None => Some("화면을 읽지 못해 본 작업 입력칸의 초점을 확인하지 못했다"),
+        }
+    }
+
     /// 메시지 API(herdr-projects threads.rs `prompt`): 작업 중이어도 바로 입력한다(harness가 다음 턴으로 줄 세운다).
     /// interrupt는 작업 중이면 Esc로 멈춘 뒤 보낸다: 참고의 `thread stop` 뒤 `thread prompt`를 멈춤까지 기다려 한 번에 한다(aaa).
     pub(crate) async fn thread_message(
@@ -1122,12 +1166,23 @@ impl Host {
         // 보내진다. 둘 다 입력하지 않고 기록하기 전에 거부한다. 읽을 수 없는 입력창(모르는 harness)은 전처럼 보낸다.
         let kind = rec.launch.as_ref().map(|l| l.harness.as_str()).unwrap_or_default();
         let screen = if card.is_some() { card_screen } else { self.screen(&mid, &pid).await };
+        let codex = kind == "codex" || self.codex_pane(&pid);
         if let Some(screen) = screen.filter(|_| !limit_wait) {
             if let Some(phrase) = crate::trust_screen::detect(kind, &screen.ansi) {
                 let by_user = self.trust_screens(project) == crate::trust_screen::USER;
                 return Err(err(
                     ErrorCode::BadRequest,
                     crate::trust_screen::refusal(project, id, &pid, phrase, by_user),
+                ));
+            }
+            // 사이드 대화가 초점을 가졌으면 사이드 입력칸의 글을 본 작업 입력칸의 글로 알리지 않는다: 먼저 까닭을 알린다(t-3140).
+            if codex && let Some(why) = crate::codex_focus::focus(&screen).refusal() {
+                return Err(err(
+                    ErrorCode::BadRequest,
+                    format!(
+                        "side_conversation: {id}의 Codex pane({pid})에 {why}. 글을 치지 않았다. 사이드 대화를 닫거나 \
+                         본 작업으로 돌아간 뒤 다시 보낸다(`aaa pane read {pid}`로 본다)"
+                    ),
                 ));
             }
             let typed = if kind == "agy" {
@@ -1164,6 +1219,13 @@ impl Host {
             }
             MessageMode::Interrupt if restart_input.is_none() => {
                 if activity == Some(AgentActivity::Working) {
+                    // 중단의 Esc도 초점이 있는 칸이 받는다(t-3140)
+                    if codex && let Some(why) = self.codex_side(&mid, &pid).await {
+                        m.state = DeliveryState::Unknown;
+                        self.save_message(&m);
+                        self.flow(&rec, "message_unknown", Some(m.id.clone()), format!("{} 입력 안 함 · {why}", m.id));
+                        return Ok(m);
+                    }
                     let conn = self.live_conn(&mid)?;
                     self.interrupt_for_message(&conn, &pid, None).await?;
                 }
