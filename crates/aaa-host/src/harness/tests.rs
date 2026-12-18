@@ -3050,12 +3050,100 @@ fn codex_side_screen(cols: u16, main: &str, side: &str, side_focus: bool) -> aaa
     vt.text("s")
 }
 
+/// 화면·쓰기를 흉내 내는 Codex agent(t-3140). `side_from_read`번째 화면 조회부터, 또는 글을 붙여넣으면(`side_on_paste`) 초점이
+/// 사이드로 옮겨 간다. `limit`이면 사용량 한도 대기 화면을 보인다.
+#[derive(Default)]
+struct CodexFake {
+    cols: u16,
+    main: String,
+    side: &'static str,
+    side_focus: bool,
+    side_from_read: Option<usize>,
+    side_on_paste: bool,
+    limit: bool,
+    reads: usize,
+    writes: Vec<Vec<u8>>,
+}
+
+fn codex_fake_thread(h: &Arc<Host>) -> ThreadRec {
+    h.project_create("demo", Default::default(), "test").unwrap();
+    let mut r =
+        ThreadRec::starting("demo", "사이드", "m", "codex", aaa_proto::Role::Worker, aaa_proto::ThreadKind::Dir, 1);
+    r.id = "t-0001".into();
+    r.pane = Some("s".into());
+    r.status = ThreadStatus::Open;
+    r.brief = BriefState::Delivered;
+    r.work_dir = Some("fixture".into());
+    // 실제 thread처럼 실행 기록이 있어야 입력칸 글 검사(`draft_in_box`)도 Codex 화면으로 읽는다
+    r.launch = Some(aaa_proto::Launch {
+        profile: "model-b".into(),
+        harness: "codex".into(),
+        argv: vec!["codex".into()],
+        env: vec![],
+        resume_argv: vec![],
+        session_key: None,
+    });
+    r.report_hash = Some("report-a".into());
+    r.questions = aaa_proto::report_questions("## Questions\n### 1. 자리\n- A 유지\n- B 이동\n");
+    h.db.thread_import("demo", &r.id, "open", &serde_json::to_string(&r).unwrap()).unwrap();
+    h.on_harness("m", codex_event("idle", 1));
+    r
+}
+
+fn spawn_codex_fake(h: &Arc<Host>, fake: Arc<std::sync::Mutex<CodexFake>>) -> tokio::task::JoinHandle<()> {
+    use aaa_common::conn::{FrameRx, spawn_writer};
+    use aaa_proto::{AgentResponse, LinkMsg};
+    let (writer, reader) = tokio::io::duplex(65536);
+    let conn = crate::AgentConn::new(spawn_writer(writer, aaa_proto::MAX_FRAME), 1);
+    submission_machine(h, conn.clone(), "macos", vec!["report_hash.v1".into()]);
+    let host = h.clone();
+    tokio::spawn(async move {
+        let mut rx = FrameRx::new(reader, aaa_proto::MAX_FRAME);
+        while let Ok(LinkMsg::Req { id, body, .. }) = rx.control::<LinkMsg>().await {
+            let reply = match body {
+                AgentRequest::Screen { .. } => {
+                    let mut f = fake.lock().unwrap();
+                    f.reads += 1;
+                    if f.side_from_read.is_some_and(|n| f.reads >= n) {
+                        f.side_focus = true;
+                    }
+                    AgentResponse::Screen(if f.limit {
+                        let mut vt = aaa_vt::Vt::new(18, f.cols);
+                        vt.feed("You've hit your limit · resets 12:30pm\r\n❯ Wait here, then continue automatically at 12:30pm\r\n  Stop\r\nEnter to select · Esc to cancel".as_bytes());
+                        vt.text("s")
+                    } else {
+                        codex_side_screen(f.cols, &f.main, f.side, f.side_focus)
+                    })
+                }
+                AgentRequest::ReportHash { .. } => AgentResponse::ReportHash { hash: "report-a".into() },
+                AgentRequest::Input { data, .. } => {
+                    let enter = data.0 == b"\r";
+                    {
+                        let mut f = fake.lock().unwrap();
+                        if !enter && data.0 != b"\x1b" {
+                            f.main = String::from_utf8_lossy(&data.0).into_owned();
+                            f.side_focus |= f.side_on_paste;
+                        }
+                        f.writes.push(data.0);
+                    }
+                    if enter {
+                        host.on_harness("m", codex_event("working", 4));
+                    }
+                    AgentResponse::Done
+                }
+                _ => AgentResponse::Done,
+            };
+            if let Some(tx) = conn.pending.lock().unwrap().remove(&id) {
+                tx.send(aaa_proto::Outcome::Ok(reply)).unwrap();
+            }
+        }
+    })
+}
+
 /// 사이드 대화가 초점을 가졌으면 기록하기 전에 거부하고 아무 키도 쓰지 않는다. 본 작업 입력칸에 초점이 있으면 사이드에 남은 글과
 /// 상관없이 보내고, 붙여넣은 뒤 초점이 사이드로 옮겨 가면 Enter를 보내지 않는다(t-3140, 12-18 t-3118 사고).
 #[tokio::test]
 async fn codex_side_conversation_holds_input_until_the_main_composer_has_focus() {
-    use aaa_common::conn::{FrameRx, spawn_writer};
-    use aaa_proto::{AgentResponse, LinkMsg, Role, ThreadKind};
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Case {
         SideFocused,
@@ -3072,61 +3160,17 @@ async fn codex_side_conversation_holds_input_until_the_main_composer_has_focus()
         Case::NarrowHidden,
     ] {
         let (h, _tmp) = host_with_pane();
-        h.project_create("demo", Default::default(), "test").unwrap();
-        let mut r = ThreadRec::starting("demo", "사이드", "m", "codex", Role::Worker, ThreadKind::Dir, 1);
-        r.id = "t-0001".into();
-        r.pane = Some("s".into());
-        // 실제 thread처럼 실행 기록이 있어야 입력칸 글 검사(`draft_in_box`)도 Codex 화면으로 읽는다
-        r.launch = Some(aaa_proto::Launch {
-            profile: "model-b".into(),
-            harness: "codex".into(),
-            argv: vec!["codex".into()],
-            env: vec![],
-            resume_argv: vec![],
-            session_key: None,
-        });
-        r.status = ThreadStatus::Open;
-        r.brief = BriefState::Delivered;
-        h.db.thread_import("demo", &r.id, "open", &serde_json::to_string(&r).unwrap()).unwrap();
-        h.on_harness("m", codex_event("idle", 1));
-        let (writer, reader) = tokio::io::duplex(65536);
-        let conn = crate::AgentConn::new(spawn_writer(writer, aaa_proto::MAX_FRAME), 1);
-        submission_machine(&h, conn.clone(), "macos", vec![]);
-        let cols = if matches!(case, Case::NarrowSide | Case::NarrowHidden) { 99 } else { 100 };
-        let side_focus = matches!(case, Case::SideFocused | Case::NarrowSide);
-        let side = if case == Case::NarrowHidden { "" } else { "coordinator: 이전 글" };
-        let state = Arc::new(std::sync::Mutex::new((String::new(), side_focus)));
-        let writes = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
-        let (fake_host, fake_state, fake_writes) = (h.clone(), state.clone(), writes.clone());
-        let fake = tokio::spawn(async move {
-            let mut rx = FrameRx::new(reader, aaa_proto::MAX_FRAME);
-            while let Ok(LinkMsg::Req { id, body, .. }) = rx.control::<LinkMsg>().await {
-                let reply = match body {
-                    AgentRequest::Screen { .. } => {
-                        let (main, side_focus) = fake_state.lock().unwrap().clone();
-                        AgentResponse::Screen(codex_side_screen(cols, &main, side, side_focus))
-                    }
-                    AgentRequest::Input { data, .. } => {
-                        fake_writes.lock().unwrap().push(data.0.clone());
-                        if data.0 == b"\r" {
-                            fake_host.on_harness("m", codex_event("working", 4));
-                        } else {
-                            let mut state = fake_state.lock().unwrap();
-                            state.0 = String::from_utf8_lossy(&data.0).into_owned();
-                            // 붙여넣은 뒤 사람이 ⌃/로 사이드에 들어갔다
-                            state.1 |= case == Case::FocusMovesAfterPaste;
-                        }
-                        AgentResponse::Done
-                    }
-                    _ => AgentResponse::Done,
-                };
-                if let Some(tx) = conn.pending.lock().unwrap().remove(&id) {
-                    tx.send(aaa_proto::Outcome::Ok(reply)).unwrap();
-                }
-            }
-        });
+        let r = codex_fake_thread(&h);
+        let fake = Arc::new(std::sync::Mutex::new(CodexFake {
+            cols: if matches!(case, Case::NarrowSide | Case::NarrowHidden) { 99 } else { 100 },
+            side: if case == Case::NarrowHidden { "" } else { "coordinator: 이전 글" },
+            side_focus: matches!(case, Case::SideFocused | Case::NarrowSide),
+            side_on_paste: case == Case::FocusMovesAfterPaste,
+            ..Default::default()
+        }));
+        let agent = spawn_codex_fake(&h, fake.clone());
         let result = h.thread_message("demo", &r.id, "착지한다".into(), MessageMode::Queue, "test").await;
-        let writes = writes.lock().unwrap().clone();
+        let writes = fake.lock().unwrap().writes.clone();
         match case {
             Case::SideFocused | Case::NarrowSide => {
                 let error = result.unwrap_err().message;
@@ -3151,6 +3195,68 @@ async fn codex_side_conversation_holds_input_until_the_main_composer_has_focus()
                 );
             }
         }
-        fake.abort();
+        agent.abort();
     }
+}
+
+/// thread message 앞 검사 뒤에 초점이 옮겨 가도 각 쓰기 앞에서 다시 본다(t-3140). brief·알림·재개처럼 앞 검사가 없는 입력도
+/// 같은 길을 쓴다. 두 번째 화면 조회부터 사이드 초점이다.
+#[tokio::test]
+async fn codex_side_focus_is_checked_again_before_each_write() {
+    // 직접 입력: 첫 화면(입력 시작 판정)은 본 작업, 붙여넣기 직전 확인은 사이드
+    let (h, _tmp) = host_with_pane();
+    codex_fake_thread(&h);
+    let fake = Arc::new(std::sync::Mutex::new(CodexFake {
+        cols: 100,
+        side: "",
+        side_from_read: Some(2),
+        ..Default::default()
+    }));
+    let agent = spawn_codex_fake(&h, fake.clone());
+    let error = h.submit_checked("m", "s", Some("brief"), None).await.unwrap_err();
+    assert!(!error.typed && error.msg.contains("사이드 대화에 초점"), "{}", error.msg);
+    assert!(fake.lock().unwrap().writes.is_empty());
+    agent.abort();
+
+    // 중단 메시지: 메시지 앞 검사는 본 작업, 작업을 멈추는 Esc 직전은 사이드
+    let (h, _tmp) = host_with_pane();
+    let r = codex_fake_thread(&h);
+    h.on_harness("m", codex_event("working", 2));
+    let fake = Arc::new(std::sync::Mutex::new(CodexFake {
+        cols: 100,
+        side: "",
+        side_from_read: Some(2),
+        ..Default::default()
+    }));
+    let agent = spawn_codex_fake(&h, fake.clone());
+    let m = h.thread_message("demo", &r.id, "멈추고 착지".into(), MessageMode::Interrupt, "test").await.unwrap();
+    assert_eq!((m.state, m.input), (DeliveryState::Unknown, Some(MessageInput::NotWritten)));
+    assert!(fake.lock().unwrap().writes.is_empty(), "Esc를 쓰지 않는다");
+    agent.abort();
+}
+
+/// 한도 대기로 미룬 카드 답은 사이드 대화가 초점을 가진 동안 대기에 남고, 본 작업으로 돌아오면 한 번 보낸다(t-3140).
+#[tokio::test]
+async fn codex_waiting_card_answer_stays_while_the_side_conversation_has_focus() {
+    let (h, _tmp) = host_with_pane();
+    let r = codex_fake_thread(&h);
+    let fake =
+        Arc::new(std::sync::Mutex::new(CodexFake { cols: 100, side: "질문", limit: true, ..Default::default() }));
+    let agent = spawn_codex_fake(&h, fake.clone());
+    let view = h.thread_answer("demo", &r.id, "report-a", vec![Some(0)], None, vec![], "device:fixture").await.unwrap();
+    assert_eq!(view.questions.unwrap().answer.unwrap().delivery, Some(aaa_proto::AnswerDelivery::Waiting));
+    {
+        let mut f = fake.lock().unwrap();
+        (f.limit, f.side_focus) = (false, true);
+    }
+    h.pending_delivery_pass("demo").await;
+    assert_eq!(h.db.pending_answers("demo").unwrap().len(), 1, "대기를 쓰지 않고 남긴다");
+    assert!(fake.lock().unwrap().writes.is_empty());
+    fake.lock().unwrap().side_focus = false;
+    h.pending_delivery_pass("demo").await;
+    assert!(h.db.pending_answers("demo").unwrap().is_empty());
+    let writes = fake.lock().unwrap().writes.clone();
+    assert_eq!(writes.len(), 2, "{writes:?}");
+    assert_eq!(writes[1], b"\r");
+    agent.abort();
 }

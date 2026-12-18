@@ -719,6 +719,7 @@ impl Host {
                 && crate::trust_screen::detect(&agent.harness, &screen.ansi).is_none()
                 && crate::harness::modal_of(&screen.lines).is_none()
                 && !crate::harness::limit_wait_screen(&screen.lines)
+                && codex_main_focused(&agent.harness, screen)
                 && (interrupt && agent.activity == AgentActivity::Working
                     || crate::prompt_box::check(&agent.harness, &screen.ansi) == crate::prompt_box::Draft::Empty)
         })
@@ -730,6 +731,7 @@ impl Host {
                 || (agent.harness != "agy" && agent.activity == AgentActivity::Working))
                 && crate::harness::modal_of(&screen.lines).is_none()
                 && !crate::harness::limit_wait_screen(&screen.lines)
+                && codex_main_focused(&agent.harness, screen)
                 && if agent.harness == "agy" {
                     crate::prompt_box::AgyDraft::read(screen)
                         .is_some_and(|draft| draft.empty() && !crate::prompt_box::agy_generating(screen, Some(&draft)))
@@ -743,4 +745,9 @@ impl Host {
         self.delivery_screen_ready(pane, screen)
             && self.pane_agent(pane).is_some_and(|agent| agent.activity == AgentActivity::Idle)
     }
+}
+
+/// 사이드 대화가 초점을 가진 Codex에는 대기 중인 답·메시지를 보내지 않는다(t-3140). 대기는 그대로 두고 다음 확인에서 다시 본다.
+fn codex_main_focused(harness: &str, screen: &aaa_proto::ScreenText) -> bool {
+    harness != "codex" || crate::codex_focus::focus(screen) == crate::codex_focus::Focus::Main
 }

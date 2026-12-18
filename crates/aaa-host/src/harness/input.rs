@@ -368,6 +368,12 @@ impl Host {
             submission.nudge_input.reason = Some("agent_question");
             return Err(before("확인창이 떠 있어 입력하지 않았다".into()));
         }
+        // 사이드 대화 초점(t-3140)은 카드 답·대기 메시지를 차지하기 전에 본다. 화면을 읽지 못했으면 쓰기 직전 확인이 막는다.
+        if codex && let Some(why) = screen.as_ref().and_then(|s| crate::codex_focus::focus(s).refusal()) {
+            submission.nudge_input.reason = Some("side_conversation");
+            self.input_event(pane, trace, "codex_focus_blocked", "stage=initial");
+            return Err(before(format!("{why}: 입력하지 않았다")));
+        }
         if agy {
             let activity = agent.as_ref().map(|a| a.activity);
             let generating = screen.as_ref().is_some_and(|s| agy_generating(s, agy_draft.as_ref()));
