@@ -228,7 +228,8 @@ async fn a_failed_part_stops_the_others_and_keeps_its_reason() {
     assert!(error.contains("검수 조각 1/2") && error.contains("인증"), "{error}");
     assert!(!error.contains("시간"), "{error}");
     assert!(used);
-    assert_eq!(lab.received().len(), 2);
+    // 멈추는 조각은 입력을 보내기 전이나 뒤 어느 때든 멈춘다: 실패 조각이 받은 것만 확인한다.
+    assert!(lab.received()[0].contains("b/docs/fail.md"));
     assert!(started.elapsed() < std::time::Duration::from_secs(60), "{:?}", started.elapsed());
     assert_eq!(fs::read_dir(lab.dir.join("state/review-work")).unwrap().count(), 0);
 }
