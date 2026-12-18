@@ -189,3 +189,14 @@ fn answer_comments_keep_source_numbers_and_multiline_text() {
     }
     assert!(super::answer_comments(&[], &items).unwrap().is_empty());
 }
+
+/// 두 `set` 도움말은 저장소 값 형식(경로@머신)을 예로 보인다(t-3141)
+#[test]
+fn set_help_shows_repo_value_format() {
+    for args in [vec!["aaa", "set"], vec!["aaa", "project", "set"]] {
+        for flag in ["-h", "--help"] {
+            let help = Cli::try_parse_from([&args[..], &[flag]].concat()).err().unwrap().to_string();
+            assert!(help.contains("경로[@머신]") && help.contains("/work/app@mac-a"), "{args:?} {flag}: {help}");
+        }
+    }
+}

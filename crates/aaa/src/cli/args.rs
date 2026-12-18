@@ -349,6 +349,7 @@ pub(super) enum Cmd {
     },
     /// 설정 값 하나를 바꾼다(`aaa project set`의 새 꼴, plan §8.285): goal, thread_profile, coordinator_profile,
     /// auto_resolve_days, repos.add, repos.remove(workspaces.add·remove도 같다), nudge, mute.
+    /// repos.add·remove 값은 경로[@머신]이다(예: /work/app@mac-a, 머신에 등록한 항목은 @머신까지 같아야 뺀다).
     /// 프로젝트 홈의 aaa.toml이 있으면 거기, 없으면 project.toml에 쓴다(plan §8.288)
     Set { key: String, value: String },
     /// coordinator(`aaa project open`의 새 꼴, plan §8.285)

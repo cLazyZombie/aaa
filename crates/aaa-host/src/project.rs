@@ -288,7 +288,7 @@ pub(crate) fn set_in_table(text: &str, key: &str, value: &str, repos: &str) -> R
                 let before = repos.len();
                 repos.retain(|t| !same(t));
                 if repos.len() == before {
-                    return Err(format!("{value}는 `[[{list}]]`에 없다"));
+                    return Err(format!("{value}는 `[[{list}]]`에 없다{}", repo_miss_hint(repos.iter(), &want)));
                 }
             }
         }
@@ -302,6 +302,38 @@ pub(crate) fn set_in_table(text: &str, key: &str, value: &str, repos: &str) -> R
         }
     }
     Ok(doc.to_string())
+}
+
+/// `repos.remove` 미일치 오류에 덧붙일 기대 형식과 가까운 등록 항목: 경로가 같은 항목, 없으면 마지막 경로 이름이 같은
+/// 항목(`머신:경로`처럼 잘못 쓴 값은 경로 끝 이름만 맞는다)
+fn repo_miss_hint<'a>(tables: impl Iterator<Item = &'a toml_edit::Table>, want: &Repo) -> String {
+    use toml_edit::Item;
+    let last = |p: &str| p.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("").to_string();
+    let registered: Vec<(String, Option<String>)> = tables
+        .filter_map(|t| {
+            let path = t.get("path").and_then(Item::as_str)?.to_string();
+            Some((path, t.get("machine").and_then(Item::as_str).map(str::to_string)))
+        })
+        .collect();
+    let same_path: Vec<_> = registered.iter().filter(|(p, _)| *p == want.path).collect();
+    let near = if same_path.is_empty() {
+        let name = last(&want.path);
+        registered.iter().filter(|(p, _)| !name.is_empty() && last(p) == name).collect()
+    } else {
+        same_path
+    };
+    let mut hint = ". 값은 경로[@머신]이다(예: /work/app@mac-a)".to_string();
+    if !near.is_empty() {
+        let shown: Vec<String> = near
+            .iter()
+            .map(|(p, m)| match m {
+                Some(m) => format!("{p}@{m}"),
+                None => p.clone(),
+            })
+            .collect();
+        hint.push_str(&format!(". 가까운 등록: {}", shown.join(", ")));
+    }
+    hint
 }
 
 /// 저장소 하나를 제자리에서 바꾼다(`repos.remove`+`repos.add`를 한 번에, 목록 차례와 그 표의 다른 칸은 그대로)
@@ -466,6 +498,20 @@ mod tests {
         let t = set_in(&t, "repos.remove", "/work/app").unwrap();
         assert_eq!(ProjectSettings::from_table(&t.parse().unwrap()).repos.len(), 1);
         assert!(set_in(&t, "repos.remove", "/work/app").unwrap_err().contains("없다"));
+        // 머신에 등록한 항목은 경로만으로, `머신:경로`(CLI가 cwd 기준 절대 경로로 바꾼 값)로도 빠지지 않는다.
+        // 오류는 기대 형식과 가까운 등록 항목을 보이고, 경로@머신으로는 빠진다(t-3141)
+        for miss in ["/work/lib", "/srv/w/mac-b:/work/lib"] {
+            let error = set_in(&t, "repos.remove", miss).unwrap_err();
+            assert!(
+                error.contains("없다") && error.contains("경로[@머신]") && error.contains("/work/app@mac-a"),
+                "{error}"
+            );
+            assert!(error.contains("가까운 등록: /work/lib@mac-b"), "{error}");
+        }
+        let error = set_in(&t, "repos.remove", "/work/other@mac-b").unwrap_err();
+        assert!(error.contains("/work/app@mac-a") && !error.contains("가까운 등록"), "{error}");
+        let gone = set_in(&t, "repos.remove", "/work/lib@mac-b").unwrap();
+        assert!(ProjectSettings::from_table(&gone.parse().unwrap()).repos.is_empty());
         // 잘못된 값은 거부하고 글을 바꾸지 않는다
         for (k, v) in
             [("max_parallel_threads", "0"), ("auto_resolve_days", "-1"), ("thread_profile", "-x"), ("name", "새")]
@@ -584,6 +630,14 @@ mod tests {
         h.project_create("demo", Default::default(), "test").unwrap();
         h.project_set("demo", "repos.add", "/work/app@mac-a", "test").unwrap();
         h.project_set("demo", "repos.add", "/work/lib@mac-b", "test").unwrap();
+        // host 요청의 빼기 미일치 오류도 기대 형식과 가까운 등록 항목을 그대로 돌려준다(t-3141)
+        let error = h.project_set("demo", "repos.remove", "/work/lib", "test").unwrap_err();
+        assert_eq!(error.code, aaa_proto::ErrorCode::BadRequest);
+        assert!(
+            error.message.ends_with("이다(예: /work/app@mac-a). 가까운 등록: /work/lib@mac-b"),
+            "{}",
+            error.message
+        );
         h.project_set("demo", "auto_resolve_days", "4", "test").unwrap();
         let aaa_proto::FrontResponse::ProjectSettings(v) =
             h.project_repo_edit("demo", "/work/app@mac-a", "/work/web@mac-a", "test").unwrap()
