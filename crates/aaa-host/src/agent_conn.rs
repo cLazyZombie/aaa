@@ -93,6 +93,7 @@ impl AgentConn {
             AgentRequest::ThreadCleanup { .. }
             | AgentRequest::ThreadTempClean(_)
             | AgentRequest::ThreadArtifacts(_)
+            | AgentRequest::ThreadTempSweep(_)
             | AgentRequest::DeployArtifactInventory
             | AgentRequest::DeployArtifactSweep(_) => Duration::from_secs(self.timeouts.thread_cleanup_timeout_secs),
             AgentRequest::FileRead { .. }

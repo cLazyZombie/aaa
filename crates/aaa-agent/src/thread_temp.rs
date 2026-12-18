@@ -296,11 +296,21 @@ fn trim_slot(path: &Path, token: &str) -> Result<()> {
     }
     unused(&data)?;
     for (item, m) in items {
-        // remove_dir_all은 링크를 따라가지 않고 링크 자체만 지운다.
-        if m.is_file() && !link(&m) { fs::remove_file(&item) } else { fs::remove_dir_all(&item) }
-            .with_context(|| format!("thread 임시 자료 정리: {}", item.display()))?;
+        remove_entry(&item, &m).with_context(|| format!("thread 임시 자료 정리: {}", item.display()))?;
     }
     Ok(())
+}
+
+/// 항목 하나를 지운다. 실제 폴더만 아래까지 지우고, 링크(Windows 폴더 링크·junction 포함)·파일·socket 등은 그 자체만 지운다.
+fn remove_entry(path: &Path, m: &Metadata) -> std::io::Result<()> {
+    if m.is_dir() && !link(m) {
+        return fs::remove_dir_all(path);
+    }
+    match fs::remove_file(path) {
+        #[cfg(windows)]
+        Err(e) if link(m) => fs::remove_dir(path).map_err(|_| e),
+        result => result,
+    }
 }
 
 fn check_tree(path: &Path, base: &Metadata) -> Result<()> {

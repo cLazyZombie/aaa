@@ -69,21 +69,21 @@ fn measure(path: &Path) -> Result<(u64, u64)> {
     Ok((bytes, newest))
 }
 
+/// agent 기록은 있지만 host가 모르는 thread의 칸(예: 이름을 바꾼 프로젝트의 끝난 thread)은 명령으로 바로 지울 때도
+/// 끝난 thread의 보존 기한(3일)만큼 둔다.
+const RECORDED_MIN_IDLE_MS: u64 = 3 * 24 * 60 * 60 * 1000;
+
 fn remove_orphan(path: &Path, root: &Path) -> Result<()> {
     let volume = root.metadata().with_context(|| format!("작업 root를 열 수 없다: {}", root.display()))?;
     let m = path.symlink_metadata()?;
     ensure!(same_device(&volume, &m), "주인 없는 칸이 다른 볼륨이다: {}", path.display());
     if m.is_dir() && !link(&m) {
         check_tree(path, &m)?;
-        unused(path)?;
-        fs::remove_dir_all(path)
-    } else {
-        if !link(&m) {
-            unused(path)?;
-        }
-        fs::remove_file(path)
     }
-    .with_context(|| format!("주인 없는 칸 정리: {}", path.display()))
+    if !link(&m) {
+        unused(path)?;
+    }
+    remove_entry(path, &m).with_context(|| format!("주인 없는 칸 정리: {}", path.display()))
 }
 
 impl Agent {
@@ -100,8 +100,10 @@ impl Agent {
         let mut forget: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
         for root in cfg.known_roots()? {
             let base = root.real_path.join(AREA);
-            // 꺼낸 디스크나 바뀐 root는 건너뛴다. 다른 볼륨을 이 root의 칸으로 보지 않는다.
-            if !matches!(on_work_volume(&base, &root.real_path), Ok(true)) {
+            // 꺼낸 디스크, 바뀐 root·mount, 다른 agent가 소유한 root는 건너뛴다.
+            if crate::work_root::check_owned(cfg.state_dir.as_deref(), &root).is_err()
+                || !matches!(on_work_volume(&base, &root.real_path), Ok(true))
+            {
                 continue;
             }
             for entry in fs::read_dir(&base)? {
@@ -125,8 +127,10 @@ impl Agent {
                     note: None,
                 };
                 if state == TempSlotState::Orphan && req.apply {
+                    let min_idle =
+                        if owner.is_some() { req.min_idle_ms.max(RECORDED_MIN_IDLE_MS) } else { req.min_idle_ms };
                     match &measured {
-                        Ok((_, changed)) if now.saturating_sub(*changed) < req.min_idle_ms => {
+                        Ok((_, changed)) if now.saturating_sub(*changed) < min_idle => {
                             slot.note = Some("최근에 바뀌어 남긴다".into());
                         }
                         Ok(_) => match remove_orphan(&path, &root.real_path) {
@@ -169,6 +173,22 @@ mod tests {
             harness: Some("custom".into()),
             profile: None,
             resolved_profile: None,
+        }
+    }
+
+    /// 칸 안 모든 항목(링크 제외)의 수정 시각을 `ago_ms` 전으로 돌린다.
+    fn age(path: &Path, ago_ms: u64) {
+        let when = std::time::SystemTime::now() - std::time::Duration::from_millis(ago_ms);
+        let mut pending = vec![path.to_path_buf()];
+        while let Some(item) = pending.pop() {
+            let m = item.symlink_metadata().unwrap();
+            if m.file_type().is_symlink() {
+                continue;
+            }
+            if m.is_dir() {
+                pending.extend(fs::read_dir(&item).unwrap().map(|e| e.unwrap().path()));
+            }
+            fs::File::open(&item).unwrap().set_modified(when).unwrap();
         }
     }
 
@@ -229,6 +249,12 @@ mod tests {
         let swept = agent.sweep_thread_temp(&req).unwrap();
         assert_eq!(state_of(&swept, &old), (TempSlotState::Orphan, true));
         assert_eq!(state_of(&swept, &fresh), (TempSlotState::Orphan, true));
+        // agent 기록이 있는 칸(예: 이름을 바꾼 프로젝트)은 명령으로 지울 때도 3일 동안 둔다
+        assert_eq!(state_of(&swept, &slot(2)), (TempSlotState::Orphan, false));
+        age(&slot(2), 259_100_000);
+        assert!(!agent.sweep_thread_temp(&req).unwrap().iter().any(|s| s.removed));
+        age(&slot(2), 259_300_000);
+        let swept = agent.sweep_thread_temp(&req).unwrap();
         assert_eq!(state_of(&swept, &slot(2)), (TempSlotState::Orphan, true));
         assert!(!old.exists() && !fresh.exists() && !slot(2).exists());
         assert_eq!(fs::read_to_string(&outside).unwrap(), "keep");
@@ -241,6 +267,13 @@ mod tests {
         let mut again = specs[2].clone();
         prepare(&cfg, &mut again, false).unwrap();
         assert!(tmp_of(&again).is_dir());
+        // 다른 agent가 소유 표지를 남긴 root(같은 mount로 옮겨 꽂은 디스크 등)는 보지도 지우지도 않는다
+        crate::journal::write(&root.join(".aaa-root-owner.json"), &serde_json::json!({"schema": 1, "owner": "other"}))
+            .unwrap();
+        fs::create_dir_all(area.join("theirs")).unwrap();
+        age(&area.join("theirs"), 300_000_000);
+        assert!(agent.sweep_thread_temp(&req).unwrap().is_empty());
+        assert!(area.join("theirs").is_dir());
         fs::remove_dir_all(base).unwrap();
     }
 }

@@ -204,6 +204,20 @@ struct RootOwner {
     owner: String,
 }
 
+/// 정리가 이 root의 자료를 지워도 되는가: 등록한 mount·실제 경로가 그대로이고, 소유 표지가 있으면 이 agent 것이다.
+pub(crate) fn check_owned(state: Option<&Path>, root: &RootInfo) -> Result<()> {
+    root.check(&root.path)?;
+    if let Some(marker) = crate::journal::read::<RootOwner>(&root.path.join(".aaa-root-owner.json"))? {
+        let saved = state.map(inspect).transpose()?.flatten();
+        anyhow::ensure!(
+            marker.schema == 1 && saved.is_some_and(|s| s.owner == marker.owner),
+            "다른 agent 인스턴스가 소유한 작업 root다: {}",
+            root.path.display()
+        );
+    }
+    Ok(())
+}
+
 pub fn activate(state: &Path, path: &Path, mount: Option<&Path>) -> Result<RootState> {
     RootTransaction::open(state)?.apply(path, mount)
 }

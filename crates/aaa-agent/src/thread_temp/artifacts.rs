@@ -269,7 +269,8 @@ fn discard_verify(path: &Path, repo: &Path) -> Result<()> {
     check_tree(&source, &base)?;
     unused(&source)?;
     let admin = worktree_admin(repo, &source);
-    let removed = dir(repo)?.is_some()
+    // 저장소가 없거나 옮겨졌으면 git 없이 폴더와 이 checkout의 기록만 지운다.
+    let removed = repo.is_dir()
         && git(
             repo,
             &["worktree".as_ref(), "remove".as_ref(), "--force".as_ref(), "--force".as_ref(), source.as_os_str()],
@@ -295,7 +296,8 @@ fn worktree_admin(repo: &Path, source: &Path) -> Option<PathBuf> {
 
 fn reclaim(path: &Path, artifact: &Artifact, expired: bool) -> Result<()> {
     match &artifact.work {
-        Work::Verify { git_dir, done: false, .. } if expired => discard_verify(path, git_dir)?,
+        // 완료 기록 뒤 회수가 막힌 checkout(허용 밖 무시 파일 등)도 기한이 지나면 지운다.
+        Work::Verify { git_dir, .. } if expired => discard_verify(path, git_dir)?,
         Work::Verify { .. } => reclaim_verify(path, &artifact.work)?,
         Work::Capture { .. } => {
             let base = dir(path)?.context("촬영 공간이 없다")?;
@@ -398,7 +400,7 @@ fn discard_unknown(path: &Path, slot: &Path) -> Result<()> {
     if !link(&meta) {
         unused(path)?;
     }
-    Ok(fs::remove_file(path)?)
+    Ok(super::remove_entry(path, &meta)?)
 }
 
 pub(super) fn ensure_empty(data: &Path) -> Result<()> {
@@ -567,6 +569,8 @@ mod tests {
         std::os::unix::fs::symlink(&transcript, tasks.join("a1.output")).unwrap();
         std::os::unix::fs::symlink(&base, data.join("dir-link")).unwrap();
         fs::write(data.join("frames.bin"), "frames").unwrap();
+        let fifo = Command::new("mkfifo").arg(data.join("pipe")).status().unwrap();
+        assert!(fifo.success());
         // 사본을 확인하지 못한 촬영과 실패한 검증 checkout
         let area = data.join(AREA);
         let capture = add(
@@ -587,6 +591,13 @@ mod tests {
         let source = verify.join(SOURCE);
         sh_git(&repo, &["worktree", "add", "-q", "--detach", source.to_str().unwrap(), "HEAD"]);
         fs::write(source.join("a.txt"), "changed").unwrap();
+        // 완료 기록 뒤 허용 밖 무시 파일로 회수가 막힌 checkout
+        fs::write(repo.join(".gitignore"), ".pytest_cache/\n").unwrap();
+        let done = add(&area, &owner, Work::Verify { git_dir: git_dir.clone(), commit: "HEAD".into(), done: true });
+        let done_source = done.join(SOURCE);
+        sh_git(&repo, &["worktree", "add", "-q", "--detach", done_source.to_str().unwrap(), "HEAD"]);
+        fs::create_dir_all(done_source.join(".pytest_cache")).unwrap();
+        fs::write(done_source.join(".pytest_cache/v"), "cache").unwrap();
         fs::write(base.join("state-check"), "").unwrap();
 
         let agent = Agent::new(base.join("state"), "m".into(), "mac-a".into(), true, None).unwrap();
@@ -617,6 +628,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&transcript).unwrap(), "keep");
         assert!(base.join("state-check").is_file());
         assert!(capture.join(RAW).join("0001.ppm").is_file());
+        assert!(done_source.join(".pytest_cache/v").is_file());
 
         check.expired = true;
         let (remaining, removed, _) = agent.check_thread_artifacts(&check).unwrap();

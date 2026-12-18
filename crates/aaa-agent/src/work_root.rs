@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 pub mod admin;
 mod registry;
 mod storage;
-pub(crate) use registry::{Lease, shared};
+pub(crate) use registry::{Lease, check_owned, shared};
 pub use registry::{RootInfo, RootState, RootTransaction, activate, inspect, probe};
 pub(crate) use storage::check_temp_disk;
 

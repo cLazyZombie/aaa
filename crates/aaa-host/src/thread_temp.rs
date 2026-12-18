@@ -165,7 +165,9 @@ impl Host {
         expired: bool,
     ) -> Result<u64, ErrorBody> {
         let expired = resolved && expired;
-        let deadline = resolved.then(|| self.temp_deadline(r));
+        // 기한 삭제는 칸 대조(thread_temp_sweep.v1)를 아는 agent에서만 일어난다. 모르는 agent에는 예정 시각을 보이지 않는다.
+        let deadline =
+            (resolved && self.machine_feature(mid, THREAD_TEMP_SWEEP_FEATURE)).then(|| self.temp_deadline(r));
         let mut all = Vec::new();
         let mut removed = 0;
         for (index, target) in artifact_targets(r, mid, false).into_iter().enumerate() {
