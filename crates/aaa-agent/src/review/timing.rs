@@ -12,6 +12,7 @@ impl std::fmt::Display for RunTimeout {
 
 impl std::error::Error for RunTimeout {}
 
+#[derive(Clone)]
 pub(super) struct Timeline {
     started: Instant,
     stage_started: Instant,

@@ -7,7 +7,8 @@ use aaa_proto::{DiffFile, DiffStatus};
 use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
-/// 한 번에 그리는 비교 전체 patch의 상한(t3code `REVIEW_DIFF_PATCH_MAX_OUTPUT_BYTES`). 넘으면 웹이 파일마다 읽는다
+/// 한 번에 그리는 비교 전체 patch의 상한(t3code `REVIEW_DIFF_PATCH_MAX_OUTPUT_BYTES`). 넘으면 웹이 파일마다 읽는다.
+/// 웹 diff 보기 전용이다: 다른 모델 검수의 patch 상한은 `aaa-agent` review가 따로 정한다
 pub const PATCH_MAX_BYTES: usize = 120_000;
 /// 파일 하나의 patch를 JSON 글로 적은 길이 상한(frame 1 MiB 안에 다른 칸과 함께)
 pub const FILE_PATCH_MAX_JSON: usize = 768 * 1024;

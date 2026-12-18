@@ -27,6 +27,13 @@ impl Workspace {
         Ok(ws)
     }
 
+    /// 조각 실행기 하나의 전용 홈. 함께 도는 실행기끼리 설정·상태 파일을 나누지 않는다.
+    pub(super) fn turn_home(&self, index: usize) -> Result<PathBuf> {
+        let home = self.root.join(format!("turn-{index}"));
+        util::ensure_private_dir(&home).context("검수 조각 실행기 전용 홈")?;
+        Ok(home)
+    }
+
     pub(super) async fn prepare(&self, runner: &mut Runner, run: &ReviewRun) -> Result<String> {
         let git = executable("git")?;
         let repo = canonical_dir(&run.repo)?;
@@ -86,7 +93,7 @@ impl Workspace {
                 "--",
             ],
             Some(&objects),
-            aaa_common::diff::PATCH_MAX_BYTES,
+            super::PATCH_READ_MAX,
         )
         .await
         .context("검수 기준과 후보의 Git diff")
