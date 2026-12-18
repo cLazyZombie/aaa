@@ -4,7 +4,7 @@ use std::{fs, os::unix::fs::PermissionsExt as _, process::Command as StdCommand}
 
 /// turn마다 받은 입력 글을 기록하고, 진짜 app-server처럼 userMessage로 입력을 되돌려 싣는다.
 const FAKE_CODEX: &str = r#"#!/usr/bin/env python3
-import json, os, re, sys, time
+import json, os, re, sys
 record = sys.argv[0] + ".turns"
 def reply(message):
     print(json.dumps(message, ensure_ascii=False), flush=True)
@@ -27,7 +27,8 @@ for line in sys.stdin:
         reply({"id": message["id"], "result": {"turn": {"id": "u"}}})
         path = re.search(r"^diff --git a/(\S+) b/", text, re.M).group(1)
         if path.endswith("hang.md"):
-            time.sleep(3600)
+            sys.stdin.read()  # 실행기가 입력을 닫거나 종료할 때까지 답하지 않는다
+            sys.exit()
         if path.endswith("fail.md"):
             reply({"method": "turn/completed", "params": {"threadId": "t", "turn": {"id": "u", "status": "failed",
                    "error": {"message": "401 unauthorized"}}}})
@@ -200,8 +201,25 @@ async fn big_document_diffs_are_reviewed_whole_or_in_parts() {
     paths.sort();
     assert_eq!(paths, ["docs/b0.md", "docs/b1.md"]);
 
-    // 다섯 조각이 되면 실행기를 하나도 시작하지 않고 크기와 조각 수를 알린다.
+    // 조각보다 큰 새 파일 하나(3,000줄 × 113바이트)는 줄 경계에서 나뉘고, 뒤 조각의 hunk 머리가 그 첫 줄 번호다.
     lab.git(&["rm", "-q", "docs/b0.md", "docs/b1.md"]);
+    lab.write("docs/one.md", 3_000);
+    let single = lab.commit("one big file");
+    let patch = lab.patch(&base, &single);
+    assert!((262_145..=400_000).contains(&patch.len()), "{}", patch.len());
+    let (result, _) = lab.review(&base, &single).await;
+    assert_eq!(result.unwrap().findings.len(), 2);
+    let received = lab.received();
+    assert_eq!(received.len(), 2);
+    assert!(received.iter().all(|part| part.len() <= 262_144 && part.starts_with("diff --git a/docs/one.md ")));
+    let first = received[0].lines().filter(|line| line.starts_with('+') && !line.starts_with("+++")).count();
+    let second = &received[1][received[1].find("\n@@ ").unwrap() + 1..];
+    let (hunk, body) = second.split_once('\n').unwrap();
+    assert_eq!(hunk, format!("@@ -0,0 +{},{} @@", first + 1, 3_000 - first));
+    assert!(body.starts_with(&format!("+{first:06} ")), "{}", &body[..20]);
+
+    // 다섯 조각이 되면 실행기를 하나도 시작하지 않고 크기와 조각 수를 알린다.
+    lab.git(&["rm", "-q", "docs/one.md"]);
     for n in 0..5 {
         lab.write(&format!("docs/c{n}.md"), 1_200);
     }
@@ -222,16 +240,28 @@ async fn a_failed_part_stops_the_others_and_keeps_its_reason() {
     lab.write("docs/fail.md", 1_200);
     lab.write("docs/hang.md", 1_200);
     let commit = lab.commit("fail and hang");
-    let started = std::time::Instant::now();
-    let (result, used) = lab.review(&base, &commit).await;
+    // 멈춤이 없으면 600초 마감까지 돈다. 60초는 그때 멈추는 안전 상한이다.
+    let (result, used) =
+        tokio::time::timeout(std::time::Duration::from_secs(60), lab.review(&base, &commit)).await.unwrap();
     let error = format!("{:#}", result.unwrap_err());
     assert!(error.contains("검수 조각 1/2") && error.contains("인증"), "{error}");
     assert!(!error.contains("시간"), "{error}");
     assert!(used);
     // 멈추는 조각은 입력을 보내기 전이나 뒤 어느 때든 멈춘다: 실패 조각이 받은 것만 확인한다.
     assert!(lab.received()[0].contains("b/docs/fail.md"));
-    assert!(started.elapsed() < std::time::Duration::from_secs(60), "{:?}", started.elapsed());
     assert_eq!(fs::read_dir(lab.dir.join("state/review-work")).unwrap().count(), 0);
+}
+
+#[test]
+fn unconfirmed_child_exit_outranks_cancel_and_the_first_failure() {
+    let cancelled = || Err::<(), _>(anyhow::Error::new(Cancelled));
+    let stop = || Err::<(), _>(anyhow::Error::new(StopError(std::io::Error::other("kill"))));
+    let failed = || Err::<(), _>(anyhow::anyhow!("401"));
+    // 취소 중 한 조각만 종료를 확인하지 못하면 결과 불명(단일 실행과 같게)
+    assert_eq!(chosen_failure(&[cancelled(), stop()], Some(0)), Some(1));
+    // 처음 실패한 조각이 멈춤으로 끝난 뒤 조각의 취소보다 앞선다
+    assert_eq!(chosen_failure(&[cancelled(), failed()], Some(1)), Some(1));
+    assert_eq!(chosen_failure(&[Ok(()), Ok(())], None), None);
 }
 
 #[test]

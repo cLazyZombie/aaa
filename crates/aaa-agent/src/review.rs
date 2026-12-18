@@ -32,7 +32,7 @@ pub(crate) type ReplySender = oneshot::Sender<Outcome<ReviewResponse>>;
 const WINDOW: Duration = Duration::from_secs(REVIEW_RUN_SECS + 60);
 const MAX_ENVELOPE: usize = REVIEW_MAX_RESULT * 4;
 /// 모델 한 turn에 넣는 patch 조각 상한. 웹 diff 보기 상한(`aaa_common::diff::PATCH_MAX_BYTES`)과 따로 둔다.
-/// 가장 작은 context(Codex 272,000토큰의 95%, Claude 200,000토큰)의 절반 안쪽이다: 이 저장소 diff는
+/// 가장 작은 context(Codex 272,000토큰의 95%, Claude는 200,000토큰으로 가정)의 절반 안쪽이다: 이 저장소 diff는
 /// 약 3.6바이트가 한 토큰이라(o200k 근사) 256 KiB는 Codex 약 7만 토큰이고, 나머지는 지침·파일 읽기·추론·답이 쓴다.
 /// Codex app-server 입력 상한(1,048,576자)보다 훨씬 작다.
 pub(super) const PART_MAX: usize = 256 * 1024;
@@ -241,7 +241,7 @@ impl Runner {
         self.timeline.advance(ReviewStage::StartHarness);
         let count = parts.len();
         // 조각들은 이 검수의 취소와, 먼저 실패한 조각이 거는 멈춤을 함께 본다(결과를 버릴 조각이 계정을 쓰지 않게).
-        let (stop, stopped) = watch::channel(false);
+        let (stop, stopped) = watch::channel(*self.cancel.borrow());
         let mut turns: Vec<Runner> = (0..count).map(|_| self.fork(stopped.clone())).collect();
         let homes = (0..count).map(|index| workspace.turn_home(index)).collect::<Result<Vec<_>>>()?;
         let first_failure = std::sync::OnceLock::new();
@@ -275,11 +275,7 @@ impl Runner {
             self.used |= turn.used;
             self.output_received |= turn.output_received;
         }
-        // 종료 미확인은 작업을 결과 불명으로 남기므로 먼저, 그다음은 처음 실패한 조각이다(뒤 조각은 그 멈춤으로 끝났다).
-        let chosen = outcomes
-            .iter()
-            .position(|outcome| outcome.as_ref().is_err_and(|e| e.is::<StopError>()))
-            .or(first_failure.get().copied());
+        let chosen = chosen_failure(&outcomes, first_failure.get().copied());
         let mut results = Vec::with_capacity(count);
         let mut chosen_error = None;
         for (index, outcome) in outcomes.into_iter().enumerate() {
@@ -430,6 +426,12 @@ fn input(run: &ReviewRun, part: &str, index: usize, count: usize) -> String {
         index + 1,
         index + 1
     )
+}
+
+/// 검수 전체의 실패로 고를 조각. 종료 미확인은 작업을 결과 불명으로 남기므로(단일 실행과 같게) 취소보다도 먼저,
+/// 그다음은 처음 실패한 조각이다: 뒤 조각들은 그 조각이 건 멈춤으로 끝났다.
+fn chosen_failure<T>(outcomes: &[Result<T>], first: Option<usize>) -> Option<usize> {
+    outcomes.iter().position(|outcome| outcome.as_ref().is_err_and(|e| e.is::<StopError>())).or(first)
 }
 
 /// 조각 결과를 하나로 합친다. 모델이 같아야 하고, 결과 상한(50개·32 KiB)을 넘으면 심각도·확신이 낮은 것부터 뺀다.
