@@ -8681,8 +8681,8 @@ rc·no2-engine·pt의 검증 셸은 동일한 `scripts/workspace_record.py`로 �
 - **사건:** 사용자 12-18 「자동 결정하면 보고서가 보이지 않아. 질문도 원래 저런지 모르겠고. (내가 다시 판단할 근거가 없어)」. 자동 결정 원장에
   보고 판과 thread 제목이 없어 카드가 「보고서 열기」·보고 내용을 그리지 못했다. q-7972의 문구는 host 기본 검수 카드(§8.345 검수 대기) 그대로였다.
 - **저장:** `AutoDecision.report_id`·`title`·`review`(선택, FRONT_API 1.210에 더함). 자동 답은 그때 thread 판·제목·`ThreadQuestions.review`를,
-  auto-decision post는 그때 thread 판·제목을 남긴다. 옛 원장은 읽을 때 같은 질문 ID의 `AskRecord`에서 채우고 원장은 고치지 않는다.
-- **판 보호:** `referenced_versions`가 자동 결정의 판도 넣는다(묶음 일부만 자동 답하면 `AskRecord`가 아직 없다).
+  auto-decision post는 그때 thread 판·제목을 남긴다. 옛 원장은 읽을 때 같은 질문 ID의 답 기록에서 판·제목만 SQL로 뽑아 채우고(`ask_question_reports`, 본문 해석 없음) 원장은 고치지 않는다.
+- **판 보호:** `referenced_versions`가 자동 결정의 판도 넣는다(묶음 일부만 자동 답하면 `AskRecord`가 아직 없다). 원장을 못 읽으면 그 판만 빼고 판 수 상한은 지킨다.
 - **웹:** 카드에 thread 열기, 보고 사본(`<files_base>report.md`)의 첫 줄·첫 단락, `QuestionReports`의 「보고서 열기」, 「그때 보고 보기」,
   「기본 검수 카드」 표지. 「다른 답으로 다시 정하기」 입력칸은 근거 아래에 열린다. 검수 q-7973·q-7975 1A.
 - 시험: [자동 결정 카드 근거 검증](testing-auto-decision-evidence-t-3114.md).

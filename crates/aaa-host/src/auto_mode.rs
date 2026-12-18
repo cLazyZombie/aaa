@@ -34,6 +34,10 @@ impl Host {
     fn auto_document(&self, project: &str) -> Result<Document, ErrorBody> {
         decode(self.db.meta(&key(project)).map_err(internal)?).map_err(internal)
     }
+    /// 원장 그대로(채우기 없음, 저장 순서).
+    pub(crate) fn auto_decisions_raw(&self, project: &str) -> Result<Vec<AutoDecision>, ErrorBody> {
+        Ok(self.auto_document(project)?.decisions)
+    }
     pub(crate) fn auto_decisions(&self, project: &str) -> Result<Vec<AutoDecision>, ErrorBody> {
         let mut records = self.auto_document(project)?.decisions;
         self.auto_fill_reports(project, &mut records)?;
@@ -41,23 +45,22 @@ impl Host {
         Ok(records)
     }
     /// 보고 판을 기록하기 전(FRONT_API 1.210 이전)의 결정은 같은 질문 ID의 답 기록에서 그때 판과 thread 제목을 채운다.
-    /// 원장은 고치지 않는다. 묶음 질문을 다 답하기 전이라 답 기록이 없으면 비워 둔다.
+    /// 원장은 고치지 않는다. 묶음 질문을 다 답하기 전이라 답 기록이 없으면 비워 둔다. 「답할 것」 쪽 읽기처럼 기록 본문은 풀지 않는다.
     fn auto_fill_reports(&self, project: &str, records: &mut [AutoDecision]) -> Result<(), ErrorBody> {
         if !records.iter().any(|d| d.report_id.is_none() && d.question.id.is_some()) {
             return Ok(());
         }
-        let asks = self.db.ask_list(project).map_err(internal)?;
+        let mut found: std::collections::HashMap<(String, String), (String, String)> = Default::default();
+        for (subject, question, report, title) in self.db.ask_question_reports(project).map_err(internal)? {
+            found.entry((subject, question)).or_insert((report, title));
+        }
         for d in records.iter_mut().filter(|d| d.report_id.is_none()) {
-            let Some(q) = d.question.id.as_deref() else { continue };
-            let found = asks.iter().find(|a| {
-                a.kind == aaa_proto::AskKind::Question
-                    && a.subject == d.subject
-                    && a.report_id.is_some()
-                    && a.items.iter().any(|i| i.id.as_deref() == Some(q))
-            });
-            if let Some(a) = found {
-                d.report_id = a.report_id.clone();
-                d.title.get_or_insert_with(|| a.title.clone());
+            let Some(q) = d.question.id.clone() else { continue };
+            if let Some((report, title)) = found.get(&(d.subject.clone(), q)) {
+                d.report_id = Some(report.clone());
+                if d.title.is_none() && !title.is_empty() {
+                    d.title = Some(title.clone());
+                }
             }
         }
         Ok(())

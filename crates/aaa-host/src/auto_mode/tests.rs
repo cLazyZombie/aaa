@@ -621,6 +621,9 @@ async fn automatic_review_answer_keeps_the_report_version_and_title_for_the_card
     h.db.ask_delete("demo", None).unwrap();
     let kept = crate::library_inventory::referenced_versions(&h, "demo", now_ms()).unwrap();
     assert!(kept.contains("r-0001"), "{kept:?}");
+    // 원장을 읽지 못해도 판 정리의 다른 보호(판 수 상한)는 계속 돈다.
+    h.db.set_meta(&key("demo"), "{").unwrap();
+    assert!(crate::library_inventory::referenced_versions(&h, "demo", now_ms()).is_ok());
 }
 
 /// 보고 판을 기록하기 전 모양의 원장도 그대로 읽고, 같은 질문 ID의 답 기록에서 판·제목을 채운다(원장은 그대로).
