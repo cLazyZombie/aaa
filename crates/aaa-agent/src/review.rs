@@ -240,39 +240,57 @@ impl Runner {
         drop(patch);
         self.timeline.advance(ReviewStage::StartHarness);
         let count = parts.len();
-        let mut turns: Vec<Runner> = (0..count).map(|_| self.fork()).collect();
+        // 조각들은 이 검수의 취소와, 먼저 실패한 조각이 거는 멈춤을 함께 본다(결과를 버릴 조각이 계정을 쓰지 않게).
+        let (stop, stopped) = watch::channel(false);
+        let mut turns: Vec<Runner> = (0..count).map(|_| self.fork(stopped.clone())).collect();
         let homes = (0..count).map(|index| workspace.turn_home(index)).collect::<Result<Vec<_>>>()?;
-        let outcomes = futures_util::future::join_all(turns.iter_mut().zip(&homes).zip(parts).enumerate().map(
+        let first_failure = std::sync::OnceLock::new();
+        let (stop, first_failure) = (&stop, &first_failure);
+        let work = futures_util::future::join_all(turns.iter_mut().zip(&homes).zip(parts).enumerate().map(
             |(index, ((turn, home), part))| {
                 let input = input(run, &part, index, count);
                 let tree = workspace.tree.as_path();
-                async move { turn.turn(tree, home, exe, run, &input).await }
+                async move {
+                    let outcome = turn.turn(tree, home, exe, run, &input).await;
+                    if outcome.is_err() {
+                        let _ = first_failure.set(index);
+                        stop.send_replace(true);
+                    }
+                    outcome
+                }
             },
-        ))
-        .await;
-        for turn in &mut turns {
+        ));
+        let mut cancel = self.cancel.clone();
+        let forward = async {
+            if cancel.wait_for(|cancelled| *cancelled).await.is_ok() {
+                stop.send_replace(true);
+            }
+            std::future::pending::<()>().await
+        };
+        let outcomes = tokio::select! {
+            outcomes = work => outcomes,
+            () = forward => unreachable!(),
+        };
+        for turn in &turns {
             self.used |= turn.used;
             self.output_received |= turn.output_received;
-            if self.timeout.is_none() {
-                self.timeout = turn.timeout.take();
-            }
         }
+        // 종료 미확인은 작업을 결과 불명으로 남기므로 먼저, 그다음은 처음 실패한 조각이다(뒤 조각은 그 멈춤으로 끝났다).
+        let chosen = outcomes
+            .iter()
+            .position(|outcome| outcome.as_ref().is_err_and(|e| e.is::<StopError>()))
+            .or(first_failure.get().copied());
         let mut results = Vec::with_capacity(count);
-        let mut errors = Vec::new();
+        let mut chosen_error = None;
         for (index, outcome) in outcomes.into_iter().enumerate() {
             match outcome {
                 Ok(result) => results.push(result),
-                Err(error) => errors.push((index, error)),
+                Err(error) if Some(index) == chosen => chosen_error = Some(error),
+                Err(_) => {}
             }
         }
-        if !errors.is_empty() {
-            // 취소와 종료 미확인은 작업 상태를 정하므로 다른 실패보다 앞에 둔다.
-            let at = errors
-                .iter()
-                .position(|(_, e)| e.is::<Cancelled>())
-                .or_else(|| errors.iter().position(|(_, e)| e.is::<StopError>()))
-                .unwrap_or(0);
-            let (index, error) = errors.swap_remove(at);
+        if let (Some(index), Some(error)) = (chosen, chosen_error) {
+            self.timeout = turns[index].timeout.take();
             if count == 1 || error.is::<Cancelled>() || error.is::<StopError>() {
                 return Err(error);
             }
@@ -283,10 +301,10 @@ impl Runner {
         aaa_common::redact::json(result).context("검수 결과 가림")
     }
 
-    /// 같은 마감·취소를 보는 조각 하나의 실행 상태. 단계 기록은 후보 준비까지 이어받는다.
-    fn fork(&self) -> Self {
+    /// 같은 마감을 보는 조각 하나의 실행 상태. 단계 기록은 후보 준비까지 이어받는다.
+    fn fork(&self, cancel: watch::Receiver<bool>) -> Self {
         Self {
-            cancel: self.cancel.clone(),
+            cancel,
             used: false,
             deadline: self.deadline,
             timeline: self.timeline.clone(),

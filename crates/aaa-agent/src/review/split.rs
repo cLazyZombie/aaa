@@ -112,9 +112,10 @@ fn hunk_pieces(hunk: &str, max: usize, path: &str) -> Result<Vec<String>> {
         pieces.push(piece);
     };
     for line in body {
-        // 새 머리는 길어야 숫자 넷과 원래 꼬리다.
-        let budget = max.saturating_sub(64 + tail.len());
-        if !lines.is_empty() && size + line.len() > budget {
+        // 새 머리는 길어야 숫자 넷과 원래 꼬리다. `\ No newline at end of file`(29바이트)은 앞 줄의 표시라
+        // 떼지 않고 앞 조각에 붙이므로 그 몫(32)을 남긴다.
+        let budget = max.saturating_sub(64 + 32 + tail.len());
+        if !lines.is_empty() && size + line.len() > budget && !line.starts_with('\\') {
             push(&mut lines, old_count, new_count, piece_old, piece_new);
             (piece_old, piece_new, old_count, new_count, size) = (old, new, 0, 0, 0);
         }
@@ -203,8 +204,8 @@ mod tests {
         let line = |n: usize| format!("+줄{n}{}\n", "x".repeat(30));
         let body: String = (1..=6).map(line).collect();
         let patch = format!("{head}@@ -0,0 +1,6 @@\n{body}");
-        // 파일 머리 + 새 hunk 머리 여유(64 + 꼬리 "\n") + 두 줄
-        let max = head.len() + 65 + 2 * line(1).len();
+        // 파일 머리 + 새 hunk 머리 여유(64 + `\` 줄 몫 32 + 꼬리 "\n") + 두 줄
+        let max = head.len() + 97 + 2 * line(1).len();
         assert!(patch.len() > max);
         let got = parts(&patch, max).unwrap();
         assert_eq!(
@@ -217,16 +218,33 @@ mod tests {
         );
         assert!(got.iter().all(|part| part.len() <= max));
 
-        let l = |line: &str| format!("{line}{}\n", "y".repeat(20));
+        let l = |line: &str| format!("{line}{}\n", "y".repeat(60));
         let mixed =
             format!("{head}@@ -10,4 +10,4 @@ tail\n{}{}{}{}{}{}", l(" a"), l("-b"), l("+c"), l(" d"), l("-e"), l("+f"));
         // 꼬리 " tail\n"(6) + 세 줄
-        let got = parts(&mixed, head.len() + 64 + 6 + 3 * l(" a").len()).unwrap();
+        let got = parts(&mixed, head.len() + 96 + 6 + 3 * l(" a").len()).unwrap();
         assert_eq!(
             got,
             [
                 format!("{head}@@ -10,2 +10,2 @@ tail\n{}{}{}", l(" a"), l("-b"), l("+c")),
                 format!("{head}@@ -12,2 +12,2 @@ tail\n{}{}{}", l(" d"), l("-e"), l("+f")),
+            ]
+        );
+    }
+
+    #[test]
+    fn no_newline_marker_stays_with_its_line() {
+        let head = "diff --git a/e.md b/e.md\nindex 1111111..2222222 100644\n--- a/e.md\n+++ b/e.md\n";
+        let l = |line: &str| format!("{line}{}\n", "z".repeat(60));
+        let marker = "\\ No newline at end of file\n";
+        let patch = format!("{head}@@ -1,2 +1,2 @@\n{}{}{marker}{}{marker}", l(" a"), l("-b"), l("+b"));
+        // 조각마다 두 줄: 경계가 `\` 줄 앞에 오지만 `\` 줄은 앞 조각에 남는다.
+        let got = parts(&patch, head.len() + 96 + 1 + 2 * l(" a").len()).unwrap();
+        assert_eq!(
+            got,
+            [
+                format!("{head}@@ -1,2 +1,1 @@\n{}{}{marker}", l(" a"), l("-b")),
+                format!("{head}@@ -2,0 +2,1 @@\n{}{marker}", l("+b")),
             ]
         );
     }

@@ -4,7 +4,7 @@ use std::{fs, os::unix::fs::PermissionsExt as _, process::Command as StdCommand}
 
 /// turn마다 받은 입력 글을 기록하고, 진짜 app-server처럼 userMessage로 입력을 되돌려 싣는다.
 const FAKE_CODEX: &str = r#"#!/usr/bin/env python3
-import json, os, re, sys
+import json, os, re, sys, time
 record = sys.argv[0] + ".turns"
 def reply(message):
     print(json.dumps(message, ensure_ascii=False), flush=True)
@@ -26,6 +26,12 @@ for line in sys.stdin:
         reply({"method": "item/started", "params": {"threadId": "t", "turnId": "u", "item": item}})
         reply({"id": message["id"], "result": {"turn": {"id": "u"}}})
         path = re.search(r"^diff --git a/(\S+) b/", text, re.M).group(1)
+        if path.endswith("hang.md"):
+            time.sleep(3600)
+        if path.endswith("fail.md"):
+            reply({"method": "turn/completed", "params": {"threadId": "t", "turn": {"id": "u", "status": "failed",
+                   "error": {"message": "401 unauthorized"}}}})
+            break
         finding = dict(path=path, line=1, severity="P2", title="first file", evidence="e",
                        failure_path="f", confidence=0.5, verification="v")
         reply({"method": "item/completed", "params": {"threadId": "t", "turnId": "u",
@@ -205,6 +211,25 @@ async fn big_document_diffs_are_reviewed_whole_or_in_parts() {
     assert!(error.contains("5개") && error.contains("4개"), "{error}");
     assert!(!used);
     assert!(lab.received().is_empty());
+    assert_eq!(fs::read_dir(lab.dir.join("state/review-work")).unwrap().count(), 0);
+}
+
+/// 먼저 실패한 조각이 나머지를 멈춘다: 600초를 기다리지 않고 그 조각의 실패 사유로 끝난다.
+#[tokio::test]
+async fn a_failed_part_stops_the_others_and_keeps_its_reason() {
+    let lab = Lab::new();
+    let base = lab.git(&["rev-parse", "HEAD"]).trim().to_string();
+    lab.write("docs/fail.md", 1_200);
+    lab.write("docs/hang.md", 1_200);
+    let commit = lab.commit("fail and hang");
+    let started = std::time::Instant::now();
+    let (result, used) = lab.review(&base, &commit).await;
+    let error = format!("{:#}", result.unwrap_err());
+    assert!(error.contains("검수 조각 1/2") && error.contains("인증"), "{error}");
+    assert!(!error.contains("시간"), "{error}");
+    assert!(used);
+    assert_eq!(lab.received().len(), 2);
+    assert!(started.elapsed() < std::time::Duration::from_secs(60), "{:?}", started.elapsed());
     assert_eq!(fs::read_dir(lab.dir.join("state/review-work")).unwrap().count(), 0);
 }
 
