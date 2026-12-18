@@ -19,9 +19,13 @@ for line in sys.stdin:
         response = {"thread": {"id": "t"}, "model": params["model"], "modelProvider": "aaa-review"}
     elif method == "turn/start":
         text = params["input"][0]["text"]
+        # 멈춤 kill이 쓰는 도중에 와도 기록에는 빈 파일·반쪽 글이 남지 않게, 기록 밖에서 다 쓰고 옮긴다.
+        draft = record + ".draft"
         os.makedirs(record, exist_ok=True)
-        with open(os.path.join(record, str(os.getpid())), "w", encoding="utf-8") as out:
+        os.makedirs(draft, exist_ok=True)
+        with open(os.path.join(draft, str(os.getpid())), "w", encoding="utf-8") as out:
             out.write(text)
+        os.replace(os.path.join(draft, str(os.getpid())), os.path.join(record, str(os.getpid())))
         item = {"type": "userMessage", "content": [{"type": "text", "text": text}]}
         reply({"method": "item/started", "params": {"threadId": "t", "turnId": "u", "item": item}})
         reply({"id": message["id"], "result": {"turn": {"id": "u"}}})
