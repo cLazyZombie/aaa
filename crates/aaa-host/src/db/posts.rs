@@ -239,6 +239,23 @@ impl Db {
         rows.iter().map(|d| Ok(serde_json::from_str(d)?)).collect()
     }
 
+    /// 질문 답 기록마다 (thread, 질문 ID, 보고 판, 제목), 최신부터. 본문을 풀지 않는다(자동 결정 옛 원장 채우기, `ask_index`와 같은 비용).
+    pub(crate) fn ask_question_reports(&self, project: &str) -> Result<Vec<(String, String, String, String)>> {
+        let c = self.conn.lock().unwrap();
+        let mut st = c.prepare(
+            "SELECT asks.subject, json_extract(item.value,'$.id'), json_extract(asks.data,'$.report_id'),
+                COALESCE(json_extract(asks.data,'$.title'),'')
+             FROM asks, json_each(asks.data,'$.items') AS item
+             WHERE asks.project=?1 AND asks.kind='question'
+               AND json_extract(asks.data,'$.report_id') IS NOT NULL AND json_extract(item.value,'$.id') IS NOT NULL
+             ORDER BY asks.done_ms DESC, asks.rowid DESC",
+        )?;
+        let rows = st
+            .query_map([project], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     pub(crate) fn implementation_task_answer(
         &self,
         project: &str,

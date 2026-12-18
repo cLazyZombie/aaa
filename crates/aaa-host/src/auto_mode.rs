@@ -34,10 +34,36 @@ impl Host {
     fn auto_document(&self, project: &str) -> Result<Document, ErrorBody> {
         decode(self.db.meta(&key(project)).map_err(internal)?).map_err(internal)
     }
+    /// 원장 그대로(채우기 없음, 저장 순서).
+    pub(crate) fn auto_decisions_raw(&self, project: &str) -> Result<Vec<AutoDecision>, ErrorBody> {
+        Ok(self.auto_document(project)?.decisions)
+    }
     pub(crate) fn auto_decisions(&self, project: &str) -> Result<Vec<AutoDecision>, ErrorBody> {
         let mut records = self.auto_document(project)?.decisions;
+        self.auto_fill_reports(project, &mut records)?;
         records.reverse();
         Ok(records)
+    }
+    /// 보고 판을 기록하기 전(FRONT_API 1.210 이전)의 결정은 같은 질문 ID의 답 기록에서 그때 판과 thread 제목을 채운다.
+    /// 원장은 고치지 않는다. 묶음 질문을 다 답하기 전이라 답 기록이 없으면 비워 둔다. 「답할 것」 쪽 읽기처럼 기록 본문은 풀지 않는다.
+    fn auto_fill_reports(&self, project: &str, records: &mut [AutoDecision]) -> Result<(), ErrorBody> {
+        if !records.iter().any(|d| d.report_id.is_none() && d.question.id.is_some()) {
+            return Ok(());
+        }
+        let mut found: std::collections::HashMap<(String, String), (String, String)> = Default::default();
+        for (subject, question, report, title) in self.db.ask_question_reports(project).map_err(internal)? {
+            found.entry((subject, question)).or_insert((report, title));
+        }
+        for d in records.iter_mut().filter(|d| d.report_id.is_none()) {
+            let Some(q) = d.question.id.clone() else { continue };
+            if let Some((report, title)) = found.get(&(d.subject.clone(), q)) {
+                d.report_id = Some(report.clone());
+                if d.title.is_none() && !title.is_empty() {
+                    d.title = Some(title.clone());
+                }
+            }
+        }
+        Ok(())
     }
     /// 장시간 켜 둬도 일반 질문·CLI 응답의 1MiB frame을 자동 기록이 채우지 않는다.
     pub(crate) fn auto_decision_page(
@@ -200,6 +226,9 @@ impl Host {
                 reviewed: false,
                 reconsideration: None,
                 files_base,
+                report_id: thread.report_id.clone(),
+                title: Some(thread.title.clone()),
+                review: qs.review,
             },
         )?;
         let result = self.reply_by_id_inner(project, id, choice.as_deref(), text, actor, Some(&qs.report_hash)).await;
@@ -463,6 +492,8 @@ impl Host {
         if aaa_proto::auto_question_exception(&question) {
             return Err(err(ErrorCode::Forbidden, "사용자 전용 질문은 auto-decision으로 대신할 수 없다"));
         }
+        // 질문 사본은 없다. 그때 보고 판을 가리켜 카드에서 근거를 연다.
+        let thread = self.thread_show(project, &rec.id)?;
         let decision = AutoDecision {
             id: id.into(),
             run: 0,
@@ -480,6 +511,9 @@ impl Host {
             reviewed: false,
             reconsideration: None,
             files_base: None,
+            report_id: thread.report_id,
+            title: Some(thread.title),
+            review: false,
         };
         Ok((rec, decision))
     }

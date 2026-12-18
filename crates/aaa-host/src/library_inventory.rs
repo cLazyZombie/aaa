@@ -57,10 +57,16 @@ fn disk_files(root: &Path, out: &mut Vec<(FileKey, u64)>) -> std::io::Result<()>
     Ok(())
 }
 
-/// 보고 판을 가리키는 것(답한 질문 카드, 만료·폐기 안 된 공유 링크). 진행 중 thread의 판 수 상한에서 남긴다.
-fn referenced_versions(host: &Host, project: &str, now: u64) -> Result<HashSet<String>, ErrorBody> {
+/// 보고 판을 가리키는 것(답한 질문 카드, 자동 결정 카드, 만료·폐기 안 된 공유 링크). 진행 중 thread의 판 수 상한에서 남긴다.
+pub(crate) fn referenced_versions(host: &Host, project: &str, now: u64) -> Result<HashSet<String>, ErrorBody> {
     let mut names: HashSet<String> =
         host.db.ask_list(project).map_err(internal)?.into_iter().filter_map(|a| a.report_id).collect();
+    // 자동 결정 카드의 「보고서 열기」(묶음 질문 일부만 자동 답했으면 답 기록이 아직 없다). 옛 결정의 판은 답 기록이 이미 넣었다.
+    // 원장을 읽지 못하면 이 판만 빼고 판 수 상한은 계속 지킨다.
+    match host.auto_decisions_raw(project) {
+        Ok(decisions) => names.extend(decisions.into_iter().filter_map(|d| d.report_id)),
+        Err(e) => tracing::warn!(project=%project, "판 보호를 위해 자동 결정 원장을 읽지 못했다: {}", e.message),
+    }
     names.extend(
         host.db
             .library_links(Some(project))

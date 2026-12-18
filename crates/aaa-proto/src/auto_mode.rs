@@ -25,6 +25,18 @@ pub struct AutoDecision {
     pub reviewed: bool,
     pub reconsideration: Option<String>,
     pub files_base: Option<String>,
+    /// 결정할 때 thread 보고 판(`r-NNNN`). 카드의 「보고서 열기」가 그 판을 연다. 옛 기록은 같은 질문의 답 기록에서 채운다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub report_id: Option<String>,
+    /// 결정할 때 thread 제목.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub title: Option<String>,
+    /// Questions 없는 검수 대기에 host가 만든 기본 검수 카드였다(`ThreadQuestions.review`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub review: bool,
 }
 
 /// `post user --data --topic auto-decision`의 JSON 본문.

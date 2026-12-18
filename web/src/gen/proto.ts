@@ -7,7 +7,19 @@ export type AutoDecision = { id: string, run: number, subject: string, question:
 /**
  * 답을 바꿔도 이미 실행한 작업은 host가 되돌리지 않는다. 아직 알 수 없으면 null.
  */
-reversible: boolean | null, decided_by: string, at_ms: number, outcome: string, error: string | null, reviewed: boolean, reconsideration: string | null, files_base: string | null, };
+reversible: boolean | null, decided_by: string, at_ms: number, outcome: string, error: string | null, reviewed: boolean, reconsideration: string | null, files_base: string | null,
+/**
+ * 결정할 때 thread 보고 판(`r-NNNN`). 카드의 「보고서 열기」가 그 판을 연다. 옛 기록은 같은 질문의 답 기록에서 채운다.
+ */
+report_id?: string,
+/**
+ * 결정할 때 thread 제목.
+ */
+title?: string,
+/**
+ * Questions 없는 검수 대기에 host가 만든 기본 검수 카드였다(`ThreadQuestions.review`).
+ */
+review?: boolean, };
 
 export type AutoDecisionNote = {
 /**

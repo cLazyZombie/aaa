@@ -251,7 +251,7 @@ export function AsksView({
             <TaskAttentionCard key={selection.ask.key} task={selection.ask.task} canControl={canControl}
               onAnswer={onTaskAnswer} onOpenTask={onOpenTask} onThread={onThread} />
           )}
-          {selection.kind === "auto" && <AutoDecisionCard key={selection.decision.id} decision={selection.decision} />}
+          {selection.kind === "auto" && <AutoDecisionCard key={selection.decision.id} decision={selection.decision} onThread={onThread} />}
           {selection.kind === "done" && (
             <DoneCard key={doneCardKey(selection.record)} r={selection.record} canControl={canControl && !selection.now} uploads={selection.now && uploadsBase(selection.now.project)}
               project={project} onForget={() => onForget(selection.record.id)} onZoom={setZoom} onThread={onThread}
