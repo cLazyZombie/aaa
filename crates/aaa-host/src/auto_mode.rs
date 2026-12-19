@@ -41,8 +41,40 @@ impl Host {
     pub(crate) fn auto_decisions(&self, project: &str) -> Result<Vec<AutoDecision>, ErrorBody> {
         let mut records = self.auto_document(project)?.decisions;
         self.auto_fill_reports(project, &mut records)?;
+        self.auto_fill_copies(project, &mut records);
         records.reverse();
         Ok(records)
+    }
+    /// 보고 사본 없이 저장한 옛 auto-decision post 결정에 그때 판의 보고를 `asks/<결정 ID>/report.md`로 한 번 떠 두고 그 주소를 채운다.
+    /// 원장은 고치지 않는다. 사본은 결정을 지울 때 함께 지워진다. 판 원문이 없으면 비워 둔다.
+    fn auto_fill_copies(&self, project: &str, records: &mut [AutoDecision]) {
+        if !records.iter().any(|d| d.files_base.is_none() && d.report_id.is_some()) {
+            return;
+        }
+        let Ok(dir) = self
+            .project_dir(project)
+            .inspect_err(|error| aaa_common::diagnostic::observe(error, "보고 사본 없이 카드를 보인다"))
+        else {
+            return;
+        };
+        for d in records.iter_mut().filter(|d| d.files_base.is_none()) {
+            let Some(report) = d.report_id.as_deref() else { continue };
+            if !crate::library::safe_rel(&d.id) || d.id.contains('/') || !crate::library::safe_rel(report) {
+                continue;
+            }
+            let root = dir.join("asks").join(&d.id);
+            let copy = root.join("report.md");
+            let from = dir.join("threads").join(format!("{report}.md"));
+            let made = copy.is_file()
+                || (from.is_file()
+                    && std::fs::create_dir_all(&root)
+                        .and_then(|_| std::fs::copy(&from, &copy))
+                        .inspect_err(|error| aaa_common::diagnostic::observe(error, "보고 사본 없이 카드를 보인다"))
+                        .is_ok());
+            if made {
+                d.files_base = Some(crate::asks::record_files_base(project, &d.id));
+            }
+        }
     }
     /// 보고 판을 기록하기 전(FRONT_API 1.210 이전)의 결정은 같은 질문 ID의 답 기록에서 그때 판과 thread 제목을 채운다.
     /// 원장은 고치지 않는다. 묶음 질문을 다 답하기 전이라 답 기록이 없으면 비워 둔다. 「답할 것」 쪽 읽기처럼 기록 본문은 풀지 않는다.
@@ -480,20 +512,33 @@ impl Host {
         ] {
             nonempty(value, name)?;
         }
+        let detail = note.detail.map(|d| d.trim().to_string()).filter(|d| !d.is_empty());
+        if let Some(d) = &detail {
+            nonempty(d, "자세히")?;
+        }
         let rec = self.auto_authorize_thread(project, &note.thread, actor)?;
         let question = ThreadQuestion {
             source_number: None,
             id: None,
             text: note.question,
-            body: None,
+            body: detail,
             after: None,
             choices: vec![],
         };
         if aaa_proto::auto_question_exception(&question) {
             return Err(err(ErrorCode::Forbidden, "사용자 전용 질문은 auto-decision으로 대신할 수 없다"));
         }
-        // 질문 사본은 없다. 그때 보고 판을 가리켜 카드에서 근거를 연다.
+        // 자동 답처럼 그때 thread 보고와 `detail`이 가리킨 library 파일을 떠 둔다. 카드는 이 사본의 첫 줄·요약·전체를 보인다.
         let thread = self.thread_show(project, &rec.id)?;
+        let dir = self.project_dir(project)?;
+        Self::snapshot_question_at(
+            &dir,
+            &rec.id,
+            std::slice::from_ref(&question),
+            &dir.join("asks").join(id),
+            thread.report_id.as_deref(),
+        )
+        .map_err(internal)?;
         let decision = AutoDecision {
             id: id.into(),
             run: 0,
@@ -510,7 +555,7 @@ impl Host {
             error: None,
             reviewed: false,
             reconsideration: None,
-            files_base: None,
+            files_base: Some(crate::asks::record_files_base(project, id)),
             report_id: thread.report_id,
             title: Some(thread.title),
             review: false,

@@ -25,7 +25,15 @@ export type AutoDecisionNote = {
 /**
  * auto mode가 켜진 대상 thread ID(`t-NNNN`).
  */
-thread: string, question: string, answer: string, reason: string, action: string, reversible: boolean, };
+thread: string,
+/**
+ * 카드 제목이 되는 한 줄 질문.
+ */
+question: string,
+/**
+ * 무엇을 정해야 했나(후보·범위·고를 수 있던 안). Markdown, 카드에서 질문 아래에 보인다. 없으면 제목만.
+ */
+detail?: string, answer: string, reason: string, action: string, reversible: boolean, };
 
 export type MetricCounts = { passed: number, failed: number, skipped: number, filtered: number, unit: string, };
 

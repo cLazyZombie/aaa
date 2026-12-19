@@ -81,6 +81,7 @@ function AutoDecisionReport({ d }: { d: AutoDecision }) {
   if (!base && !d.report_id) return null;
   const head = copy?.state === "ok" ? reportHead(copy.text) : null;
   return <div className="auto-report" data-testid="auto-decision-report">
+    <h4 className="auto-report-label">그때 보고{d.report_id && <> · {d.report_id}</>}</h4>
     {copy?.state === "loading" && <p className="muted" role="status">보고 사본을 읽고 있다…</p>}
     {copy?.state === "missing" && <p className="muted">그때 보고 사본이 없다</p>}
     {head && <div className="auto-report-head" data-testid="auto-decision-report-head">
@@ -113,17 +114,17 @@ export function AutoDecisionCard({ decision: d, onThread }: { decision: AutoDeci
     <div className="auto-card-head"><span className="auto-decision-label"><AutoModeIcon /> 자동 결정</span><span>{new Date(d.at_ms).toLocaleString("ko-KR")} · {d.decided_by}</span></div>
     {onThread ? <button type="button" className="linkish auto-card-where" data-testid="auto-decision-thread" onClick={() => onThread(d.subject)} title="thread 열기">{d.subject}{d.title && <> · {d.title}</>}</button>
       : <p className="auto-card-where">{d.subject}{d.title && <> · {d.title}</>}</p>}
-    <AutoDecisionReport d={d} />
     <h3>{d.question.id} {d.question.text}{d.review && <>{" "}<span className="prompt-card-tag" data-testid="auto-decision-default-review">기본 검수 카드</span></>}</h3>
     {d.question.body && <AskMarkdown base={d.files_base}>{d.question.body}</AskMarkdown>}
-    <div className="auto-choices">{d.question.choices.map((c, n) => <div key={n} className={n === d.pick ? "is-chosen" : ""}>
+    {d.question.choices.length > 0 && <div className="auto-choices">{d.question.choices.map((c, n) => <div key={n} className={n === d.pick ? "is-chosen" : ""}>
       <span>{c.letter ?? String.fromCharCode(65 + n)}</span><span>{c.label}{c.description && <small>{c.description}</small>}{c.body && <AskMarkdown base={d.files_base}>{c.body}</AskMarkdown>}</span>
       {c.recommended && <span className="badge">추천</span>}{n === d.pick && <strong>coordinator가 고름</strong>}
-    </div>)}</div>
-    {d.pick === null && <p><strong>고른 답:</strong> {d.choice}</p>}
+    </div>)}</div>}
     {d.question.after && <AskMarkdown base={d.files_base}>{d.question.after}</AskMarkdown>}
+    {d.pick === null && <div className="auto-answer" data-testid="auto-decision-answer"><strong>고른 답</strong> — {d.choice}</div>}
     <div className="auto-reason"><strong>까닭</strong> — {d.reason}</div>
     <p className="muted">진행함: {d.outcome === "pending" ? "답 전달 여부 확인 필요 · 자동 재전송 안 함" : d.outcome === "failed" ? "답 전달 실패" : d.action} · {d.reversible === null ? "되돌릴 수 있는지 coordinator 확인 필요" : d.reversible ? "되돌릴 수 있음" : "되돌릴 수 없음"}</p>
+    <AutoDecisionReport d={d} />
     {d.error && <p role="alert">{d.error}</p>}
     {d.reconsideration && <p>다시 정한 답: {d.reconsideration} · coordinator에 전달함</p>}
     {auto?.canControl && <div className="auto-card-actions">
