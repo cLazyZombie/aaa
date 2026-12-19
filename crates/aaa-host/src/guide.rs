@@ -810,7 +810,7 @@ auto mode가 켜진 thread는 사람 답을 기다리지 않고 병합(착지)�
 
 auto mode가 켜진 thread의 일반 질문은 `aaa question answer q-NNNN B --auto --reason-file <까닭 파일>`로 답한다. 까닭은 비어 있지 않은 평문이다. 이미 시도한 답은 전달이 불분명해도 다시 보내지 말고 기록·실행 상태를 확인한다. 일부 질문만 답하면 예외 질문은 열린 카드로 남는다.
 
-auto mode가 켜진 thread에 관해 coordinator가 스스로 정한 일은 `aaa post user --data --topic auto-decision --title '<질문 요약>' --body-file <JSON 파일>`로 남긴다. JSON 본문은 `{"thread":"t-NNNN","question":"질문","answer":"고른 답","reason":"판단 근거","action":"진행한 일","reversible":true}` 꼴이다. 되돌릴 수 없으면 false다. 해당 프로젝트 coordinator만 기록하며 host가 같은 자동 결정 목록에 넣는다. 자동 결정에는 외부 푸시를 보내지 않는다. 예외 질문·전체 완료의 기존 알림은 유지한다.
+auto mode가 켜진 thread에 관해 coordinator가 스스로 정한 일은 `aaa post user --data --topic auto-decision --title '<질문 요약>' --body-file <JSON 파일>`로 남긴다. JSON 본문은 `{"thread":"t-NNNN","question":"한 줄 질문","detail":"무엇을 정해야 했나","answer":"고른 답","reason":"판단 근거","action":"진행한 일","reversible":true}` 꼴이다. 사용자는 카드만 보고 다시 판단하므로 `question`은 대상과 정할 것을 함께 쓴다(예: 「앱 입력창 후보 1a2b3c4d를 main에 착지할까」). `detail`(선택, Markdown)에는 후보·기준 SHA·범위·고를 수 있던 안을 짧게 쓴다. 되돌릴 수 없으면 false다. host는 그때 thread 보고 판을 함께 떠 둔다. 해당 프로젝트 coordinator만 기록하며 host가 같은 자동 결정 목록에 넣는다. 자동 결정에는 외부 푸시를 보내지 않는다. 예외 질문·전체 완료의 기존 알림은 유지한다.
 
 사용자가 자동 결정을 다시 정하면 inbox의 새 답을 읽는다. host는 이미 실행한 작업을 되돌리지 않는다. 병합 전이면 지시를 바꾸고, 배포 뒤면 되돌림 배포를 제안하는 등 실제 상태를 확인해 처리한다. auto mode를 꺼도 이전 결정 기록과 이미 진행한 작업은 남는다.
 "#;

@@ -25,11 +25,13 @@
 .auto-choices .is-chosen { background: color-mix(in srgb, #3fb8c4 14%, transparent); border-color: #3fb8c4; }
 .auto-choices strong { background: #3fb8c4; color: #072c2d; padding: 3px 8px; border-radius: 12px; font-size: var(--fs-xs); }
 .auto-choices small { display: block; color: var(--text-dim); }
+.auto-answer { margin: 14px 0 10px; padding: 10px 16px; border-radius: 8px; background: color-mix(in srgb, #3fb8c4 14%, transparent); border: 1px solid #3fb8c4; overflow-wrap: anywhere; }
 .auto-reason { padding: 12px 16px; border-left: 3px solid #3fb8c4; background: color-mix(in srgb, #3fb8c4 8%, transparent); overflow-wrap: anywhere; }
 .auto-card-where { display: block; margin: 12px 0 0; max-width: 100%; color: var(--text-dim); font-size: var(--fs-sm); text-align: left; overflow-wrap: anywhere; }
 .auto-card button.auto-card-where { height: auto; padding: 0; border: 0; background: none; font: inherit; font-size: var(--fs-sm); cursor: pointer; }
 .auto-card button.auto-card-where:hover { color: var(--text); text-decoration: underline; }
 .auto-report { margin: 12px 0 4px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 8px; min-width: 0; overflow-wrap: anywhere; }
+.auto-report-label { margin: 0 0 8px; color: var(--text-dim); font-size: var(--fs-sm); font-weight: 600; }
 .auto-report-head > * { margin: 0 0 6px; }
 .auto-report-line { font-weight: 700; }
 .auto-report-tools { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 12px; }

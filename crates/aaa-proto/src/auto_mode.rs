@@ -45,7 +45,12 @@ pub struct AutoDecision {
 pub struct AutoDecisionNote {
     /// auto mode가 켜진 대상 thread ID(`t-NNNN`).
     pub thread: String,
+    /// 카드 제목이 되는 한 줄 질문.
     pub question: String,
+    /// 무엇을 정해야 했나(후보·범위·고를 수 있던 안). Markdown, 카드에서 질문 아래에 보인다. 없으면 제목만.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub detail: Option<String>,
     pub answer: String,
     pub reason: String,
     pub action: String,

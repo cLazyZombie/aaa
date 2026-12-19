@@ -556,6 +556,13 @@ impl Host {
         if let Some((rec, d)) = auto_decision
             && let Err(e) = self.auto_reserve(project, &rec, d)
         {
+            // 원장에 들지 않은 결정의 보고 사본은 남기지 않는다.
+            if let Ok(dir) = self.project_dir(project) {
+                aaa_common::diagnostic::ignored(
+                    std::fs::remove_dir_all(dir.join("asks").join(&id)),
+                    "정리 실패가 본 작업의 결과를 덮지 않게 한다",
+                );
+            }
             result = Some(refused(e.message));
         }
         let result = result.unwrap_or_else(|| PostResult::Accepted { id: id.clone() });

@@ -661,3 +661,75 @@ async fn old_ledger_without_report_fields_decodes_and_fills_from_answer_records(
     // 원장 자체는 고치지 않는다.
     assert!(!h.db.meta(&key("demo")).unwrap().unwrap().contains("r-0007"));
 }
+
+/// auto-decision post(착지 창 같은 coordinator 자체 결정)도 그때 thread 보고 사본과 `detail`을 남긴다. 사본 없이 저장한 옛 결정은
+/// 읽을 때 같은 판 원문에서 사본을 떠 두고 주소를 채운다(원장은 그대로, t-3168).
+#[tokio::test]
+async fn auto_decision_post_keeps_the_report_copy_and_detail_and_old_posts_refill() {
+    let (h, _lab) = coordinator_host();
+    let body = "[병합 준비됨] 후보 1a2b3c4d\n\n후보는 main 위 3커밋이다.\n";
+    make_thread(&h, "t-0001", Some("worker-pane"), "h1", body);
+    h.thread_auto_mode_set("demo", "t-0001", true, None, "local:cli").unwrap();
+    let post = |n: u32, detail: &str| {
+        let note = serde_json::json!({
+            "thread": "t-0001", "question": "후보 1a2b3c4d를 main에 착지할까", "detail": detail,
+            "answer": "착지 창 발급", "reason": "시험 통과 확인", "action": "착지 창 메시지 전송", "reversible": true
+        });
+        let mut p = input(n, &note.to_string());
+        p.topic = "auto-decision".into();
+        p.post_type = PostType::Data;
+        p.needs_user = false;
+        h.front_post("demo", p, COORD).unwrap()
+    };
+    let PostResult::Accepted { id } = post(5, "- 기준 main `5e6f7a8b`\n- 고를 수 있던 안: 발급 · 보류")
+    else {
+        panic!()
+    };
+    let PostResult::Accepted { id: blank } = post(6, "  \n") else { panic!() };
+    assert!(matches!(post(7, &"가".repeat(6000)), PostResult::Refused { .. }), "자세히는 16KiB까지");
+    // 결정 뒤 새 보고가 와도 사본은 결정할 때의 보고다.
+    let threads = h.project_dir("demo").unwrap().join("threads");
+    std::fs::write(threads.join("t-0001.md"), "[진행 중] 다음 일\n").unwrap();
+    let records = h.auto_decisions("demo").unwrap();
+    let d = records.iter().find(|d| d.id == *id).unwrap();
+    assert_eq!(d.question.body.as_deref(), Some("- 기준 main `5e6f7a8b`\n- 고를 수 있던 안: 발급 · 보류"));
+    assert_eq!(d.files_base.as_deref(), Some(format!("/api/v1/projects/demo/asks/{id}/").as_str()));
+    let asks = h.project_dir("demo").unwrap().join("asks");
+    assert_eq!(std::fs::read_to_string(asks.join(&id).join("report.md")).unwrap(), body);
+    assert_eq!(records.iter().find(|d| d.id == *blank).unwrap().question.body, None);
+
+    // 옛 꼴: 사본·주소 없이 판만 가리킨다. 판 원문이 있으면 채우고, 없거나 ID가 경로 밖이면 비워 둔다.
+    let old = |id: &str, report: &str| {
+        serde_json::json!({
+            "id": id, "run": 0, "subject": "t-0001",
+            "question": { "id": null, "text": "옛 착지", "body": null, "after": null, "choices": [] },
+            "choice": "착지 창 발급", "pick": null, "reason": "근거", "action": "착지 창 메시지 전송", "reversible": true,
+            "decided_by": "coordinator(auto)", "at_ms": 1, "outcome": "answered", "error": null, "reviewed": false,
+            "reconsideration": null, "files_base": null, "report_id": report
+        })
+    };
+    let raw = serde_json::json!({ "decisions": [old("p-00000009", "r-0009"), old("p-00000010", "r-0010"), old("../x", "r-0009")] });
+    h.db.set_meta(&key("demo"), &raw.to_string()).unwrap();
+    std::fs::write(threads.join("r-0009.md"), "[병합 준비됨] 옛 후보\n").unwrap();
+    for _ in 0..2 {
+        let records = h.auto_decisions("demo").unwrap();
+        let base = |id: &str| records.iter().find(|d| d.id == id).unwrap().files_base.clone();
+        assert_eq!(base("p-00000009").as_deref(), Some("/api/v1/projects/demo/asks/p-00000009/"));
+        assert_eq!(base("p-00000010"), None);
+        assert_eq!(base("../x"), None);
+        assert_eq!(std::fs::read_to_string(asks.join("p-00000009/report.md")).unwrap(), "[병합 준비됨] 옛 후보\n");
+    }
+    assert!(!asks.join("p-00000010").exists());
+    assert!(!h.db.meta(&key("demo")).unwrap().unwrap().contains("asks/p-00000009"), "원장은 그대로");
+    // 지우면 떠 둔 사본도 지운다.
+    h.auto_decision_forget("demo", &["p-00000009".into()], false, "local:cli").unwrap();
+    assert!(!asks.join("p-00000009").exists());
+    // post 원장 저장 실패로 번호가 다시 쓰여도 이미 원장에 있는 결정의 사본을 덮거나 지우지 않는다.
+    let next = h.db.post_next_id().unwrap();
+    let raw = serde_json::json!({ "decisions": [old(&next, "r-0009")] });
+    h.db.set_meta(&key("demo"), &raw.to_string()).unwrap();
+    std::fs::create_dir_all(asks.join(&next)).unwrap();
+    std::fs::write(asks.join(&next).join("report.md"), "그때 보고\n").unwrap();
+    assert!(matches!(post(8, "- 다시"), PostResult::Refused { .. }));
+    assert_eq!(std::fs::read_to_string(asks.join(&next).join("report.md")).unwrap(), "그때 보고\n");
+}

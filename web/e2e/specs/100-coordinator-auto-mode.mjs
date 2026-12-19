@@ -291,10 +291,60 @@ export default async function () {
       await until("검수 thread 새 보고 수집", () => aaa("thread", "show", "demo", review.id).report_hash === nextHash);
       await checkCard(desktop, null);
 
+      // 착지 창 같은 coordinator 자체 결정(t-3168): 질문·자세히·고른 답·까닭이 카드 위에, 그때 thread 보고 사본이 그 아래에 보인다.
+      // 그 thread의 옛 웹 보고서(index.html)가 아니라 결정할 때의 report.md 첫 줄이다. 새 보고가 와도 그대로다.
+      const landingReport = "[병합 준비됨] 글자 렌더 WebGL 보정 후보 1a2b3c4d\n\n후보 1a2b3c4d는 main 5e6f7a8b 위 3커밋이다. 웹 유닛·E2E와 세 OS lint를 통과했다.\n\n## 진행\n- [x] 구현\n\n## Next\n착지 창을 받는다\n";
+      fs.writeFileSync(`${reviewDir}/report.md`, landingReport);
+      const landingHash = crypto.createHash("sha256").update(landingReport).digest("hex");
+      await until("착지 후보 보고 수집", () => aaa("thread", "show", "demo", review.id).report_hash === landingHash);
+      const landingVersion = aaa("thread", "show", "demo", review.id).report_id;
+      const note = (question, extra = {}) => {
+        fs.writeFileSync(`${root}/auto-landing.json`, JSON.stringify({ thread: review.id, question, answer: "착지 창 발급(main만)", reason: "사용자 q-0001 1A 범위. 시험 건너뛰기·사라진 함수 없음을 확인했다.", action: "착지 창 메시지 전송", reversible: true, ...extra }));
+        return run(["post", "user", "--data", "--topic", "auto-decision", "--title", question, "--body-file", `${root}/auto-landing.json`]);
+      };
+      const landingQuestion = "글자 렌더 후보 1a2b3c4d를 main에 착지할까";
+      assert.equal((await note(landingQuestion, { detail: "- 후보 `1a2b3c4d`, 기준 main `5e6f7a8b`, 3커밋\n- 고를 수 있던 안: 착지 창 발급 · 보류" })).state, "accepted");
+      assert.equal((await note("옛 꼴 착지 결정")).state, "accepted");
+      const landing = (await call(desktop, { op: "asks" })).ok.auto_decisions.find(d => d.question.text === landingQuestion);
+      assert.equal(landing.report_id, landingVersion);
+      assert.match(landing.question.body, /기준 main `5e6f7a8b`/);
+      assert.equal(await desktop.evaluate(async url => (await fetch(url)).text(), `${landing.files_base}report.md`), landingReport);
+      // 사본 없이 저장한 옛 결정(t-3168 이전): 원장의 files_base를 비우고 사본을 지워도 읽을 때 그 판의 보고를 다시 떠 둔다
+      const old = (await call(desktop, { op: "asks" })).ok.auto_decisions.find(d => d.question.text === "옛 꼴 착지 결정");
+      const ledger = new DatabaseSync(`${root}/s/host/host.db`);
+      try {
+        const doc = JSON.parse(ledger.prepare("SELECT value FROM meta WHERE key='auto-mode:demo'").get().value);
+        for (const d of doc.decisions) if (d.id === old.id) d.files_base = null;
+        ledger.prepare("UPDATE meta SET value=? WHERE key='auto-mode:demo'").run(JSON.stringify(doc));
+      } finally { ledger.close(); }
+      fs.rmSync(`${root}/projects/demo/asks/${old.id}`, { recursive: true });
+      const refilled = (await call(desktop, { op: "asks" })).ok.auto_decisions.find(d => d.id === old.id);
+      assert.equal(refilled.files_base, landing.files_base.replace(landing.id, old.id));
+      assert.equal(fs.readFileSync(`${root}/projects/demo/asks/${old.id}/report.md`, "utf8"), landingReport);
+      fs.writeFileSync(`${reviewDir}/report.md`, nextReport.replace("스크롤", "착지 뒤"));
+      await until("착지 뒤 새 보고 수집", () => aaa("thread", "show", "demo", review.id).report_hash !== landingHash);
+      const checkLanding = async (p, name) => {
+        await p.evaluate(id => { location.hash = `ask=a:${id}`; }, landing.id);
+        const card = p.getByTestId("auto-decision-card");
+        await card.getByRole("heading", { name: landingQuestion }).waitFor();
+        await card.getByText("고를 수 있던 안: 착지 창 발급 · 보류").waitFor();
+        await card.getByTestId("auto-decision-answer").getByText("착지 창 발급(main만)").waitFor();
+        await card.getByTestId("auto-decision-report-head").getByText("[병합 준비됨] 글자 렌더 WebGL 보정 후보 1a2b3c4d").waitFor();
+        // 질문·답이 근거 보고보다 위에 있다
+        assert.ok(await card.evaluate(c => c.querySelector("h3").getBoundingClientRect().top < c.querySelector('[data-testid="auto-decision-report"]').getBoundingClientRect().top));
+        if (name) await shot(p, `100-auto-decision-landing-${name}`);
+      };
+      await checkLanding(desktop, "1280");
+      await checkLanding(mirror, "390");
+      const iphone = await webkit.launch({ headless: true });
+      try {
+        await checkLanding((await pairPage(iphone, aaa("web", "pair").code, { width: 390, height: 844 }, { serviceWorkers: "block" })).page, "390-webkit");
+      } finally { await iphone.close(); }
+
       // 끄면 자동 답 거부, 이전 기록은 보존
       aaa("thread", "auto-mode", threadId, "off");
       assert.equal(aaa("thread", "show", "demo", threadId).auto_mode ?? false, false);
-      assert.equal((await call(desktop, { op: "asks" })).ok.auto_decisions.length, 3);
+      assert.equal((await call(desktop, { op: "asks" })).ok.auto_decisions.length, 5);
 
       // 모두 지우기가 두 기기에서 함께 빠진다
       await desktop.getByTestId("asks-auto-forget-all").click();
