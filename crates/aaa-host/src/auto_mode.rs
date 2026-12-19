@@ -65,15 +65,35 @@ impl Host {
             let root = dir.join("asks").join(&d.id);
             let copy = root.join("report.md");
             let from = dir.join("threads").join(format!("{report}.md"));
-            let made = copy.is_file()
-                || (from.is_file()
-                    && std::fs::create_dir_all(&root)
-                        .and_then(|_| std::fs::copy(&from, &copy))
-                        .inspect_err(|error| aaa_common::diagnostic::observe(error, "보고 사본 없이 카드를 보인다"))
-                        .is_ok());
-            if made {
+            if copy.is_file() {
                 d.files_base = Some(crate::asks::record_files_base(project, &d.id));
+                continue;
             }
+            if !from.is_file() {
+                continue;
+            }
+            // 다른 읽기가 반쯤 쓴 사본을 보지 않게 임시 파일에 쓰고 이름을 바꾼다.
+            let part = root.join(format!(".report.md.{}", aaa_common::util::new_id()));
+            let made = std::fs::create_dir_all(&root)
+                .and_then(|_| std::fs::copy(&from, &part))
+                .and_then(|_| std::fs::rename(&part, &copy))
+                .inspect_err(|error| aaa_common::diagnostic::observe(error, "보고 사본 없이 카드를 보인다"));
+            if made.is_err() {
+                aaa_common::diagnostic::ignored(
+                    std::fs::remove_file(&part),
+                    "정리 실패가 본 작업의 결과를 덮지 않게 한다",
+                );
+                continue;
+            }
+            // 읽는 사이 결정이 지워졌으면(지우기·보존 기간 정리) 되살린 사본을 남기지 않는다.
+            if !self.auto_document(project).is_ok_and(|doc| doc.decisions.iter().any(|r| r.id == d.id)) {
+                aaa_common::diagnostic::ignored(
+                    std::fs::remove_dir_all(&root),
+                    "정리 실패가 본 작업의 결과를 덮지 않게 한다",
+                );
+                continue;
+            }
+            d.files_base = Some(crate::asks::record_files_base(project, &d.id));
         }
     }
     /// 보고 판을 기록하기 전(FRONT_API 1.210 이전)의 결정은 같은 질문 ID의 답 기록에서 그때 판과 thread 제목을 채운다.
@@ -530,15 +550,26 @@ impl Host {
         }
         // 자동 답처럼 그때 thread 보고와 `detail`이 가리킨 library 파일을 떠 둔다. 카드는 이 사본의 첫 줄·요약·전체를 보인다.
         let thread = self.thread_show(project, &rec.id)?;
+        // post 원장 저장이 실패한 번호는 다시 쓰일 수 있다. 이미 원장에 있는 결정의 사본을 덮거나 지우지 않게 먼저 거절한다.
+        let doc = self.auto_document(project)?;
+        if doc.decisions.iter().any(|d| d.id == id) || doc.forgotten.iter().any(|f| f == id) {
+            return Err(err(ErrorCode::BadRequest, "이미 자동 결정 원장에 있는 번호다. 기록을 확인한다"));
+        }
         let dir = self.project_dir(project)?;
-        Self::snapshot_question_at(
+        let root = dir.join("asks").join(id);
+        if let Err(e) = Self::snapshot_question_at(
             &dir,
             &rec.id,
             std::slice::from_ref(&question),
-            &dir.join("asks").join(id),
+            &root,
             thread.report_id.as_deref(),
-        )
-        .map_err(internal)?;
+        ) {
+            aaa_common::diagnostic::ignored(
+                std::fs::remove_dir_all(&root),
+                "정리 실패가 본 작업의 결과를 덮지 않게 한다",
+            );
+            return Err(internal(e));
+        }
         let decision = AutoDecision {
             id: id.into(),
             run: 0,

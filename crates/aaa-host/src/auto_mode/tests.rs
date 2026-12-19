@@ -724,4 +724,12 @@ async fn auto_decision_post_keeps_the_report_copy_and_detail_and_old_posts_refil
     // 지우면 떠 둔 사본도 지운다.
     h.auto_decision_forget("demo", &["p-00000009".into()], false, "local:cli").unwrap();
     assert!(!asks.join("p-00000009").exists());
+    // post 원장 저장 실패로 번호가 다시 쓰여도 이미 원장에 있는 결정의 사본을 덮거나 지우지 않는다.
+    let next = h.db.post_next_id().unwrap();
+    let raw = serde_json::json!({ "decisions": [old(&next, "r-0009")] });
+    h.db.set_meta(&key("demo"), &raw.to_string()).unwrap();
+    std::fs::create_dir_all(asks.join(&next)).unwrap();
+    std::fs::write(asks.join(&next).join("report.md"), "그때 보고\n").unwrap();
+    assert!(matches!(post(8, "- 다시"), PostResult::Refused { .. }));
+    assert_eq!(std::fs::read_to_string(asks.join(&next).join("report.md")).unwrap(), "그때 보고\n");
 }
