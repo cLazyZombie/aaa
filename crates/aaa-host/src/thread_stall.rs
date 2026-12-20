@@ -88,8 +88,9 @@ fn diagnostic_line(line: &str) -> bool {
         .any(|prefix| lower.starts_with(prefix))
 }
 
-/// 보고를 갱신하며 작업하는 thread와 아직 첫 결과가 없는 thread만 감시한다.
-fn eligible(r: &ThreadRec, a: &AgentStatus, group: ThreadGroup, attention: bool) -> bool {
+/// 보고를 갱신하며 작업하는 thread와 아직 첫 결과가 없는 thread만 감시한다. 다시 띄운 세션은 한 턴도 돌지 않아
+/// Started로 남고 앞 `[진행 중]` 보고 때문에 검토 대기로 보일 수 있다: 이 세션의 진행 보고가 없으면 함께 감시한다.
+fn eligible(r: &ThreadRec, a: &AgentStatus, group: ThreadGroup, attention: bool, in_progress: bool) -> bool {
     r.status == aaa_proto::ThreadStatus::Open
         && r.role == Role::Worker
         && !r.chat_only()
@@ -100,7 +101,7 @@ fn eligible(r: &ThreadRec, a: &AgentStatus, group: ThreadGroup, attention: bool)
         && r.report_stage.is_none()
         && r.questions.is_empty()
         && r.question_warning.is_none()
-        && a.activity == AgentActivity::Idle
+        && matches!(a.activity, AgentActivity::Idle | AgentActivity::Started)
         && matches!(a.harness.as_str(), "claude" | "codex")
         && a.percent != Some(100)
         && a.progress.as_deref() != Some(crate::orch::WAITING)
@@ -110,7 +111,10 @@ fn eligible(r: &ThreadRec, a: &AgentStatus, group: ThreadGroup, attention: bool)
         && !a.compacting
         && (group == ThreadGroup::Working
             || r.report_hash.is_none()
-            || (a.progress_at_ms.is_some() && group == ThreadGroup::Idle))
+            || (a.progress_at_ms.is_some() && group == ThreadGroup::Idle)
+            || (in_progress
+                && a.progress_at_ms.is_none()
+                && matches!(group, ThreadGroup::Idle | ThreadGroup::ReadyForReview)))
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -267,7 +271,8 @@ impl Host {
     fn stall_candidate(&self, r: &ThreadRec, a: &AgentStatus, group: ThreadGroup) -> bool {
         let report = self.verified_report(r);
         let attention = report.as_deref().and_then(report_mark::attention).is_some();
-        eligible(r, a, group, attention)
+        let in_progress = report.as_deref().and_then(report_mark::marker) == Some("[진행 중]");
+        eligible(r, a, group, attention, in_progress)
             && !report.is_some_and(|text| {
                 self.waiting_for_landing_close(r, a, &text)
                     || self
@@ -380,8 +385,10 @@ impl Host {
                     let tail = tail.into_iter().rev().map(|l| l.trim()).collect::<Vec<_>>().join(" | ");
                     // inbox에도 기존 인증 가리기를 적용한다. 원문을 지시로 보내지 않는다.
                     let tail: String = aaa_common::redact::text(&tail).chars().take(600).collect();
+                    // 다시 띄운 뒤 첫 턴이 없는 세션은 started로 남는다
+                    let state = if a.activity == AgentActivity::Started { "started(첫 턴 없음)" } else { "idle" };
                     summary = format!(
-                        "{}: agent idle이 {}초 이상 지속됐다; 마지막 화면(자료): {tail}",
+                        "{}: agent {state}이 {}초 이상 지속됐다; 마지막 화면(자료): {tail}",
                         crate::transitions::label(&r),
                         self.cfg.projects.thread_stall_secs
                     );
@@ -493,13 +500,16 @@ mod tests {
     fn candidate_table() {
         let base = rec();
         let a = agent();
-        assert!(eligible(&base, &a, ThreadGroup::Working, false));
-        assert!(eligible(&base, &a, ThreadGroup::Idle, false), "첫 결과 없이 TTL이 지나도 감시한다");
-        assert!(!eligible(&base, &a, ThreadGroup::Working, true), "완료·검수·결정 보고");
+        assert!(eligible(&base, &a, ThreadGroup::Working, false, false));
+        assert!(eligible(&base, &a, ThreadGroup::Idle, false, false), "첫 결과 없이 TTL이 지나도 감시한다");
+        assert!(!eligible(&base, &a, ThreadGroup::Working, true, false), "완료·검수·결정 보고");
+        let mut first = a.clone();
+        first.activity = AgentActivity::Started;
+        assert!(eligible(&base, &first, ThreadGroup::Idle, false, false), "brief를 받고도 첫 턴이 없는 새 시작");
         for activity in [AgentActivity::Working, AgentActivity::Question, AgentActivity::Error, AgentActivity::Exited] {
             let mut a = a.clone();
             a.activity = activity;
-            assert!(!eligible(&base, &a, ThreadGroup::Working, false), "{activity:?}");
+            assert!(!eligible(&base, &a, ThreadGroup::Working, false, false), "{activity:?}");
         }
         let mut variants = Vec::new();
         let mut bg = a.clone();
@@ -518,18 +528,45 @@ mod tests {
         compact.compacting = true;
         variants.push(compact);
         for a in variants {
-            assert!(!eligible(&base, &a, ThreadGroup::Working, false));
+            assert!(!eligible(&base, &a, ThreadGroup::Working, false, false));
         }
         for status in
             [aaa_proto::ThreadStatus::Parked, aaa_proto::ThreadStatus::Resolved, aaa_proto::ThreadStatus::Starting]
         {
             let mut r = base.clone();
             r.status = status;
-            assert!(!eligible(&r, &a, ThreadGroup::Working, false));
+            assert!(!eligible(&r, &a, ThreadGroup::Working, false, false));
         }
         let mut r = base.clone();
         r.report_stage = Some(aaa_proto::ThreadStage::MergeReady);
-        assert!(!eligible(&r, &a, ThreadGroup::Working, false));
+        assert!(!eligible(&r, &a, ThreadGroup::Working, false, false));
+
+        // 다시 띄운 세션: 앞 `[진행 중]` 보고 때문에 검토 대기·쉼으로 보여도 이 세션에 진행 보고가 없으면 감시한다
+        let mut reported = base.clone();
+        reported.report_hash = Some("앞 보고".into());
+        let mut fresh = a.clone();
+        fresh.activity = AgentActivity::Started;
+        fresh.percent = None;
+        fresh.progress = None;
+        fresh.progress_at_ms = None;
+        for group in [ThreadGroup::ReadyForReview, ThreadGroup::Idle] {
+            assert!(eligible(&reported, &fresh, group, false, true), "{group:?}");
+            let mut idle = fresh.clone();
+            idle.activity = AgentActivity::Idle;
+            assert!(eligible(&reported, &idle, group, false, true), "{group:?} idle");
+            assert!(!eligible(&reported, &fresh, group, false, false), "진행 중이 아닌 보고는 끝난 일이다");
+            assert!(!eligible(&reported, &fresh, group, true, true), "결정·검수·완료 보고");
+        }
+        assert!(!eligible(&reported, &a, ThreadGroup::ReadyForReview, false, true), "이 세션의 진행 보고는 기존 규칙");
+        let mut asked = reported.clone();
+        asked.questions = vec![serde_json::from_value(serde_json::json!({"text":"질문", "choices":[]})).unwrap()];
+        assert!(!eligible(&asked, &fresh, ThreadGroup::ReadyForReview, false, true), "열린 질문");
+        let mut landing = reported.clone();
+        landing.report_stage = Some(aaa_proto::ThreadStage::Landing);
+        assert!(!eligible(&landing, &fresh, ThreadGroup::ReadyForReview, false, true), "착지");
+        let mut briefing = reported.clone();
+        briefing.brief = BriefState::Pending;
+        assert!(!eligible(&briefing, &fresh, ThreadGroup::Working, false, true), "이어서 진행 전달 중");
     }
 
     #[test]
@@ -771,5 +808,143 @@ mod runtime_tests {
         let _ = fake.await;
         drop(h);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 다시 띄운 세션(Started·이 세션의 진행 보고 없음)과 앞 `[진행 중]` 보고: 한 번 알리고, 사람을 기다리는 보고·
+    /// 열린 질문·착지 중이면 알리지 않는다. 시각은 주입한다.
+    #[tokio::test]
+    async fn restarted_session_without_a_turn_is_watched_once_and_waits_are_quiet() {
+        use sha2::Digest;
+        for harness in ["claude", "codex"] {
+            let root = std::env::temp_dir().join(format!("aaa-stall-restart-{}", aaa_common::util::new_id()));
+            let mut cfg = aaa_config::HostConfig::default();
+            cfg.notify.web_push = false;
+            cfg.projects.root = root.join("projects").display().to_string();
+            let h = Host::open(cfg, root.join("host")).unwrap();
+            h.project_create("p", Default::default(), "test").unwrap();
+            h.db.upsert_machine("m", "mac-a", None, true).unwrap();
+            let report = |text: &str| {
+                let path = h.project_dir("p").unwrap().join("threads").join("t-0001.md");
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, text).unwrap();
+                hex::encode(sha2::Sha256::digest(text.as_bytes()))
+            };
+            let mut r = super::tests::rec();
+            r.last_group = Some(ThreadGroup::Working);
+            r.report_hash = Some(report("[진행 중] 구현 중\n\n## 진행\n- [~] 구현\n"));
+            h.db.thread_import("p", &r.id, "open", &serde_json::to_string(&r).unwrap()).unwrap();
+            h.on_session(
+                "m",
+                SessionInfo {
+                    responsibility: None,
+                    id: "s".into(),
+                    name: harness.into(),
+                    argv: vec![harness.into()],
+                    cwd: None,
+                    pid: None,
+                    started_at_ms: 0,
+                    boot_id: "b".into(),
+                    cols: 80,
+                    rows: 24,
+                    state: SessionState::Running,
+                    role: None,
+                    label: None,
+                    harness: Some(harness.into()),
+                },
+                false,
+            );
+            let (writer, _reader) = tokio::io::duplex(65536);
+            let conn = crate::AgentConn::new(spawn_writer(writer, aaa_proto::MAX_FRAME), 1);
+            h.inner.lock().unwrap().machines.insert(
+                "m".into(),
+                crate::MachineRt {
+                    name: "mac-a".into(),
+                    local: true,
+                    os: None,
+                    boot_id: None,
+                    dev_mode: true,
+                    conn: Some(conn),
+                    last_seen_ms: None,
+                    health: None,
+                    health_sent: None,
+                    features: vec![],
+                    identity: None,
+                    agent_pid: None,
+                    colors: None,
+                    build: Default::default(),
+                },
+            );
+            let mut a = super::tests::agent();
+            a.harness = harness.into();
+            a.activity = AgentActivity::Started;
+            a.percent = None;
+            a.progress = None;
+            a.progress_at_ms = None;
+            h.inner.lock().unwrap().panes.get_mut("s").unwrap().agent = Some(a);
+            let prompt = if harness == "codex" { "› " } else { "──────\n❯ \n──────" };
+            let screen = format!("이어 붙인 대화\n{prompt}");
+            h.on_subscribed(
+                "s",
+                Some(Snapshot {
+                    compression: None,
+                    session: "s".into(),
+                    offset: 0,
+                    cols: 80,
+                    rows: 24,
+                    replay: B64(screen.replace('\n', "\r\n").into_bytes()),
+                    history_more: false,
+                }),
+                0,
+            );
+            let rec = h.load("p", "t-0001").unwrap();
+            assert_eq!(h.thread_view(&rec).group, ThreadGroup::ReadyForReview, "{harness}: 앞 보고 때문에 검토 대기");
+            let stalled = || {
+                h.db.inbox_list(Some("p"), false)
+                    .unwrap()
+                    .into_iter()
+                    .filter(|i| i.event == "thread stalled")
+                    .map(|i| i.summary)
+                    .collect::<Vec<_>>()
+            };
+            let now = h.started_ms;
+            h.thread_stall_pass_at("p", now).await;
+            h.thread_stall_pass_at("p", now + 89_999).await;
+            assert!(stalled().is_empty(), "{harness}");
+            h.thread_stall_pass_at("p", now + 90_000).await;
+            let items = stalled();
+            assert_eq!(items.len(), 1, "{harness}: {items:?}");
+            assert!(items[0].contains("agent started(첫 턴 없음)이 90초"), "{harness}: {items:?}");
+            h.thread_stall_pass_at("p", now + 200_000).await;
+            assert_eq!(stalled().len(), 1, "{harness}: 같은 멈춤은 한 번");
+
+            // 사람을 기다리는 보고·열린 질문·착지 중이면 시간이 지나도 알리지 않는다
+            type Wait = (&'static str, fn(&mut ThreadRec));
+            let waits: [Wait; 3] = [
+                ("[결정 필요] 질문 1개: 고를 것\n", |_| {}),
+                ("[진행 중] 구현 중\n", |r| {
+                    r.questions =
+                        vec![serde_json::from_value(serde_json::json!({"text":"질문", "choices":[]})).unwrap()]
+                }),
+                ("[진행 중] 구현 중\n", |r| r.report_stage = Some(aaa_proto::ThreadStage::Landing)),
+            ];
+            let mut at = now + 300_000;
+            for (text, change) in waits {
+                let hash = report(text);
+                h.update_rec("p", "t-0001", |r| {
+                    r.report_hash = Some(hash.clone());
+                    r.questions.clear();
+                    r.report_stage = None;
+                    change(r);
+                })
+                .unwrap();
+                h.thread_stall_pass_at("p", at).await;
+                h.thread_stall_pass_at("p", at + 90_000).await;
+                h.thread_stall_pass_at("p", at + 180_000).await;
+                assert_eq!(stalled().len(), 1, "{harness}: {text}");
+                at += 300_000;
+            }
+            drop(h);
+            std::fs::remove_dir_all(root).unwrap();
+        }
     }
 }

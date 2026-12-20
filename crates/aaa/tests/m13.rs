@@ -41,6 +41,8 @@ mod repo_clone;
 mod report_events;
 #[path = "m13/resolve_followups.rs"]
 mod resolve_followups;
+#[path = "m13/restart_resume.rs"]
+mod restart_resume;
 #[path = "m13/review.rs"]
 mod review;
 #[path = "m13/secret_k0.rs"]
