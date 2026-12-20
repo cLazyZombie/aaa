@@ -1,3 +1,4 @@
+- t-3173 [재시작으로 이은 대화의 이어서 진행과 첫 턴 없는 세션 멈춤 알림 검증](testing-restart-resume-t-3173.md)
 - t-3117 [큰 diff 검수 조각 검증](testing-review-big-diff-t-3117.md)
 - t-3168 [자동 결정 카드 질문·근거 검증](testing-auto-decision-question-t-3168.md)
 - t-3114 [자동 결정 카드의 그때 보고 근거 검증](testing-auto-decision-evidence-t-3114.md)

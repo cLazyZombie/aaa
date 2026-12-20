@@ -367,6 +367,15 @@ impl Host {
             }
             Some(p)
         };
+        // 끊긴 턴: 옛 pane이 일하던 중(또는 확인창)이었다. 이은 대화는 한 턴도 돌지 않고 입력을 기다리므로, 띄운 뒤
+        // 「이어서 진행」 한 줄을 brief 경로로 보낸다. 보류 해제는 자기 줄을, 구현 결정은 카드 답을 보낸다.
+        let cut_turn = (resume
+            && unpark.is_none()
+            && rec.brief == BriefState::Delivered
+            && profile_change.as_ref().is_none_or(|r| r.card_restart.is_none()))
+        .then(|| rec.pane.as_deref().and_then(|p| self.pane_agent(p)))
+        .flatten()
+        .filter(|a| matches!(a.activity, AgentActivity::Working | AgentActivity::Question));
         let plan = restart_plan(&rec, resume, running && profile_change.is_none(), unpark.is_some())?;
         let with_handoff = |task: String| match unpark.filter(|t| !t.is_empty()) {
             Some(extra) => format!("{}\n\n{extra}", task.trim_end()),
@@ -530,7 +539,16 @@ impl Host {
             let detail =
                 if resume { "resume".to_string() } else { format!("새 대화·brief 다시 씀{profile_note}") };
             self.flow(&rec, "thread_restarted", None, detail);
-            if !resume {
+            if let Some(agent) = cut_turn.as_ref().filter(|_| resume) {
+                let line = resume_line(&rec, agent, profile_change.as_ref().map(|r| &r.change));
+                rec = self.update_rec(project, id, |r| {
+                    r.brief = BriefState::Pending;
+                    r.brief_attempts = 0;
+                    r.brief_line = Some(line.clone());
+                })?;
+                self.flow(&rec, "thread_resume_prompt", None, line);
+            }
+            if !resume || cut_turn.is_some() {
                 self.spawn_brief(project, id);
             }
             Ok(Some(self.thread_view(&rec)))
@@ -656,6 +674,36 @@ fn record_profile_change(rec: &mut ThreadRec, profile: &ProfileRestart) {
         rec.task_id.clone_from(&task.id);
     }
     rec.profile_changes.push(profile.change.clone());
+}
+
+/// 끊긴 턴을 이은 대화에 칠 한 줄. brief.rs가 이 줄이 화면에 보이는지로 받았는지 보므로 줄바꿈 없이 짧게 쓴다.
+/// 끊긴 지점은 옛 pane의 마지막 진행 보고, 작업은 thread 제목이다.
+pub(super) fn resume_line(
+    rec: &ThreadRec,
+    agent: &AgentStatus,
+    change: Option<&aaa_proto::ThreadProfileChange>,
+) -> String {
+    let clip = |text: &str, max: usize| {
+        let plain = text.split(|c: char| c.is_whitespace() || c.is_control()).filter(|w| !w.is_empty());
+        let plain = plain.collect::<Vec<_>>().join(" ");
+        let mut out: String = plain.chars().take(max).collect();
+        if plain.chars().count() > max {
+            out.push('…');
+        }
+        out
+    };
+    let model = change.map(|c| format!("(모델 {} → {})", clip(&c.before, 24), clip(&c.after, 24))).unwrap_or_default();
+    let progress = agent.progress.as_deref().filter(|p| !p.trim().is_empty() && *p != WAITING).map(|p| clip(p, 30));
+    let at = match (progress, agent.percent) {
+        (Some(p), Some(n)) => format!("「{p} {n}%」에서"),
+        (Some(p), None) => format!("「{p}」에서"),
+        (None, _) => "작업 중에".into(),
+    };
+    format!(
+        "aaa: {}를 다시 띄워 대화를 이었다{model}. 앞 턴이 {at} 끊겼다. 할 일 「{}」을 끊긴 곳부터 이어서 진행하라.",
+        rec.id,
+        clip(&rec.title, 40)
+    )
 }
 
 fn resume_argv(launch: &aaa_proto::Launch, key: Option<&str>) -> Result<Vec<String>, ErrorBody> {
