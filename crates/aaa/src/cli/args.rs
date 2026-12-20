@@ -556,6 +556,18 @@ pub(super) enum ArtifactCmd {
         #[arg(last = true, required = true)]
         command: Vec<std::ffi::OsString>,
     },
+    /// 이 작업 칸의 등록 산출물과 상태(실행 중·보고 대기·정리 후보)를 본다
+    #[command(alias = "ls")]
+    List,
+    /// 이 작업 칸의 등록 산출물을 지운다. library 결과 파일과 실행 중인 것은 건드리지 않는다
+    Discard {
+        /// `aaa artifact list`의 ID
+        #[arg(required_unless_present = "stale", conflicts_with = "stale")]
+        ids: Vec<String>,
+        /// 실행 중·「보고 대기」를 뺀 정리 후보를 모두 지운다
+        #[arg(long)]
+        stale: bool,
+    },
 }
 
 #[derive(clap::Subcommand)]

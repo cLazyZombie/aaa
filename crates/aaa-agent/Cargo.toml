@@ -21,6 +21,7 @@ futures-util.workspace = true
 hex.workspace = true
 rand.workspace = true
 tracing.workspace = true
+ulid.workspace = true
 tokio-rustls.workspace = true
 sha2.workspace = true
 regex.workspace = true

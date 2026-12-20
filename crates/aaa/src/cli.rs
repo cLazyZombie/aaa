@@ -187,6 +187,32 @@ fn verify_exit(status: std::process::ExitStatus) -> u8 {
     status.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(1)
 }
 
+fn print_artifacts(list: &aaa_agent::ArtifactList, json: bool) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string(list)?);
+        return Ok(());
+    }
+    let count = |state: &str| list.entries.iter().filter(|e| e.state == state).count();
+    println!(
+        "등록 {}/{} · 실행 중 {} · {} {} · 정리 후보 {}",
+        list.count,
+        list.limit,
+        count(aaa_agent::STATE_RUNNING),
+        aaa_agent::STATE_PENDING,
+        count(aaa_agent::STATE_PENDING),
+        list.entries.iter().filter(|e| e.stale).count()
+    );
+    let now = aaa_common::util::now_ms();
+    for e in &list.entries {
+        let age = e.created_at_ms.map(|ms| format!("{}분 전", now.saturating_sub(ms) / 60_000)).unwrap_or_default();
+        let bytes = e.bytes.map(|b| format!("{:.1}MB", b as f64 / 1e6)).unwrap_or_default();
+        let mark = if e.stale { "*" } else { " " };
+        let reason = e.reason.as_deref().map(|r| format!(" · {r}")).unwrap_or_default();
+        println!("{mark} {}\t{}\t{}\t{}\t{bytes}\t{age}{reason}", e.id, e.kind, e.state, e.target);
+    }
+    Ok(())
+}
+
 fn run(cli: Cli) -> Result<ExitCode> {
     let json = cli.json;
     match cli.cmd {
@@ -195,6 +221,28 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 ArtifactCmd::Capture { output, command } => aaa_agent::capture(&output, &command)?,
                 ArtifactCmd::Verify { revision, command } => {
                     return Ok(ExitCode::from(verify_exit(aaa_agent::verify_workspace(&revision, &command, json)?)));
+                }
+                ArtifactCmd::List => print_artifacts(&aaa_agent::list_artifacts()?, json)?,
+                ArtifactCmd::Discard { ids, stale } => {
+                    let done = aaa_agent::discard_artifacts(&ids, stale)?;
+                    let left = aaa_agent::list_artifacts()?;
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::json!({"discarded": done, "count": left.count, "limit": left.limit})
+                        );
+                    } else {
+                        for row in &done {
+                            match &row.error {
+                                None => println!("정리 {} {}", row.id, row.target),
+                                Some(e) => println!("남김 {} {}: {e}", row.id, row.target),
+                            }
+                        }
+                        println!("등록 {}/{}", left.count, left.limit);
+                    }
+                    if done.iter().any(|row| row.error.is_some()) {
+                        return Ok(ExitCode::FAILURE);
+                    }
                 }
             }
             Ok(ExitCode::SUCCESS)

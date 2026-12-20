@@ -9,6 +9,10 @@ use std::{ffi::OsString, io, process::Command};
 
 pub(super) const AREA: &str = ".aaa-artifacts";
 const NOTE: &str = "record.json";
+/// 촬영·검증 실행기가 끝날 때까지 쥐는 잠금. 회수·정리는 이 잠금을 얻지 못하면 그 산출물을 건드리지 않는다.
+const LOCK: &str = "run.lock";
+/// 한 작업 칸에 동시에 둘 수 있는 등록 산출물 수.
+const LIMIT: usize = 256;
 pub(super) const GUARD: &str = ".artifact-guard";
 const RAW: &str = "raw";
 const DELIVERY: &str = "delivery";
@@ -42,9 +46,45 @@ fn slot_owner(data: &Path) -> Result<String> {
     crate::journal::read::<String>(&parent.join(".owner"))?.context("전용 임시 폴더 소유 기록이 없다")
 }
 
-fn register(work: Work) -> Result<(PathBuf, Artifact)> {
+/// 실행기가 쥔 잠금. 정상이든 실패든 실행기가 끝나면 잠금 파일도 지운다(갑자기 죽어 남은 파일은 회수가 지운다).
+struct RunLock {
+    file: Option<fs::File>,
+    path: PathBuf,
+}
+
+impl Drop for RunLock {
+    fn drop(&mut self) {
+        drop(self.file.take());
+        if let Err(e) = fs::remove_file(&self.path)
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            eprintln!("산출물 실행 잠금 정리 보류: {e}");
+        }
+    }
+}
+
+/// 실행 중인 산출물이면 `None`. 잠금 파일이 없으면(옛 판·끝난 실행) 빈 잠금을 돌려준다.
+fn hold(path: &Path) -> Result<Option<Option<fs::File>>> {
+    let file = match fs::File::open(path.join(LOCK)) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Some(None)),
+        Err(e) => return Err(e).context("산출물 실행 잠금 확인"),
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(Some(Some(file))),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(e)) => Err(e).context("산출물 실행 잠금 확인"),
+    }
+}
+
+fn thread_data() -> Result<(PathBuf, String)> {
     let data = std::env::var_os(ENV).map(PathBuf::from).context("작업 세션의 AAA_THREAD_TMP가 필요하다")?;
     let owner = slot_owner(&data)?;
+    Ok((data, owner))
+}
+
+fn register(work: Work) -> Result<(PathBuf, Artifact, RunLock)> {
+    let (data, owner) = thread_data()?;
     // 구판은 슬롯 직계의 모르는 항목을 발견하면 슬롯 전체를 남긴다.
     let guard = data.parent().context("전용 임시 폴더의 부모가 없다")?.join(GUARD);
     crate::journal::write(&guard, &owner)?;
@@ -53,12 +93,21 @@ fn register(work: Work) -> Result<(PathBuf, Artifact)> {
         aaa_common::util::ensure_private_dir(&area)?;
     }
     on_work_volume(&area, &data)?;
-    ensure!(fs::read_dir(&area)?.take(256).count() < 256, "미정리 산출물 256개 상한");
+    ensure!(
+        fs::read_dir(&area)?.take(LIMIT).count() < LIMIT,
+        "미정리 산출물 {LIMIT}개 상한: `aaa artifact list`로 상태를 보고, 「보고 대기」는 report.md를 갱신하고 \
+         필요 없는 것은 `aaa artifact discard --stale`로 정리한다"
+    );
     let path = area.join(new_id());
     fs::create_dir(&path).context("산출물 전용 폴더 생성 실패")?;
+    // 기록보다 잠금을 먼저 둔다: 기록이 보이는 산출물은 실행이 끝날 때까지 잠겨 있다.
+    let lock = path.join(LOCK);
+    let file = fs::File::create_new(&lock).context("산출물 실행 잠금 생성 실패")?;
+    let run = RunLock { file: Some(file), path: lock };
+    run.file.as_ref().context("산출물 실행 잠금이 없다")?.try_lock().context("산출물 실행 잠금을 얻지 못했다")?;
     let artifact = Artifact { owner, work, status: None };
     crate::journal::write(&path.join(NOTE), &artifact)?;
-    Ok((path, artifact))
+    Ok((path, artifact, run))
 }
 
 fn library_path(work_dir: &Path, output: &str) -> Result<PathBuf> {
@@ -90,7 +139,7 @@ pub fn capture(output: &str, command: &[OsString]) -> Result<()> {
     let work_dir = std::env::var_os("AAA_THREAD_WORK_DIR").map(PathBuf::from).context("작업 자료 경로가 없다")?;
     let destination = library_path(&work_dir, output)?;
     ensure!(metadata(&destination)?.is_none(), "기존 결과 파일은 덮어쓸 수 없다");
-    let (path, mut artifact) = register(Work::Capture { output: output.into(), sha256: None, delivered: false })?;
+    let (path, mut artifact, _run) = register(Work::Capture { output: output.into(), sha256: None, delivered: false })?;
     let raw = path.join(RAW);
     let delivery = path.join(DELIVERY);
     let result = delivery.join(destination.file_name().context("결과 파일 이름이 없다")?);
@@ -149,7 +198,7 @@ pub fn verify_workspace(rev: &str, command: &[OsString], json: bool) -> Result<s
     let cwd = std::env::current_dir()?;
     let commit = revision(&cwd, &format!("{rev}^{{commit}}"))?;
     let git_dir = git_dir(&cwd)?;
-    let (path, mut artifact) =
+    let (path, mut artifact, _run) =
         register(Work::Verify { git_dir: git_dir.clone(), commit: commit.clone(), done: false })?;
     let source = path.join(SOURCE);
     git(&cwd, &["worktree".as_ref(), "add".as_ref(), "--detach".as_ref(), source.as_os_str(), commit.as_ref()])?;
@@ -339,22 +388,36 @@ fn artifact_status(
     {
         return Ok(Some(status(name, path, reason.into(), None)));
     }
+    let Some(held) = hold(path)? else {
+        return Ok(Some(status(name, path, RUNNING.into(), None)));
+    };
     let attempt = now_ms();
-    let removed = reclaim(path, &artifact, expired).and_then(|()| {
-        for entry in fs::read_dir(path)? {
-            ensure!(entry?.file_name() == NOTE, "산출물 폴더에 등록하지 않은 자료가 있다");
-        }
-        Ok(())
-    });
-    if let Err(e) = removed {
+    if let Err(e) = reclaim(path, &artifact, expired).and_then(|()| finish_removal(path, held)) {
         let remaining = status(name, path, format!("{e:#}"), Some(attempt));
         artifact.status = Some(remaining.clone());
         crate::journal::write(&journal, &artifact)?;
         return Ok(Some(remaining));
     }
-    fs::remove_file(journal)?;
-    fs::remove_dir(path)?;
     Ok(None)
+}
+
+const RUNNING: &str = "실행 중";
+
+/// 원본을 지운 산출물 폴더의 기록·잠금·폴더를 지운다. 기록이 남아 있는 동안은 다시 시도할 수 있다.
+fn finish_removal(path: &Path, held: Option<fs::File>) -> Result<()> {
+    for entry in fs::read_dir(path)? {
+        let name = entry?.file_name();
+        ensure!(name == NOTE || name == LOCK, "산출물 폴더에 등록하지 않은 자료가 있다");
+    }
+    fs::remove_file(path.join(NOTE))?;
+    // Windows는 열린 파일이 든 폴더를 지우지 못한다. 잠금을 놓은 뒤 지운다.
+    drop(held);
+    match fs::remove_file(path.join(LOCK)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
+    }
+    fs::remove_dir(path)?;
+    Ok(())
 }
 
 pub(super) fn inspect_slot(
@@ -382,6 +445,8 @@ pub(super) fn inspect_slot(
         match check() {
             Ok(Some(entry)) => remaining.push(entry),
             Ok(None) => {}
+            // 작업 세션의 `aaa artifact discard`가 그사이 지운 산출물이다.
+            Err(_) if metadata(&path)?.is_none() => {}
             // 기한이 지나면 소유를 확인한 칸 안의 읽을 수 없는 산출물 폴더도 지운다.
             Err(_) if expired && discard_unknown(&path, slot).is_ok() => {}
             Err(e) => remaining.push(status("산출물".into(), &path, format!("{e:#}"), Some(now_ms()))),
@@ -401,6 +466,190 @@ fn discard_unknown(path: &Path, slot: &Path) -> Result<()> {
         unused(path)?;
     }
     Ok(super::remove_entry(path, &meta)?)
+}
+
+/// 작업 세션이 자기 칸의 등록 산출물을 볼 때의 한 줄.
+#[derive(Serialize)]
+pub struct ArtifactEntry {
+    pub id: String,
+    /// `capture`·`verify`·`unknown`
+    pub kind: &'static str,
+    /// 촬영은 library 상대 경로, 검증은 커밋
+    pub target: String,
+    pub state: &'static str,
+    /// `aaa artifact discard --stale`이 지우는 것
+    pub stale: bool,
+    pub bytes: Option<u64>,
+    pub created_at_ms: Option<u64>,
+    /// 지난 회수 시도가 막힌 까닭
+    pub reason: Option<String>,
+    pub path: PathBuf,
+}
+
+/// `aaa artifact list`의 결과
+#[derive(Serialize)]
+pub struct ArtifactList {
+    pub count: usize,
+    pub limit: usize,
+    pub entries: Vec<ArtifactEntry>,
+}
+
+pub const STATE_RUNNING: &str = RUNNING;
+/// library의 결과가 기록과 같다: report.md를 갱신하면 host가 회수한다.
+pub const STATE_PENDING: &str = "보고 대기";
+
+fn created(id: &str) -> Option<u64> {
+    ulid::Ulid::from_string(id).ok().map(|id| id.timestamp_ms())
+}
+
+fn classify(path: &Path, id: &str, owner: &str, library: Option<&Path>) -> ArtifactEntry {
+    let mut entry = ArtifactEntry {
+        id: id.into(),
+        kind: "unknown",
+        target: String::new(),
+        state: "기록 없음",
+        stale: false,
+        bytes: size(path).ok(),
+        created_at_ms: created(id),
+        reason: None,
+        path: path.into(),
+    };
+    if !valid_id(id) {
+        entry.state = "등록 이름 아님";
+        return entry;
+    }
+    let running = !matches!(hold(path), Ok(Some(_)));
+    let artifact = match crate::journal::read::<Artifact>(&path.join(NOTE)) {
+        Ok(Some(artifact)) if artifact.owner == owner => artifact,
+        Ok(Some(_)) => {
+            entry.state = "소유자 다름";
+            return entry;
+        }
+        Ok(None) => {
+            // 등록은 잠금을 쥔 뒤 기록을 쓴다. 기록 없이 잠긴 폴더는 막 등록하는 중이다.
+            if running {
+                entry.state = RUNNING;
+            }
+            return entry;
+        }
+        Err(e) => {
+            entry.state = "기록 읽기 실패";
+            entry.reason = Some(format!("{e:#}"));
+            return entry;
+        }
+    };
+    entry.reason = artifact.status.map(|s| s.reason);
+    entry.state = match artifact.work {
+        Work::Capture { output, sha256, .. } => {
+            entry.kind = "capture";
+            let file = library.map(|dir| dir.join(&output));
+            entry.target = output;
+            match sha256 {
+                _ if running => RUNNING,
+                None => "결과 없음",
+                Some(sha) => match file.as_deref().map(|file| (file, file.symlink_metadata())) {
+                    Some((file, Ok(m))) if m.is_file() && !link(&m) => {
+                        if sha256_file(file).is_ok_and(|digest| digest == sha) {
+                            STATE_PENDING
+                        } else {
+                            "library 결과 바뀜"
+                        }
+                    }
+                    _ => "library 결과 없음",
+                },
+            }
+        }
+        Work::Verify { commit, done, .. } => {
+            entry.kind = "verify";
+            entry.target = commit;
+            match done {
+                _ if running => RUNNING,
+                true => "검증 성공·회수 막힘",
+                false => "검증 실패",
+            }
+        }
+    };
+    entry.stale = !matches!(entry.state, RUNNING | STATE_PENDING);
+    entry
+}
+
+fn library_dir() -> Option<PathBuf> {
+    std::env::var_os("AAA_THREAD_WORK_DIR").map(|dir| PathBuf::from(dir).join("library"))
+}
+
+/// `aaa artifact list`: 이 작업 칸의 등록 산출물. host에 묻지 않고 기록과 작업 library만 본다.
+pub fn list_artifacts() -> Result<ArtifactList> {
+    let (data, owner) = thread_data()?;
+    list_in(&data, &owner, library_dir().as_deref())
+}
+
+fn list_in(data: &Path, owner: &str, library: Option<&Path>) -> Result<ArtifactList> {
+    let area = data.join(AREA);
+    let mut entries = Vec::new();
+    if dir(&area)?.is_some() {
+        for item in fs::read_dir(&area)? {
+            let item = item?;
+            let id = item.file_name().to_string_lossy().into_owned();
+            entries.push(classify(&item.path(), &id, owner, library));
+        }
+    }
+    entries.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(ArtifactList { count: entries.len(), limit: LIMIT, entries })
+}
+
+/// 정리 결과 한 줄. `error`가 없으면 지웠다.
+#[derive(Serialize)]
+pub struct Discarded {
+    pub id: String,
+    pub target: String,
+    pub error: Option<String>,
+}
+
+fn discard_one(path: &Path, owner: &str, data: &Path) -> Result<()> {
+    let held = hold(path)?.context("실행 중이다")?;
+    match crate::journal::read::<Artifact>(&path.join(NOTE))? {
+        Some(artifact) => {
+            ensure!(artifact.owner == owner, "산출물 소유자가 다르다");
+            // 기한이 지난 회수와 같다: 원본·실패 checkout을 지우고 library는 건드리지 않는다.
+            reclaim(path, &artifact, true)?;
+            finish_removal(path, held)
+        }
+        None => {
+            drop(held);
+            discard_unknown(path, data)
+        }
+    }
+}
+
+/// `aaa artifact discard`: 지정한 산출물(또는 `--stale` 후보 전부)을 지운다. 실행 중인 것은 남긴다.
+pub fn discard_artifacts(ids: &[String], stale: bool) -> Result<Vec<Discarded>> {
+    let (data, owner) = thread_data()?;
+    discard_in(&data, &owner, library_dir().as_deref(), ids, stale)
+}
+
+fn discard_in(data: &Path, owner: &str, library: Option<&Path>, ids: &[String], stale: bool) -> Result<Vec<Discarded>> {
+    ensure!(stale == ids.is_empty(), "지울 산출물 ID나 --stale 중 하나만 준다");
+    let area = data.join(AREA);
+    let entries = list_in(data, owner, library)?.entries;
+    let targets: Vec<(String, String)> = if stale {
+        entries.into_iter().filter(|e| e.stale).map(|e| (e.id, e.target)).collect()
+    } else {
+        ids.iter()
+            .map(|id| {
+                let entry = entries.iter().find(|e| e.id == *id);
+                ensure!(entry.is_some(), "등록 산출물이 아니다: {id}");
+                Ok((id.clone(), entry.map(|e| e.target.clone()).unwrap_or_default()))
+            })
+            .collect::<Result<_>>()?
+    };
+    let mut out = Vec::new();
+    for (id, target) in targets {
+        ensure!(valid_id(&id), "등록된 산출물 이름이 아니다: {id}");
+        let path = area.join(&id);
+        let error = discard_one(&path, owner, data).err().map(|e| format!("{e:#}"));
+        out.push(Discarded { id, target, error });
+    }
+    Ok(out)
 }
 
 pub(super) fn ensure_empty(data: &Path) -> Result<()> {
@@ -536,6 +785,141 @@ mod tests {
         fs::create_dir_all(&path).unwrap();
         crate::journal::write(&path.join(NOTE), &Artifact { owner: owner.into(), work, status: None }).unwrap();
         path
+    }
+
+    /// 실험실 칸: `prepare`로 만든 전용 임시 폴더와 그 소유자.
+    fn lab(base: &Path) -> (ThreadsConfig, PathBuf, PathBuf, String) {
+        let root = base.join("work");
+        let cwd = root.join("demo").join("t-0001");
+        fs::create_dir_all(&cwd).unwrap();
+        let cfg = ThreadsConfig { work_root: root, state_dir: Some(base.join("state")), ..Default::default() };
+        let mut spec = SpawnSpec {
+            name: "demo/t-0001".into(),
+            argv: Vec::new(),
+            cwd: Some(cwd.to_str().unwrap().into()),
+            env: vec![("AAA_PROJECT".into(), "demo".into()), ("AAA_THREAD".into(), "t-0001".into())],
+            cols: 80,
+            rows: 24,
+            role: Some(aaa_proto::Role::Worker),
+            harness: Some("custom".into()),
+            profile: None,
+            resolved_profile: None,
+        };
+        prepare(&cfg, &mut spec, false).unwrap();
+        let data = PathBuf::from(&spec.env.iter().find(|(k, _)| k == ENV).unwrap().1);
+        let owner: String = crate::journal::read(&data.parent().unwrap().join(".owner")).unwrap().unwrap();
+        (cfg, cwd, data, owner)
+    }
+
+    fn capture_at(area: &Path, owner: &str, output: &str, sha256: Option<String>) -> PathBuf {
+        let path = add(area, owner, Work::Capture { output: output.into(), sha256, delivered: false });
+        fs::create_dir_all(path.join(RAW)).unwrap();
+        fs::write(path.join(RAW).join("0001.ppm"), "frame").unwrap();
+        path
+    }
+
+    fn locked(path: &Path) -> fs::File {
+        let file = fs::File::create(path.join(LOCK)).unwrap();
+        file.try_lock().unwrap();
+        file
+    }
+
+    #[test]
+    fn thread_lists_and_discards_its_artifacts_but_keeps_running_ones_and_library() {
+        let base = std::env::temp_dir().join(format!("aaa-art-discard-{}", new_id()));
+        let (_, _, data, owner) = lab(&base);
+        let area = data.join(AREA);
+        fs::create_dir_all(&area).unwrap();
+        let library = base.join("library");
+        fs::create_dir_all(&library).unwrap();
+        fs::write(library.join("pending.png"), "pending").unwrap();
+        fs::write(library.join("changed.png"), "new").unwrap();
+        let pending_sha = sha256_file(&library.join("pending.png")).unwrap();
+        let old_sha = Some("0".repeat(64));
+        let failed = capture_at(&area, &owner, "failed.png", None);
+        let pending = capture_at(&area, &owner, "pending.png", Some(pending_sha));
+        let changed = capture_at(&area, &owner, "changed.png", old_sha.clone());
+        let gone = capture_at(&area, &owner, "gone.png", old_sha);
+        let running = capture_at(&area, &owner, "running.png", None);
+        let lock = locked(&running);
+        let verify = add(&area, &owner, Work::Verify { git_dir: base.join("none"), commit: "abc".into(), done: false });
+        let id = |path: &Path| path.file_name().unwrap().to_str().unwrap().to_owned();
+
+        let listed = list_in(&data, &owner, Some(&library)).unwrap();
+        assert_eq!((listed.count, listed.limit), (6, LIMIT));
+        let state = |path: &Path| {
+            let row = listed.entries.iter().find(|e| e.id == id(path)).unwrap();
+            (row.state, row.stale)
+        };
+        assert_eq!(state(&failed), ("결과 없음", true));
+        assert_eq!(state(&pending), (STATE_PENDING, false));
+        assert_eq!(state(&changed), ("library 결과 바뀜", true));
+        assert_eq!(state(&gone), ("library 결과 없음", true));
+        assert_eq!(state(&running), (RUNNING, false));
+        assert_eq!(state(&verify), ("검증 실패", true));
+
+        // 실행 중인 것은 ID로 골라도 남긴다
+        let kept = discard_in(&data, &owner, Some(&library), &[id(&running)], false).unwrap();
+        assert!(kept[0].error.as_deref().is_some_and(|e| e.contains("실행 중")), "{:?}", kept[0].error);
+        assert!(discard_in(&data, &owner, Some(&library), &["01MISSING0000000000000000X".into()], false).is_err());
+        assert!(discard_in(&data, &owner, Some(&library), &[], false).is_err());
+
+        let done = discard_in(&data, &owner, Some(&library), &[], true).unwrap();
+        assert_eq!(done.len(), 4);
+        assert!(done.iter().all(|row| row.error.is_none()), "{:?}", done.iter().map(|r| &r.error).collect::<Vec<_>>());
+        let mut left: Vec<_> = fs::read_dir(&area).unwrap().map(|e| e.unwrap().path()).collect();
+        left.sort();
+        let mut want = vec![pending.clone(), running.clone()];
+        want.sort();
+        assert_eq!(left, want);
+        assert!(pending.join(RAW).join("0001.ppm").is_file() && running.join(RAW).join("0001.ppm").is_file());
+        // library 결과 파일은 그대로다
+        assert_eq!(fs::read_to_string(library.join("pending.png")).unwrap(), "pending");
+        assert_eq!(fs::read_to_string(library.join("changed.png")).unwrap(), "new");
+
+        // 끝난 실행(잠금 파일만 남음)과 「보고 대기」는 ID로 지울 수 있다
+        drop(lock);
+        let done = discard_in(&data, &owner, Some(&library), &[id(&running), id(&pending)], false).unwrap();
+        assert!(done.iter().all(|row| row.error.is_none()));
+        assert_eq!(fs::read_dir(&area).unwrap().count(), 0);
+        assert!(library.join("pending.png").is_file());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn host_reclaim_skips_locked_artifacts_and_removes_stale_locks() {
+        let base = std::env::temp_dir().join(format!("aaa-art-lock-{}", new_id()));
+        let (cfg, cwd, data, owner) = lab(&base);
+        let area = data.join(AREA);
+        fs::create_dir_all(&area).unwrap();
+        // 성공 기록이 있고 checkout이 없는 검증: 잠금만 없으면 바로 회수된다
+        let done = add(&area, &owner, Work::Verify { git_dir: base.join("none"), commit: "abc".into(), done: true });
+        let lock = locked(&done);
+        let agent = Agent::new(base.join("state"), "m".into(), "mac-a".into(), true, None).unwrap();
+        agent.configure_threads(cfg);
+        let check = ArtifactCheck {
+            target: ThreadTempTarget {
+                run: "demo/t-0001".into(),
+                cwd: cwd.to_str().unwrap().into(),
+                claude_session: None,
+                include_legacy: false,
+            },
+            copies: Vec::new(),
+            protected_worktree: None,
+            clean_slot: false,
+            resolved: false,
+            prune_account: false,
+            expired: false,
+        };
+        let (remaining, _, _) = agent.check_thread_artifacts(&check).unwrap();
+        assert_eq!(remaining.iter().map(|r| r.reason.as_str()).collect::<Vec<_>>(), [RUNNING]);
+        assert!(done.join(NOTE).is_file());
+        // 실행기가 죽어 잠금 파일만 남았다
+        drop(lock);
+        let (remaining, _, _) = agent.check_thread_artifacts(&check).unwrap();
+        assert!(remaining.is_empty(), "{remaining:?}");
+        assert!(!done.exists());
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

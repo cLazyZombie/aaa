@@ -20,6 +20,10 @@ while IFS= read -r line; do
       "$CAPTURE_EXE" artifact capture held.txt -- sh -c 'printf frame > "$AAA_ARTIFACT_RAW/held"; printf final > "$AAA_ARTIFACT_OUTPUT"'
       # pane이 끝날 때까지 원본 하나를 열어 둔다: 회수는 미뤄지고 시도 시각이 남는다
       exec 9< "$(ls -d "$AAA_THREAD_TMP"/.aaa-artifacts/*/raw/held)"
+      # 실패한 촬영은 작업 세션이 목록에서 골라 지운다(실행 중·보고 대기는 남는다)
+      if "$CAPTURE_EXE" artifact capture failed.txt -- sh -c 'printf frame > "$AAA_ARTIFACT_RAW/raw.ppm"; exit 3'; then exit 41; fi
+      "$CAPTURE_EXE" --json artifact list > "$AAA_THREAD_WORK_DIR/artifacts-before.json"
+      "$CAPTURE_EXE" --json artifact discard "$(python3 -c 'import json,sys; print(next(e["id"] for e in json.load(open(sys.argv[1]))["entries"] if e["target"] == "failed.txt"))' "$AAA_THREAD_WORK_DIR/artifacts-before.json")" > "$AAA_THREAD_WORK_DIR/artifacts-discarded.json"
       "$CAPTURE_EXE" artifact verify HEAD -- sh -c 'python3 -c "import fixture" && mkdir -p "$CARGO_TARGET_DIR/verification" && printf checked > "$CARGO_TARGET_DIR/verification/result.txt"'
       if "$CAPTURE_EXE" artifact verify HEAD -- sh -c 'mkdir -p "$CARGO_TARGET_DIR/verification"; printf failed > "$CARGO_TARGET_DIR/verification/result.txt"; exit 3'; then exit 40; fi
       printf 'Signature: 8a477f597d28d172789f06886806bc55\n' > target/CACHEDIR.TAG
@@ -61,6 +65,12 @@ export default async function ({ page }) {
       const dir = path.join(artifacts, id);
       return { dir, record: JSON.parse(fs.readFileSync(path.join(dir, "record.json"), "utf8")) };
     });
+    const before = JSON.parse(fs.readFileSync(path.join(shown.work_dir, "artifacts-before.json"), "utf8"));
+    const state = target => before.entries.find(e => e.target === target);
+    assert.deepEqual([state("failed.txt").state, state("failed.txt").stale], ["결과 없음", true]);
+    assert.deepEqual([state("preview.bin").state, state("preview.bin").stale], ["보고 대기", false]);
+    const discarded = JSON.parse(fs.readFileSync(path.join(shown.work_dir, "artifacts-discarded.json"), "utf8"));
+    assert.deepEqual(discarded.discarded.map(row => [row.target, row.error]), [["failed.txt", null]]);
     assert.deepEqual(records.filter(({ record }) => record.kind === "capture").map(({ record }) => record.output).sort(),
       ["held.txt", "preview.bin"]);
     // 칸 밖을 가리키던 링크는 링크만 지웠다
