@@ -369,13 +369,21 @@ impl Host {
         };
         // 끊긴 턴: 옛 pane이 일하던 중(또는 확인창)이었다. 이은 대화는 한 턴도 돌지 않고 입력을 기다리므로, 띄운 뒤
         // 「이어서 진행」 한 줄을 brief 경로로 보낸다. 보류 해제는 자기 줄을, 구현 결정은 카드 답을 보낸다.
+        // 턴이 끝나기 직전이라 이미 사람을 기다리는 보고·질문·착지·「Waiting for you」·100%이면 보내지 않는다(멈춤 감시와 같은 제외).
         let cut_turn = (resume
             && unpark.is_none()
             && rec.brief == BriefState::Delivered
-            && profile_change.as_ref().is_none_or(|r| r.card_restart.is_none()))
+            && profile_change.as_ref().is_none_or(|r| r.card_restart.is_none())
+            && rec.questions.is_empty()
+            && rec.report_stage.is_none()
+            && self.report_attention(&rec).is_none())
         .then(|| rec.pane.as_deref().and_then(|p| self.pane_agent(p)))
         .flatten()
-        .filter(|a| matches!(a.activity, AgentActivity::Working | AgentActivity::Question));
+        .filter(|a| {
+            matches!(a.activity, AgentActivity::Working | AgentActivity::Question)
+                && a.percent != Some(100)
+                && a.progress.as_deref() != Some(WAITING)
+        });
         let plan = restart_plan(&rec, resume, running && profile_change.is_none(), unpark.is_some())?;
         let with_handoff = |task: String| match unpark.filter(|t| !t.is_empty()) {
             Some(extra) => format!("{}\n\n{extra}", task.trim_end()),
@@ -540,7 +548,7 @@ impl Host {
                 if resume { "resume".to_string() } else { format!("새 대화·brief 다시 씀{profile_note}") };
             self.flow(&rec, "thread_restarted", None, detail);
             if let Some(agent) = cut_turn.as_ref().filter(|_| resume) {
-                let line = resume_line(&rec, agent, profile_change.as_ref().map(|r| &r.change));
+                let line = resume_line(&rec, agent);
                 rec = self.update_rec(project, id, |r| {
                     r.brief = BriefState::Pending;
                     r.brief_attempts = 0;
@@ -676,34 +684,80 @@ fn record_profile_change(rec: &mut ThreadRec, profile: &ProfileRestart) {
     rec.profile_changes.push(profile.change.clone());
 }
 
-/// 끊긴 턴을 이은 대화에 칠 한 줄. brief.rs가 이 줄이 화면에 보이는지로 받았는지 보므로 줄바꿈 없이 짧게 쓴다.
-/// 끊긴 지점은 옛 pane의 마지막 진행 보고, 작업은 thread 제목이다.
-pub(super) fn resume_line(
-    rec: &ThreadRec,
-    agent: &AgentStatus,
-    change: Option<&aaa_proto::ThreadProfileChange>,
-) -> String {
-    let clip = |text: &str, max: usize| {
-        let plain = text.split(|c: char| c.is_whitespace() || c.is_control()).filter(|w| !w.is_empty());
-        let plain = plain.collect::<Vec<_>>().join(" ");
-        let mut out: String = plain.chars().take(max).collect();
-        if plain.chars().count() > max {
-            out.push('…');
-        }
-        out
-    };
-    let model = change.map(|c| format!("(모델 {} → {})", clip(&c.before, 24), clip(&c.after, 24))).unwrap_or_default();
-    let progress = agent.progress.as_deref().filter(|p| !p.trim().is_empty() && *p != WAITING).map(|p| clip(p, 30));
+/// 끊긴 턴을 이은 대화에 칠 한 줄. brief.rs가 이 줄이 화면에 보이는지로 받았는지 보므로(`Look.marker`는 한 화면 줄 전제)
+/// pane 120칸 안에 들게 표시 폭으로 자른다. 끊긴 지점은 옛 pane의 마지막 진행 보고, 작업은 thread 제목이다.
+pub(super) fn resume_line(rec: &ThreadRec, agent: &AgentStatus) -> String {
+    let progress =
+        agent.progress.as_deref().filter(|p| !p.trim().is_empty() && *p != WAITING).map(|p| clip_width(p, 20));
     let at = match (progress, agent.percent) {
         (Some(p), Some(n)) => format!("「{p} {n}%」에서"),
         (Some(p), None) => format!("「{p}」에서"),
         (None, _) => "작업 중에".into(),
     };
-    format!(
-        "aaa: {}를 다시 띄워 대화를 이었다{model}. 앞 턴이 {at} 끊겼다. 할 일 「{}」을 끊긴 곳부터 이어서 진행하라.",
-        rec.id,
-        clip(&rec.title, 40)
-    )
+    let head = format!("aaa: {} 재시작, 앞 턴이 {at} 끊겼다. 「", rec.id);
+    let tail = "」을 이어서 진행하라.";
+    let room = RESUME_LINE_WIDTH.saturating_sub(display_width(&head) + display_width(tail));
+    format!("{head}{}{tail}", clip_width(&rec.title, room))
+}
+
+/// 이어서 진행 줄의 최대 표시 폭(pane 120칸에서 입력창 머리·여백을 뺐다)
+pub(super) const RESUME_LINE_WIDTH: usize = 110;
+
+/// 표시 폭 어림: 한글·CJK·전각은 2칸, 나머지는 1칸
+pub(super) fn display_width(text: &str) -> usize {
+    text.chars().map(|c| if (c as u32) >= 0x1100 { 2 } else { 1 }).sum()
+}
+
+/// 줄바꿈·제어 문자를 빈칸으로 합치고 표시 폭 `max` 안으로 자른다(잘랐으면 끝에 …)
+fn clip_width(text: &str, max: usize) -> String {
+    let plain = text.split(|c: char| c.is_whitespace() || c.is_control()).filter(|w| !w.is_empty());
+    let plain = plain.collect::<Vec<_>>().join(" ");
+    if display_width(&plain) <= max {
+        return plain;
+    }
+    let mut out = String::new();
+    for c in plain.chars() {
+        if display_width(&out) + display_width(&c.to_string()) + display_width("…") > max {
+            break;
+        }
+        out.push(c);
+    }
+    out.push('…');
+    out
+}
+
+#[cfg(test)]
+mod resume_line_tests {
+    use super::*;
+
+    #[test]
+    fn resume_line_fits_one_pane_row_even_with_long_korean_text() {
+        let mut rec: ThreadRec = serde_json::from_value(serde_json::json!({
+            "project":"p", "id":"t-0001", "title":"n2 성능: VM 개편 vs 조기 AOT/JIT 비교 기획안과 측정 근거 정리 및 후속 단계 제안",
+            "machine_id":"m", "profile":"x", "role":"worker", "kind":"dir", "status":"open", "brief":"delivered",
+            "created_at_ms":0, "updated_at_ms":0
+        }))
+        .unwrap();
+        let mut agent: AgentStatus = serde_json::from_value(serde_json::json!({
+            "activity":"working", "since_ms":0, "harness":"codex", "percent":55,
+            "progress":"수집 비용 확인과 측정 표 다시 만들기\n둘째 줄", "progress_at_ms":0
+        }))
+        .unwrap();
+        let line = resume_line(&rec, &agent);
+        assert!(display_width(&line) <= RESUME_LINE_WIDTH, "{} {line}", display_width(&line));
+        assert!(!line.contains('\n'), "{line}");
+        assert!(
+            line.starts_with("aaa: t-0001 재시작, 앞 턴이 「수집 비용") && line.contains("55%」에서 끊겼다. 「n2 성능"),
+            "{line}"
+        );
+        assert!(line.ends_with("…」을 이어서 진행하라."), "{line}");
+        rec.title = "짧은 일".into();
+        agent.progress = Some(WAITING.into());
+        assert_eq!(
+            resume_line(&rec, &agent),
+            "aaa: t-0001 재시작, 앞 턴이 작업 중에 끊겼다. 「짧은 일」을 이어서 진행하라."
+        );
+    }
 }
 
 fn resume_argv(launch: &aaa_proto::Launch, key: Option<&str>) -> Result<Vec<String>, ErrorBody> {

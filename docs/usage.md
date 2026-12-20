@@ -392,14 +392,17 @@ aaa thread restart t-0001 --profile sol-max --stop-running --resume --user-reque
 
 `--resume`으로 이을 때 멈춘 pane이 일하던 중(확인창 포함)이었으면 이은 대화는 끊긴 턴을 스스로 잇지 않는다. host는 새
 세션에 다음과 같은 한 줄을 brief와 같은 길로 한 번 보낸다. 끊긴 지점은 마지막 진행 보고이고, 작업은 thread 제목이다.
+받았는지를 화면에서 이 줄로 보므로 pane 한 줄(표시 폭 110칸) 안에 들게 잘라 쓴다.
 
 ```text
-aaa: t-0001를 다시 띄워 대화를 이었다(모델 sol-high → sol-max). 앞 턴이 「구현 중 40%」에서 끊겼다. 할 일 「로그인 화면」을 끊긴 곳부터 이어서 진행하라.
+aaa: t-0001 재시작, 앞 턴이 「구현 중 40%」에서 끊겼다. 「로그인 화면」을 이어서 진행하라.
 ```
 
 보내는 동안 thread는 brief 대기이며 다른 메시지는 받은 뒤에 보낸다. 세 번 보내도 받았다는 확인이 없으면 thread는 확인
-필요가 되고 coordinator inbox에 `waiting on you`가 남는다. 받은 뒤에도 첫 턴 없이 쉬면 아래 멈춤 감시가 알린다. 쉬던
-pane을 이으면 보내지 않는다. 보류 해제(`thread unpark`)와 구현 결정 카드는 각자 보낼 줄·답이 있어 이 줄을 보내지 않는다.
+필요가 되고 coordinator inbox에 `waiting on you`가 남는다. 그때는 `aaa thread read <id>`로 입력창을 보고 `aaa thread brief <id>`로
+한 번 더 보낸다(그전까지 `thread message`는 거부된다). 받은 뒤에도 첫 턴 없이 쉬면 아래 멈춤 감시가 알린다. 쉬던 pane을
+이으면(예: Esc로 멈춘 뒤) 보내지 않고 멈춤 감시만 알린다. 일하던 중이어도 보고가 이미 질문·결정·검수·완료이거나 착지 중이거나
+진행 보고가 `Waiting for you`·100%이면 보내지 않는다. 보류 해제(`thread unpark`)와 구현 결정 카드는 각자 보낼 줄·답이 있어 이 줄을 보내지 않는다.
 재부팅 뒤 자동 복원도 같은 재시작 길이라 일하던 thread에 같은 줄을 보낸다.
 
 ### 할 일의 검수 모델과 계정
