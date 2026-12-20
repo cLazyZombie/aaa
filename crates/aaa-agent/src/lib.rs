@@ -53,7 +53,10 @@ mod selfcheck;
 mod settings_jobs;
 mod shell_chat;
 mod thread_temp;
-pub use thread_temp::artifacts::{capture, verify_workspace};
+pub use thread_temp::artifacts::{
+    ArtifactEntry, ArtifactList, Discarded, STATE_PENDING, STATE_RUNNING, capture, discard_artifacts, list_artifacts,
+    verify_workspace,
+};
 mod turn_reply;
 pub use selfcheck::start_selfcheck;
 mod slash;
