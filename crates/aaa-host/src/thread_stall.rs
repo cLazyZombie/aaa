@@ -918,7 +918,8 @@ mod runtime_tests {
             assert_eq!(stalled().len(), 1, "{harness}: 같은 멈춤은 한 번");
 
             // 사람을 기다리는 보고·열린 질문·착지 중이면 시간이 지나도 알리지 않는다
-            let waits: [(&str, fn(&mut ThreadRec)); 3] = [
+            type Wait = (&'static str, fn(&mut ThreadRec));
+            let waits: [Wait; 3] = [
                 ("[결정 필요] 질문 1개: 고를 것\n", |_| {}),
                 ("[진행 중] 구현 중\n", |r| {
                     r.questions =
