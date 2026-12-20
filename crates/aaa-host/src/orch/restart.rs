@@ -726,6 +726,19 @@ fn clip_width(text: &str, max: usize) -> String {
     out
 }
 
+fn resume_argv(launch: &aaa_proto::Launch, key: Option<&str>) -> Result<Vec<String>, ErrorBody> {
+    if launch.resume_argv.is_empty() {
+        return Err(bad("이 harness는 대화를 이어 띄우는 방법이 없다"));
+    }
+    match key {
+        Some(key) => Ok(launch.resume_argv.iter().map(|arg| arg.replace("{session}", key)).collect()),
+        None if launch.resume_argv.iter().any(|arg| arg.contains("{session}")) => {
+            Err(bad("harness 세션 ID를 모른다. 새로 시작한다(--resume 없이)"))
+        }
+        None => Ok(launch.resume_argv.clone()),
+    }
+}
+
 #[cfg(test)]
 mod resume_line_tests {
     use super::*;
@@ -757,18 +770,5 @@ mod resume_line_tests {
             resume_line(&rec, &agent),
             "aaa: t-0001 재시작, 앞 턴이 작업 중에 끊겼다. 「짧은 일」을 이어서 진행하라."
         );
-    }
-}
-
-fn resume_argv(launch: &aaa_proto::Launch, key: Option<&str>) -> Result<Vec<String>, ErrorBody> {
-    if launch.resume_argv.is_empty() {
-        return Err(bad("이 harness는 대화를 이어 띄우는 방법이 없다"));
-    }
-    match key {
-        Some(key) => Ok(launch.resume_argv.iter().map(|arg| arg.replace("{session}", key)).collect()),
-        None if launch.resume_argv.iter().any(|arg| arg.contains("{session}")) => {
-            Err(bad("harness 세션 ID를 모른다. 새로 시작한다(--resume 없이)"))
-        }
-        None => Ok(launch.resume_argv.clone()),
     }
 }
