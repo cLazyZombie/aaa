@@ -914,6 +914,25 @@ impl Host {
         self.thread_views_for(project, role, false)
     }
 
+    /// 한 프로젝트의 끝나지 않은 thread(`group != Resolved`). 끝난 thread는 보기를 만들지 않는다(할 일 보드·요약이 매번 부른다).
+    pub(crate) fn unfinished_threads_of(&self, project: &str) -> Result<Vec<ThreadView>, ErrorBody> {
+        Ok(self
+            .db
+            .threads_unfinished(project)
+            .map_err(internal)?
+            .iter()
+            .filter_map(|j| {
+                serde_json::from_str::<ThreadRec>(j)
+                    .inspect_err(|error| {
+                        aaa_common::diagnostic::observe(error, "선택 자료를 읽지 못해 기존 fallback을 쓴다")
+                    })
+                    .ok()
+            })
+            .map(|r| self.thread_view(&r))
+            .filter(|t| t.group != ThreadGroup::Resolved)
+            .collect())
+    }
+
     /// 열린 질문·배지는 끝난 원장을 읽거나 상세·질문 번호를 만들지 않는다.
     pub(crate) fn unresolved_threads_of(
         &self,

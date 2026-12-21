@@ -379,7 +379,7 @@ impl Host {
             }
         }
         for (project, _) in projects {
-            let _ = self.task_events.send((project, "account-rename".into()));
+            let _ = self.send_task_event((project, "account-rename".into()));
         }
         self.accounts_bump();
         self.inbox_changed.send_modify(|n| *n += 1);

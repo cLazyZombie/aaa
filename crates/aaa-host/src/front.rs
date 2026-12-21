@@ -31,13 +31,29 @@ pub(crate) fn json_page(
     cursor: Option<&str>,
     label: &str,
 ) -> Result<(String, Option<String>), ErrorBody> {
-    // 바깥 JSON의 따옴표·역슬래시 이스케이프와 frame 포장 자리를 남긴다.
-    const PAGE_BYTES: usize = MAX_FRAME / 3;
-    let bad = |text: &str| ErrorBody::new(ErrorCode::BadRequest, format!("{label} {text}"));
+    let (json, revision) = page_json(response, label)?;
+    json_page_of(&json, &revision, cursor, label)
+}
+
+/// 페이지로 나눌 응답 전체(가린 JSON)와 그 판(sha256). 같은 판의 다음 페이지는 `json_page_of`로 이 글에서 자른다.
+pub(crate) fn page_json(response: &impl serde::Serialize, label: &str) -> Result<(String, String), ErrorBody> {
     let value = aaa_common::redact::to_value(response)
         .map_err(|_| ErrorBody::new(ErrorCode::Unavailable, format!("{label} 응답 가림 실패")))?;
     let json = serde_json::to_string(&value).map_err(crate::orch::internal)?;
     let revision = crate::tasks::sha256(&json);
+    Ok((json, revision))
+}
+
+/// 커서가 가리키는 판이 `revision`이 아니면 충돌(첫 페이지부터 다시 읽는다)이다.
+pub(crate) fn json_page_of(
+    json: &str,
+    revision: &str,
+    cursor: Option<&str>,
+    label: &str,
+) -> Result<(String, Option<String>), ErrorBody> {
+    // 바깥 JSON의 따옴표·역슬래시 이스케이프와 frame 포장 자리를 남긴다.
+    const PAGE_BYTES: usize = MAX_FRAME / 3;
+    let bad = |text: &str| ErrorBody::new(ErrorCode::BadRequest, format!("{label} {text}"));
     let start = if let Some(cursor) = cursor {
         let (expected, offset) = cursor.split_once(':').ok_or_else(|| bad("커서 형식이 다르다"))?;
         if expected != revision {
@@ -50,7 +66,7 @@ pub(crate) fn json_page(
     if start >= json.len() || !json.is_char_boundary(start) {
         return Err(bad("커서의 위치가 범위를 벗어났다"));
     }
-    let end = char_boundary_at_or_before(&json, (start + PAGE_BYTES).min(json.len()));
+    let end = char_boundary_at_or_before(json, (start + PAGE_BYTES).min(json.len()));
     Ok((json[start..end].into(), (end < json.len()).then(|| format!("{revision}:{end}"))))
 }
 

@@ -64,6 +64,23 @@ impl Db {
         Ok(rows)
     }
 
+    /// 고른 예약만 보기 칸(짧은 ID·thread 단계)을 채운다. 끝난 예약 이력이 많아도 화면에 쓸 것만 읽는다.
+    pub(crate) fn queue_list_where(
+        &self,
+        project: &str,
+        keep: impl Fn(&TaskReservation) -> bool,
+    ) -> Result<Vec<TaskReservation>> {
+        let mut rows = {
+            let c = self.conn.lock().unwrap();
+            queue_rows(&c, project)?
+        };
+        rows.retain(|r| keep(r));
+        for r in &mut rows {
+            self.fill_queue_view(project, r)?;
+        }
+        Ok(rows)
+    }
+
     pub(crate) fn queue_get(&self, project: &str, task_id: &str) -> Result<Option<TaskReservation>> {
         let c = self.conn.lock().unwrap();
         let json: Option<String> = c
@@ -100,12 +117,20 @@ impl Db {
         let mut c = self.conn.lock().unwrap();
         let tx = c.transaction()?;
         let mut rows = queue_rows(&tx, project)?;
-        let before = serde_json::to_string(&rows)?;
+        // 줄마다 한 번 직렬화해 변경 기록(목록 JSON과 같은 글)과 바뀐 줄 찾기에 함께 쓴다
+        let old_rows = rows.iter().map(serde_json::to_string).collect::<serde_json::Result<Vec<_>>>()?;
+        let before = format!("[{}]", old_rows.join(","));
+        let old: HashMap<String, String> = rows.iter().map(|r| r.task_id.clone()).zip(old_rows).collect();
         let result = change(&mut rows)?;
         let after = serde_json::to_string(&rows)?;
         if before != after {
+            // 바뀐 예약만 다시 쓴다(끝난 예약 이력이 수백 건이어도 한 건 바꾸는 데 한 건만 쓴다)
             for row in &rows {
-                tx.execute("INSERT INTO task_queue(project,task_id,data) VALUES(?1,?2,?3) ON CONFLICT(project,task_id) DO UPDATE SET data=excluded.data", params![project, row.task_id, serde_json::to_string(row)?])?;
+                let data = serde_json::to_string(row)?;
+                if old.get(&row.task_id) == Some(&data) {
+                    continue;
+                }
+                tx.execute("INSERT INTO task_queue(project,task_id,data) VALUES(?1,?2,?3) ON CONFLICT(project,task_id) DO UPDATE SET data=excluded.data", params![project, row.task_id, data])?;
             }
             tx.execute(
                 "INSERT INTO task_queue_log(project,actor,at_ms,before,after) VALUES(?1,?2,?3,?4,?5)",

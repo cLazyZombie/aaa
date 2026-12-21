@@ -140,7 +140,7 @@ impl Host {
             })?;
         self.db.audit(actor, "workspace_access", &format!("{project} {} {workspace}={enabled}", view.machine));
         // 큐와 열린 설정 화면이 현재 허용을 다시 읽는다. 이미 실행 중인 thread에는 영향이 없다.
-        let _ = self.task_events.send((project.into(), "workspace-access".into()));
+        let _ = self.send_task_event((project.into(), "workspace-access".into()));
         self.workspace_access_view(project, machine)
     }
 }

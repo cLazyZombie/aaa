@@ -1,4 +1,5 @@
 import { RepoFilter, useRepoFilter } from "./RepoFilter";
+import { coalescedRead } from "./coalescedRead";
 import type { CSSProperties } from "react";
 import { ignoredFailure, logIgnoredFailure } from "./errorDiagnostic.ts";
 import { ListId } from "./ListId";
@@ -129,20 +130,23 @@ export function useTaskBoard(up: boolean, openThreads: string, view: "tasks" | "
   const [board, setBoard] = useState<TaskBoard | null>(null);
   const [error, setError] = useState<string | null>(null);
   const seq = useRef(0);
-  const load = useCallback(async () => {
-    const n = ++seq.current;
-    try {
-      const b = await readTaskBoard();
-      if (n === seq.current) {
-        setBoard(b);
-        setError(null);
+  // 읽는 동안 온 읽기 요청(저장 직후 읽기·`tasks`·예약 사건·focus)은 겹쳐 보내지 않고 끝난 뒤 한 번만 더 읽는다
+  const [load] = useState(() =>
+    coalescedRead(async (): Promise<TaskBoard | null> => {
+      const n = ++seq.current;
+      try {
+        const b = await readTaskBoard();
+        if (n === seq.current) {
+          setBoard(b);
+          setError(null);
+        }
+        return b;
+      } catch (e) {
+        if (n === seq.current) setError(e instanceof ApiError ? e.message : String(e));
+        return null;
       }
-      return b;
-    } catch (e) {
-      if (n === seq.current) setError(e instanceof ApiError ? e.message : String(e));
-      return null;
-    }
-  }, []);
+    }),
+  );
   const replace = useCallback((b: TaskBoard) => {
     setBoard(b);
     setError(null);

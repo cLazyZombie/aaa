@@ -609,8 +609,14 @@ async fn completed_or_deleted_tasks_retire_pending_reservations_before_the_board
         else {
             panic!("할 일 편집 응답")
         };
+        // 응답 뒤 다음 보드도 같은 상태다. 지운 할 일의 끝난 예약은 보드에 싣지 않고 대기열 기록에만 남는다
         let board = lab.h.task_board("demo").unwrap();
-        assert_eq!(board.queue[0].state, if done { S::Finished } else { S::Cancelled });
+        assert_eq!(lab.h.db.queue_list("demo").unwrap()[0].state, if done { S::Finished } else { S::Cancelled });
+        if done {
+            assert_eq!(board.queue[0].state, S::Finished);
+        } else {
+            assert!(board.queue.is_empty());
+        }
         if done {
             lab.h.task_clean_pass("demo", &lab.h.project_dir("demo").unwrap());
             lab.h.task_archive("demo", Some(&row.task_id), None, "device:user").await.unwrap();
@@ -1366,7 +1372,7 @@ async fn approved_default_model_is_protected_even_while_the_task_field_is_empty(
 }
 
 #[tokio::test]
-async fn raw_selection_rewrite_cannot_be_reapproved_by_coordinator_but_user_edit_can() {
+async fn raw_selection_rewrite_cannot_be_reapproved_by_coordinator_but_user_edit_applies() {
     let lab = Lab::new();
     let row = one_reservation(&lab).await;
     let original = lab.text();
@@ -1410,12 +1416,16 @@ async fn raw_selection_rewrite_cannot_be_reapproved_by_coordinator_but_user_edit
         .task_write("demo", &lab.h.project_dir("demo").unwrap(), &[op], None, "device:user", &empty_ctx(), false)
         .unwrap();
     let proof = lab.h.db.queue_list("demo").unwrap().remove(0);
+    let current = lab.h.task_board("demo").unwrap().tasks.remove(0);
     assert_eq!(proof.selection.actor, "device:user");
     assert_eq!(proof.selection.profile, "codex");
-    assert_eq!(proof.profile, "claude", "선택 기록만 바뀌며 과거 실행 승인은 바뀌지 않는다");
+    // 사용자가 직접 고친 모델은 기다리는 예약에 바로 반영된다(t-3208): 다시 예약하지 않아도 새 모델로 자리를 기다린다
+    assert_eq!(proof.profile, "codex");
+    assert_eq!(proof.profile_revision, model_selection(&lab.h, "codex").unwrap().2);
+    assert_eq!(proof.approved_block, current.block_sha256);
+    assert_eq!((proof.position, proof.created_ms), (row.position, row.created_ms));
     lab.h.queue_pass("demo").await.unwrap();
-    assert_eq!(lab.h.db.queue_list("demo").unwrap()[0].state, S::Check);
-    let current = lab.h.task_board("demo").unwrap().tasks.remove(0);
+    assert_ne!(lab.h.db.queue_list("demo").unwrap()[0].state, S::Check);
     lab.h
         .task_queue(
             "demo",
@@ -2685,4 +2695,237 @@ async fn full_machine_does_not_block_queued_auto_task_on_free_machine() {
         h.abort();
         let _ = h.await;
     }
+}
+
+/// 사용자가 웹에서 기다리는 예약의 모델·머신을 고치면 그 자리에서 실행값이 바뀐다(t-3208).
+/// 차례·생성 시각·앞 할 일·지정 계정은 그대로이고, 머신만 바꾸면 예약 때 고정한 모델·설정 판도 그대로다.
+/// 지정 계정과 harness가 다른 모델로 바꾸면 계정을 바꾸지 않고 예전처럼 「확인 필요」로 가 예약 갱신에서 계정을 고른다.
+#[tokio::test]
+async fn user_choice_edits_update_waiting_reservation_in_place() {
+    let lab = Lab::new();
+    lab.h.register_account("sample", "claude", &aaa_test_support::token("queue-choice-edit")).unwrap();
+    lab.write(concat!(
+        "## Backlog\n- [ ] 앞\n  앞 범위\n",
+        "- [ ] 계정 지정 (claude@mac-offline) [작업 폴더]\n  계정 범위\n",
+        "- [ ] 자동 계정 (claude@mac-offline) [작업 폴더]\n  자동 범위\n",
+    ));
+    let first = lab.h.task_board("demo").unwrap().tasks[0].id.clone().unwrap();
+    for (line, account) in [(1, Some("sample")), (2, None)] {
+        let t = lab.h.task_board("demo").unwrap().tasks.remove(line);
+        let action = QueueOp::Reserve {
+            account: account.map(Into::into),
+            task: t.title.clone(),
+            block: t.block_sha256.clone(),
+            profile: "claude".into(),
+            profile_revision: model_selection(&lab.h, "claude").unwrap().2,
+            after: None,
+            after_all: Some(vec![first.clone()]),
+        };
+        lab.h.task_queue("demo", action, "device:user").await.unwrap_or_else(|e| panic!("{}", e.message));
+    }
+    let rows = lab.h.db.queue_list("demo").unwrap();
+    let edit = |line: usize, profile: Option<&str>, machine: Option<&str>| {
+        let now = lab.h.task_board("demo").unwrap().tasks.remove(line);
+        let op = TaskOp::Update {
+            at: at(&now),
+            title: None,
+            owner: None,
+            person: false,
+            profile: profile.map(Into::into),
+            machine: machine.map(Into::into),
+            review: None,
+            notes: None,
+            thread: None,
+            done: None,
+            repo: None,
+        };
+        let dir = lab.h.project_dir("demo").unwrap();
+        lab.h.task_write("demo", &dir, &[op], None, "device:user", &empty_ctx(), false).unwrap();
+        let block = lab.h.task_board("demo").unwrap().tasks.remove(line).block_sha256;
+        (lab.h.db.queue_list("demo").unwrap(), block)
+    };
+    let same = |a: &TaskReservation, b: &TaskReservation| {
+        assert_eq!((a.task_id.as_str(), a.position, a.created_ms), (b.task_id.as_str(), b.position, b.created_ms));
+        assert_eq!((&a.account, &a.after_all), (&b.account, &b.after_all));
+        assert_eq!(a.state, S::Queued, "{}", a.reason);
+    };
+    // 머신만: 모델·설정 판은 예약 때 그대로
+    let (now, block) = edit(1, None, Some("mac-two"));
+    assert_eq!(now[0].machine.as_deref(), Some("mac-two"));
+    assert_eq!(
+        (now[0].profile.as_str(), now[0].profile_revision.as_str()),
+        ("claude", rows[0].profile_revision.as_str())
+    );
+    assert_eq!(now[0].approved_block, block);
+    same(&now[0], &rows[0]);
+    // 자동 계정 예약의 모델: 새 모델·설정 판으로
+    let (now, block) = edit(2, Some("codex"), None);
+    assert_eq!((now[1].profile.as_str(), now[1].approved_block.as_str()), ("codex", block.as_str()));
+    assert_eq!(now[1].profile_revision, model_selection(&lab.h, "codex").unwrap().2);
+    assert_eq!(now[1].machine.as_deref(), Some("mac-offline"));
+    same(&now[1], &rows[1]);
+    // 지정 계정과 harness가 다른 모델: 옮기지 않는다
+    let (now, block) = edit(1, Some("codex"), None);
+    assert_eq!(now[0].profile, "claude");
+    assert_ne!(now[0].approved_block, block);
+    lab.h.queue_pass("demo").await.unwrap();
+    let after = lab.h.db.queue_list("demo").unwrap();
+    assert_eq!(after[0].state, S::Check);
+    assert_eq!(after[1].state, S::Queued, "{}", after[1].reason);
+    assert!(after[1].reason.starts_with("앞 할 일"), "{}", after[1].reason);
+}
+
+/// 다른 내용이 이미 바뀐 예약(파일 직접 수정)은 모델을 고쳐도 승인하지 않는다: 예전처럼 「확인 필요」로 가고 다시 예약한다.
+/// coordinator 일반 편집은 고정 선택을 바꾸지 못한다.
+#[tokio::test]
+async fn choice_edit_does_not_approve_stale_or_non_user_reservations() {
+    let lab = Lab::new();
+    let row = one_reservation(&lab).await;
+    lab.write(&format!("{}  직접 덧붙인 줄\n", lab.text()));
+    let t = lab.h.task_board("demo").unwrap().tasks.remove(0);
+    let op = TaskOp::Update {
+        at: at(&t),
+        title: None,
+        owner: None,
+        person: false,
+        profile: Some("codex".into()),
+        machine: None,
+        review: None,
+        notes: None,
+        thread: None,
+        done: None,
+        repo: None,
+    };
+    let dir = lab.h.project_dir("demo").unwrap();
+    let error =
+        lab.h.task_write("demo", &dir, std::slice::from_ref(&op), None, "coordinator:pane", &empty_ctx(), false);
+    assert_eq!(error.unwrap_err().code, ErrorCode::Forbidden);
+    lab.h.task_write("demo", &dir, &[op], None, "device:user", &empty_ctx(), false).unwrap();
+    let kept = lab.h.db.queue_list("demo").unwrap().remove(0);
+    assert_eq!(
+        (kept.profile.as_str(), kept.approved_block.as_str()),
+        (row.profile.as_str(), row.approved_block.as_str())
+    );
+    assert_eq!(kept.selection.profile, "codex");
+    lab.h.queue_pass("demo").await.unwrap();
+    assert_eq!(lab.h.db.queue_list("demo").unwrap()[0].state, S::Check);
+}
+
+/// 원문 저장으로 바꾼 담당, 사람에게 넘긴 담당은 기다리는 예약에 옮기지 않는다: 예전처럼 「확인 필요」로 가 다시 예약한다.
+#[tokio::test]
+async fn raw_or_person_owner_edits_still_need_reapproval() {
+    for how in ["raw", "person"] {
+        let lab = Lab::new();
+        let row = one_reservation(&lab).await;
+        match how {
+            "raw" => {
+                let text =
+                    lab.text().replace("claude@mac-offline", "codex@mac-offline").replace("독립 설명", "바꾼 설명");
+                let expected_sha256 = tasks::sha256(&lab.text());
+                lab.h
+                    .task_edit("demo", vec![TaskOp::RawSave { expected_sha256, text }], None, None, "device:user")
+                    .await
+                    .unwrap();
+            }
+            _ => {
+                let t = lab.h.task_board("demo").unwrap().tasks.remove(0);
+                let op = TaskOp::Update {
+                    at: at(&t),
+                    title: None,
+                    owner: Some("민수".into()),
+                    person: true,
+                    profile: None,
+                    machine: None,
+                    review: None,
+                    notes: None,
+                    thread: None,
+                    done: None,
+                    repo: None,
+                };
+                lab.h.task_edit("demo", vec![op], None, None, "device:user").await.unwrap();
+            }
+        }
+        let kept = lab.h.db.queue_list("demo").unwrap().remove(0);
+        assert_eq!(
+            (kept.profile.as_str(), kept.approved_block.as_str()),
+            (row.profile.as_str(), row.approved_block.as_str()),
+            "{how}"
+        );
+        lab.h.queue_pass("demo").await.unwrap();
+        assert_ne!(lab.h.db.queue_list("demo").unwrap()[0].state, S::Queued, "{how}");
+    }
+}
+
+/// 할 일 보드는 화면이 쓰는 예약만 싣는다: 기다리는·도는 예약과 목록에 있는 할 일의 예약. 지운 할 일의 끝난 예약 이력은
+/// `aaa task queue`에만 남는다.
+#[tokio::test]
+async fn board_queue_omits_finished_history_of_tasks_not_on_the_board() {
+    let lab = Lab::new();
+    let row = one_reservation(&lab).await;
+    lab.h.task_queue("demo", QueueOp::Cancel { task_id: row.task_id.clone() }, "device:user").await.unwrap();
+    assert_eq!(lab.h.task_board("demo").unwrap().queue.len(), 1, "목록에 있는 할 일의 풀린 예약은 상세가 보인다");
+    lab.write("## Backlog\n- [ ] 다른 일\n");
+    assert!(lab.h.task_board("demo").unwrap().queue.is_empty());
+    assert_eq!(lab.h.db.queue_list("demo").unwrap().len(), 1);
+}
+
+/// 바로 반영은 사용자의 담당·모델·머신 칸 편집뿐이다. 검수·저장소 칸과 원문 저장이 끼면 예약 갱신을 거친다.
+#[test]
+fn only_user_owner_model_machine_field_edits_refresh_reservations() {
+    let anchor =
+        aaa_proto::TaskAnchor { list: "Backlog".into(), title: "일".into(), block_sha256: String::new(), line: 1 };
+    let update = |profile: bool, repo: bool| TaskOp::Update {
+        at: anchor.clone(),
+        title: None,
+        owner: None,
+        person: false,
+        profile: profile.then(|| "codex".into()),
+        machine: None,
+        review: None,
+        notes: None,
+        thread: None,
+        done: None,
+        repo: repo.then(|| "다른 저장소".into()),
+    };
+    assert!(refreshable_choice_edit("device:user", &[update(true, false)]));
+    assert!(!refreshable_choice_edit("coordinator:pane", &[update(true, false)]));
+    assert!(!refreshable_choice_edit("device:user", &[update(false, true)]));
+    assert!(!refreshable_choice_edit("device:user", &[update(true, false), update(false, true)]));
+    let raw = TaskOp::RawSave { expected_sha256: String::new(), text: String::new() };
+    assert!(!refreshable_choice_edit("device:user", &[update(true, false), raw]));
+}
+
+/// 보드·context의 열린 thread 목록은 SQL에서 끝난 thread를 거른다: 전체를 풀어 거른 것과 같아야 한다.
+#[tokio::test]
+async fn unfinished_threads_match_unresolved_threads() {
+    let lab = Lab::new();
+    for (status, pending) in [
+        (ThreadStatus::Open, false),
+        (ThreadStatus::Resolved, false),
+        (ThreadStatus::Resolved, true),
+        (ThreadStatus::Failed, false),
+    ] {
+        let id = lab
+            .h
+            .db
+            .thread_insert_next("demo", |id| {
+                let mut r = Lab::rec();
+                r.id = id.into();
+                serde_json::to_string(&r).unwrap()
+            })
+            .unwrap();
+        lab.h
+            .update_rec("demo", &id, |r| {
+                r.status = status;
+                if pending {
+                    r.resolve_pending = Some(Default::default());
+                }
+            })
+            .unwrap();
+    }
+    let ids = |v: Vec<aaa_proto::ThreadView>| v.into_iter().map(|t| t.id).collect::<Vec<_>>();
+    let all = lab.h.threads_of(Some("demo"), None).unwrap();
+    let want: Vec<_> = all.into_iter().filter(|t| t.group != aaa_proto::ThreadGroup::Resolved).collect();
+    assert!(!want.is_empty());
+    assert_eq!(ids(lab.h.unfinished_threads_of("demo").unwrap()), ids(want));
 }
