@@ -69,17 +69,18 @@ export function StateIcon({ state }: { state: TaskState }) {
   return <Icon className={`task-state is-${state}`} aria-hidden="true" />;
 }
 
-/** thread 칩: `t-0468 · 작업 중`, 누르면 그 thread로. 모르는 thread는 누를 수 없다 */
-export function ThreadChip({ id, groups, onThread }: { id: string; groups: ThreadGroups; onThread: (id: string) => void }) {
+/** thread 칩: `t-0468 · 작업 중`, 누르면 그 thread로. 모르는 thread는 누를 수 없다. `heir`는 하위 줄에 단 상위 thread(흐리게, `상위에서 작업 중`) */
+export function ThreadChip({ id, groups, onThread, heir = false }: { id: string; groups: ThreadGroups; onThread: (id: string) => void; heir?: boolean }) {
   const g = groups.get(id);
-  const word = g ? (GROUP_WORD[g] ?? g) : "모름";
+  const own = g ? (GROUP_WORD[g] ?? g) : "모름";
+  const word = !heir ? own : g === "working" ? "상위에서 작업 중" : `상위 ${own}`;
   return (
     <button
       type="button"
-      className={`task-chip task-thread is-${g ?? "unknown"}`}
+      className={`task-chip task-thread is-${g ?? "unknown"}${heir ? " is-heir" : ""}`}
       disabled={g === undefined}
       aria-label={`${id} ${word}, thread 열기`}
-      data-testid={`task-thread-${id}`}
+      data-testid={heir ? `task-heir-${id}` : `task-thread-${id}`}
       onClick={(e) => {
         e.stopPropagation();
         onThread(id);

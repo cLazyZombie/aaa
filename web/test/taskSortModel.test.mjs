@@ -21,12 +21,15 @@ it("속성별 차례·빈 값·0채움 번호와 상태를 지키고 같은 값�
   const model = taskList(board, "all", "", null, groups);
   const sorted = s => titles(sortActiveTasks(model, board, s, groups));
   assert.equal(sortActiveTasks(model, board, "manual", groups), model);
-  assert.deepEqual(sorted("number"), ["가", "다", "나", "라"]);
-  assert.deepEqual(sorted("title"), ["가", "나", "다", "라"]);
-  assert.deepEqual(sorted("state"), ["나", "가", "라", "다"]);
-  for (const s of ["profile", "machine"]) assert.deepEqual(sorted(s), ["가", "다", "나", "라"]);
+  // 작업 중(열린 thread)은 맨 위 묶음이라 정렬하지 않는다(q-8147 1A)
+  assert.deepEqual(model.top.map(r => `${r.kind}:${r.t.title}`), ["active:가"]);
+  for (const s of ACTIVE_TASK_SORTS) assert.equal(sortActiveTasks(model, board, s.key, groups).top, model.top);
+  assert.deepEqual(sorted("number"), ["다", "나", "라"]);
+  assert.deepEqual(sorted("title"), ["나", "다", "라"]);
+  assert.deepEqual(sorted("state"), ["나", "라", "다"]);
+  for (const s of ["profile", "machine"]) assert.deepEqual(sorted(s), ["다", "나", "라"]);
   assert.deepEqual(board, original);
-  assert.deepEqual(titles(model), ["다", "가", "나", "라"]);
+  assert.deepEqual(titles(model), ["다", "나", "라"]);
 });
 
 it("예약과 숨은 예약 자리는 고정하고 하위는 상위와 함께, 거른 뒤에도 묶음을 보존한다", () => {

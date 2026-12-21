@@ -705,9 +705,10 @@ export function TasksView({
     const menuKey = qid ? `queue:${qid}` : `task:${t.line}`;
     const steps = qid
       ? { up: reservedStep(qid, "up") !== null, down: reservedStep(qid, "down") !== null }
+      : r.kind === "active" ? { up: false, down: false }
       : { up: taskStep(t, "up") !== null, down: taskStep(t, "down") !== null };
     const step = (dir: "up" | "down") => {
-      if (!manual) return;
+      if (!manual || r.kind === "active") return;
       if (qid) return stepReserved(qid, dir);
       const op = taskStep(t, dir);
       if (op) act([op]);
@@ -717,7 +718,7 @@ export function TasksView({
       row: r,
       compact: compactRows,
       stage: t.thread ? stages.get(t.thread) : undefined,
-      depth: r.kind === "reserved" ? 0 : r.depth,
+      depth: r.kind === "reserved" || r.kind === "active" ? 0 : r.depth,
       state: taskState(t, groups),
       selected: !(reserved && r.missing) && current?.line === t.line,
       groups,
@@ -725,7 +726,8 @@ export function TasksView({
       ordering: canEdit && manual && ordering,
       steps,
       onStep: step,
-      draggable: canEdit && manual && !coarse && r.kind !== "under" && !(reserved && r.missing),
+      // 작업 중 행은 예약 차례도 파일 차례도 아니다: 끌지 않는다
+      draggable: canEdit && manual && !coarse && r.kind !== "under" && r.kind !== "active" && !(reserved && r.missing),
       dragging: drag !== null && (qid ? drag.qid === qid : drag.qid === null && drag.line === t.line),
       drop: drag?.over === key ? drag.side : undefined,
       flash: r.kind === "task" && flash !== null && t.id === flash,
@@ -870,7 +872,7 @@ export function TasksView({
               <p className="tasks-empty">예약이 없다</p>
             )}
             {model && model.top.length > 0 && (
-              <ul className="task-rows task-reserved-rows" aria-label="예약(위에서부터 차례로 시작)" data-testid="tasks-reserved">
+              <ul className="task-rows task-reserved-rows" aria-label="작업 중·예약(예약은 위에서부터 차례로 시작)" data-testid="tasks-reserved">
                 {model.top.map((r) =>
                   r.kind === "gap" ? (
                     <li key={r.key} className="task-gap" data-testid="task-gap">
@@ -888,7 +890,7 @@ export function TasksView({
               <div
                 className={`task-sep${model.top.length === 0 ? " is-empty" : ""}${drag?.over === "res-end" ? " is-over" : ""}`}
                 role="separator"
-                title="위는 예약 차례, 아래는 할 일 차례"
+                title="위는 작업 중·예약 차례, 아래는 할 일 차례"
                 data-testid="task-res-end"
                 onDragOver={onResEndDragOver}
                 onDrop={onResEndDrop}
@@ -1165,12 +1167,16 @@ function TaskRow({ t, row, compact, stage, depth, state, selected, groups, canEd
   const attachments = attachmentsOf(t.notes.join("\n")).length;
   const reserved = row.kind === "reserved";
   const check = reserved && row.q.state === "check";
+  const crumb = row.kind === "reserved" || row.kind === "active" ? row.crumb : null;
+  // 상위 thread가 함께 맡은 하위: 흐린 진행 중 표지와 그 thread 칩
+  const heir = row.kind === "under" || row.kind === "task" ? row.heir : null;
   return (
     <li
-      className={`task-row is-${state}${reserved ? " is-reserved" : ""}${row.kind === "under" ? " is-under" : ""}${selected ? " is-selected" : ""}${t.done ? " is-done" : ""}${dragging ? " is-dragging" : ""}${drop ? ` is-drop-${drop}` : ""}${flash ? " is-flash" : ""}`}
+      className={`task-row is-${state}${reserved ? " is-reserved" : ""}${row.kind === "under" ? " is-under" : ""}${row.kind === "active" ? " is-active" : ""}${heir ? " is-heir" : ""}${selected ? " is-selected" : ""}${t.done ? " is-done" : ""}${dragging ? " is-dragging" : ""}${drop ? ` is-drop-${drop}` : ""}${flash ? " is-flash" : ""}`}
       style={{ "--task-depth": depth } as CSSProperties}
       data-task-state={state}
       data-kind={row.kind}
+      data-heir={heir ?? undefined}
       data-testid={reserved && row.missing ? `task-q-${row.q.task_id}` : `task-${t.line}`}
       data-title={t.title}
       data-short-id={t.short_id ?? ""}
@@ -1194,11 +1200,11 @@ function TaskRow({ t, row, compact, stage, depth, state, selected, groups, canEd
           onStep(e.key === "ArrowUp" ? "up" : "down");
         }}
       >
-        {reserved ? <span className={`task-reserved-dot${check ? " is-check" : ""}`} role="img" aria-label={check ? "예약 · 확인 필요" : "예약됨"} title={check ? "예약 · 확인 필요(상세에 까닭)" : "예약됨 · 자리 나면 시작"} /> : <StateIcon state={state} />}
+        {reserved ? <span className={`task-reserved-dot${check ? " is-check" : ""}`} role="img" aria-label={check ? "예약 · 확인 필요" : "예약됨"} title={check ? "예약 · 확인 필요(상세에 까닭)" : "예약됨 · 자리 나면 시작"} /> : heir ? <CircleDot className="task-state is-run is-heir" aria-hidden="true" /> : <StateIcon state={state} />}
         <span className="task-id-cell">{t.short_id && <ListId id={t.short_id} testId="task-short-id" />}</span>
         <span className="task-title" title={t.title}>
-          <span className="sr-only">{reserved ? (check ? "예약 · 확인 필요" : "예약") : TASK_STATE_LABEL[state]}: </span>
-          {reserved && row.crumb && <span className="task-crumb" data-testid="task-crumb">{row.crumb.short_id ?? ""} {row.crumb.title} › </span>}
+          <span className="sr-only">{reserved ? (check ? "예약 · 확인 필요" : "예약") : heir ? "상위에서 진행 중" : TASK_STATE_LABEL[state]}: </span>
+          {crumb && <span className="task-crumb" data-testid="task-crumb">{crumb.short_id ?? ""} {crumb.title} › </span>}
           {t.title}
         </span>
         {compact && withoutAttachments(t.notes.join("\n")) !== "" && <span className="task-notes-mobile" role="img" aria-label="메모 있음" title="메모 있음">≡</span>}
@@ -1228,6 +1234,7 @@ function TaskRow({ t, row, compact, stage, depth, state, selected, groups, canEd
           </span>
         )}
         {t.thread && <ThreadChip id={t.thread} groups={groups} onThread={onThread} />}
+        {heir && <ThreadChip id={heir} groups={groups} onThread={onThread} heir />}
       </div>
       {ordering ? (
         <span className="task-steps">
