@@ -764,3 +764,7 @@ button.task-chip:disabled { cursor: default; color: var(--text-dim); }
 
 .task-reserve-after-many { margin: 0; padding: var(--space-2); border: 1px solid var(--border); max-height: 160px; overflow: auto; font-size: var(--fs-xs); }
 .task-reserve-after-many label { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1) 0; }
+
+/* 상위 thread가 함께 맡은 하위(t-3206): 흐린 진행 중 표지와 점선 thread 칩 */
+.task-state.is-heir { opacity: 0.55; }
+.task-thread.is-heir { border-style: dashed; opacity: 0.75; }

@@ -81,20 +81,21 @@ export function agentOwner(profile: string, machine: string): string {
 const has = (needle: string, text: string | null | undefined) => (text ?? "").toLowerCase().includes(needle);
 
 /** 전체 외 칩은 서로 겹치지 않는다. 실행 상태·예약을 먼저 보고, 시작 전 일만 담당에 따라 나눈다. */
-export function taskCategory(t: TaskView, groups: ThreadGroups, reserved = false): Exclude<TaskFilter, "all"> {
+/** `carried`: 상위 thread가 함께 맡았거나 예약에서 시작 중이라 제 thread 없이도 진행 중이다 */
+export function taskCategory(t: TaskView, groups: ThreadGroups, reserved = false, carried = false): Exclude<TaskFilter, "all"> {
   // 예약 확인 필요도 예약 칩에서 내용·차례를 함께 다룬다(기존 예약 UX).
   if (reserved) return "reserved";
   const state = taskState(t, groups);
   if (state === "problem" || state === "check" || state === "done") return "check";
-  if (state === "run") return "running";
+  if (state === "run" || carried) return "running";
   if (state === "parked") return "parked";
   if (t.owner === "me") return "mine";
   return unassigned(t) ? "unassigned" : "waiting";
 }
 
 /** 검색(제목·메모·owner)과 거르기 칩에 맞나 */
-export function taskMatches(t: TaskView, filter: TaskFilter, query: string, groups: ThreadGroups, reserved = false): boolean {
-  if (filter !== "all" && taskCategory(t, groups, reserved) !== filter) return false;
+export function taskMatches(t: TaskView, filter: TaskFilter, query: string, groups: ThreadGroups, reserved = false, carried = false): boolean {
+  if (filter !== "all" && taskCategory(t, groups, reserved, carried) !== filter) return false;
   const needle = query.trim().toLowerCase();
   if (needle === "") return true;
   return has(needle, t.short_id) || has(needle, t.title) || has(needle, t.owner) || t.notes.some((n) => has(needle, n));
@@ -170,16 +171,34 @@ export function repoChoices(board: TaskBoard | null): { key: string; label: stri
   return out;
 }
 
-/** 한 목록의 행. `reserved`는 맨 위 예약(차례대로), `under`는 예약한 상위를 따라 올라온 하위(2A), `gap`은 저장소로 거를 때 사이에 숨은 예약,
- * `task`는 일반 할 일(파일 차례) */
+/** 한 목록의 행. `active`는 맨 위 작업 중(열린 thread·시작한 예약, 파일 차례), `reserved`는 그 밑 예약(차례대로), `under`는 작업 중·예약한
+ * 상위를 따라 올라온 하위(2A), `gap`은 저장소로 거를 때 사이에 숨은 예약, `task`는 일반 할 일(파일 차례). `heir`는 하위를 함께 맡은
+ * 상위의 열린 thread다(하위 자신은 thread가 없고 끝나지 않았을 때만) */
 export type TaskListRow =
+  | { kind: "active"; key: string; t: TaskView; crumb: TaskView | null }
   | { kind: "reserved"; key: string; t: TaskView; q: TaskReservation; crumb: TaskView | null; missing: boolean }
-  | { kind: "under"; key: string; t: TaskView; depth: number }
+  | { kind: "under"; key: string; t: TaskView; depth: number; heir: string | null }
   | { kind: "gap"; key: string; n: number; repos: string[] }
-  | { kind: "task"; key: string; t: TaskView; depth: number; reservedKids: number };
+  | { kind: "task"; key: string; t: TaskView; depth: number; reservedKids: number; heir: string | null };
+
+/**
+ * 하위를 함께 맡은 상위 thread: 하위가 형식 어긋남·확인 필요·완료·자기 열린 thread 없이 대기면, 가장 가까운 진행 중 조상의 thread.
+ * 하위에 따로 이어진 열린 thread가 있으면 그것이 먼저다(null)
+ */
+export function heirThread(t: TaskView, byLine: ReadonlyMap<number, TaskView>, groups: ThreadGroups): string | null {
+  if (taskState(t, groups) !== "wait") return null;
+  const seen = new Set<number>();
+  for (let up = t.parent; up !== null && !seen.has(up); up = byLine.get(up)?.parent ?? null) {
+    seen.add(up);
+    const p = byLine.get(up);
+    if (!p) return null;
+    if (p.thread && taskState(p, groups) === "run") return p.thread;
+  }
+  return null;
+}
 
 export interface TaskListModel {
-  /** 맨 위 예약 묶음(예약·따라 올라온 하위·숨은 예약 줄) */
+  /** 맨 위 묶음(작업 중·예약·따라 올라온 하위·숨은 예약 줄) */
   top: TaskListRow[];
   /** 그 밑 일반 할 일 */
   rest: TaskListRow[];
@@ -190,32 +209,63 @@ export interface TaskListModel {
 }
 
 /**
- * 한 목록(plan §8.393): 예약은 맨 위 예약 차례대로, 그 밑에 일반 할 일이 파일 차례로. 상위를 예약하면 하위가 그 밑에 함께 올라가고(2A),
- * 하위만 예약하면 상위 경로(crumb)가 붙고 상위 행에 「하위 N 예약됨」이 붙는다. 상태 거르기와 저장소 거르기는 함께 걸린다. 저장소로 걸러
- * 숨은 예약은 그 자리에 흐린 한 줄(`gap`)로 남긴다(차례는 그대로다). `repo`가 null이면 전체다.
+ * 한 목록(plan §8.393): 맨 위에 작업 중(열린 thread와 이어졌거나 예약에서 시작한 할 일, 파일 차례), 그 밑에 예약이 예약 차례대로, 그 밑에
+ * 일반 할 일이 파일 차례로. 작업 중·예약한 상위의 하위는 그 밑에 함께 올라가고(2A), 하위만 작업 중·예약이면 상위 경로(crumb)가 붙고
+ * 상위 행에 「하위 N 예약됨」이 붙는다. 상태 거르기와 저장소 거르기는 함께 걸린다. 저장소로 걸러 숨은 예약은 그 자리에 흐린 한 줄(`gap`)로
+ * 남긴다(차례는 그대로다). `repo`가 null이면 전체다.
  */
 export function taskList(board: TaskBoard, filter: TaskFilter, query: string, repo: string | null, groups: ThreadGroups): TaskListModel {
   const byLine = new Map(board.tasks.map((t) => [t.line, t]));
   const byId = new Map(board.tasks.filter((t) => t.id).map((t) => [t.id!, t]));
   const pending = pendingQueue(board);
   const reservedLines = new Set(pending.flatMap((q) => { const t = byId.get(q.task_id); return t ? [t.line] : []; }));
+  // 예약에서 시작했지만 thread가 아직 묶음에 없는(시작 중) 할 일도 작업 중으로 올린다
+  const started = new Set((board.queue ?? []).filter((q) => q.state === "starting" || q.state === "running").map((q) => q.task_id));
+  const heirs = new Map(board.tasks.map((t) => [t.line, heirThread(t, byLine, groups)]));
+  const heirOf = (t: TaskView) => heirs.get(t.line) ?? null;
   const inRepo = (t: TaskView) => repo === null || repoKey(t) === repo;
-  const matches = (t: TaskView) => taskMatches(t, filter, query, groups, reservedLines.has(t.line));
-  // 예약한 조상이 있나(있으면 그 예약 밑에 따라 올라간다)
-  const underReserved = (t: TaskView) => {
+  const startingWait = (t: TaskView) => t.id !== null && started.has(t.id) && taskState(t, groups) === "wait";
+  const carried = (t: TaskView) => heirOf(t) !== null || startingWait(t);
+  const matches = (t: TaskView) => taskMatches(t, filter, query, groups, reservedLines.has(t.line), carried(t));
+  const active = (t: TaskView) => !reservedLines.has(t.line) && (taskState(t, groups) === "run" || startingWait(t));
+  // 맨 위에 보인 행 중 하위를 데리고 올라간 줄(작업 중·예약)
+  const lifted = new Set<number>();
+  const ancestorIn = (t: TaskView, lines: ReadonlySet<number>) => {
     const seen = new Set<number>();
     for (let up = t.parent; up !== null && !seen.has(up); up = byLine.get(up)?.parent ?? null) {
       seen.add(up);
-      if (reservedLines.has(up)) return true;
+      if (lines.has(up)) return true;
     }
     return false;
   };
   const top: TaskListRow[] = [];
+  // 이미 맨 위에 보인 줄(예약한 상위 밑에 작업 중인 하위가 두 번 보이지 않게)
+  const shown = new Set<number>();
+  const lift = (t: TaskView) => {
+    lifted.add(t.line);
+    if (filter === "reserved") return;
+    // 하위는 따로 예약한 것이 아니면 상위 밑에 함께(2A). 따로 예약한 하위는 제 차례에 보인다
+    const kids = descendants(board, t);
+    const depth = taskDepth(t, byLine);
+    for (const k of board.tasks) {
+      if (kids.has(k.line) && !reservedLines.has(k.line) && !shown.has(k.line) && inRepo(k) && matches(k)) {
+        shown.add(k.line);
+        top.push({ kind: "under", key: `u:${k.line}`, t: k, depth: taskDepth(k, byLine) - depth, heir: heirOf(k) });
+      }
+    }
+  };
+  for (const t of board.tasks) {
+    if (!active(t) || !inRepo(t) || !matches(t) || ancestorIn(t, lifted)) continue;
+    shown.add(t.line);
+    top.push({ kind: "active", key: `a:${t.line}`, t, crumb: t.parent !== null ? (byLine.get(t.parent) ?? null) : null });
+    lift(t);
+  }
   let hidden: TaskView[] = [];
   const flush = () => {
     if (hidden.length > 0) top.push({ kind: "gap", key: `gap:${top.length}`, n: hidden.length, repos: [...new Set(hidden.map((t) => repoKey(t) || "정하지 않음"))] });
     hidden = [];
   };
+  const reservedFrom = top.length;
   for (const q of pending) {
     const live = byId.get(q.task_id);
     const t = live ?? q.task;
@@ -227,23 +277,18 @@ export function taskList(board: TaskBoard, filter: TaskFilter, query: string, re
     if (show) flush();
     const parent = live && t.parent !== null ? (byLine.get(t.parent) ?? null) : null;
     if (show) top.push({ kind: "reserved", key: `q:${q.task_id}`, t, q, crumb: parent, missing: !live });
-    if (!live || filter === "reserved") continue;
-    // 하위는 따로 예약한 것이 아니면 상위 밑에 함께(2A). 따로 예약한 하위는 제 차례에 보인다
-    const kids = descendants(board, t);
-    const depth = taskDepth(t, byLine);
-    for (const k of board.tasks) {
-      if (kids.has(k.line) && !reservedLines.has(k.line) && inRepo(k) && matches(k)) top.push({ kind: "under", key: `u:${k.line}`, t: k, depth: taskDepth(k, byLine) - depth });
-    }
+    if (!live) continue;
+    lift(t);
   }
-  if (top.some((r) => r.kind !== "gap")) flush();
-  else top.length = 0;
+  if (top.slice(reservedFrom).some((r) => r.kind !== "gap")) flush();
+  else top.length = reservedFrom;
   const rest: TaskListRow[] = [];
   if (filter !== "reserved") {
     for (const t of board.tasks) {
-      if (reservedLines.has(t.line) || underReserved(t) || !inRepo(t) || !matches(t)) continue;
+      if (reservedLines.has(t.line) || ancestorIn(t, reservedLines) || lifted.has(t.line) || ancestorIn(t, lifted) || !inRepo(t) || !matches(t)) continue;
       let reservedKids = 0;
       for (const l of descendants(board, t)) if (reservedLines.has(l)) reservedKids += 1;
-      rest.push({ kind: "task", key: `t:${t.line}`, t, depth: taskDepth(t, byLine), reservedKids });
+      rest.push({ kind: "task", key: `t:${t.line}`, t, depth: taskDepth(t, byLine), reservedKids, heir: heirOf(t) });
     }
   }
   const scoped = board.tasks.filter(inRepo);
@@ -251,7 +296,7 @@ export function taskList(board: TaskBoard, filter: TaskFilter, query: string, re
     all: scoped.length,
     mine: 0, unassigned: 0, waiting: 0, running: 0, parked: 0, reserved: 0, check: 0,
   };
-  for (const t of scoped) counts[taskCategory(t, groups, reservedLines.has(t.line))] += 1;
+  for (const t of scoped) counts[taskCategory(t, groups, reservedLines.has(t.line), carried(t))] += 1;
   // 연결이 실제로 끊긴 예약도 보이는 행이다. 예약 칩에서 숨기거나 0개로 세지 않는다.
   const missing = pending.filter((q) => !byId.has(q.task_id) && inRepo(q.task));
   counts.all += missing.length;

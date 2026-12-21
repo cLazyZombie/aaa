@@ -1,7 +1,7 @@
 // 할 일 화면의 행 상태·거르기·검색·배지 셈(src/tasksModel.ts, 할 일 보기 T1, plan §8.306).
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { agentOwner, agentParts, anchorOf, canonicalLine, defaultMachine, descendants, draftOf, draftOps, REPO_DIR, repoMachines, repoName, dropOp, emptyDraft, findTask, moveOp, ownerKindOf, ownerLabel, parentAnchor, taskBadge, handOffText, ownerFixes, startable, linkCandidates, newAutoCleans, lastLogId, mineKeys, taskDepth, taskMatches, taskList, taskState, unassigned, pendingQueue, reservedTasks, queueDropPosition, queueStep, queueWhy, repoChoices, unreserveHome } from "../src/tasksModel.ts";
+import { agentOwner, agentParts, anchorOf, canonicalLine, defaultMachine, descendants, draftOf, draftOps, REPO_DIR, repoMachines, repoName, dropOp, emptyDraft, findTask, moveOp, ownerKindOf, ownerLabel, parentAnchor, taskBadge, handOffText, heirThread, ownerFixes, startable, linkCandidates, newAutoCleans, lastLogId, mineKeys, taskDepth, taskMatches, taskList, taskState, unassigned, pendingQueue, reservedTasks, queueDropPosition, queueStep, queueWhy, repoChoices, unreserveHome } from "../src/tasksModel.ts";
 
 const task = (over) => ({ list: "Backlog", title: "일", owner: null, thread: null, notes: [], done: false, line: 1, raw: "- [ ] 일", block_sha256: "", parent: null, problems: [], ...over });
 const MISREAD = "owner 칸이 owner 꼴이 아님: t-0001 S4 뒤";
@@ -313,12 +313,12 @@ describe("할 일 한 목록과 예약", () => {
   const board = (queue) => ({ project: "p", sha256: "", lists: [{ name: "Backlog", notes: [] }, { name: "Later", notes: [] }], tasks, unlinked_threads: [], notes_files: [], repos: ["aaa", "rc"], queue });
   const rows = (rs) => rs.map((r) => (r.kind === "gap" ? `gap:${r.n}:${r.repos.join("·")}` : `${r.kind}:${r.t.title}${r.kind === "under" ? `@${r.depth}` : ""}${r.kind === "task" && r.reservedKids ? `+${r.reservedKids}` : ""}${r.kind === "reserved" && r.crumb ? `<${r.crumb.title}` : ""}`));
 
-  it("예약은 host 차례대로 맨 위, 시작했거나 끝·취소한 예약은 원래 자리. 상위 예약은 하위를 데리고 올라간다(2A)", () => {
+  it("예약은 host 차례대로 맨 위, 시작한 예약은 작업 중으로 그 앞(q-8147 1A), 끝·취소한 예약은 원래 자리. 상위 예약은 하위를 데리고 올라간다(2A)", () => {
     const b = board([q(4, 2), q(1, 1), q(5, 3, { state: "running" }), q(6, 4, { state: "cancelled" }), q(7, 5, { state: "check", reason: "알려지지 않은 모델" })]);
     assert.deepEqual(pendingQueue(b).map((x) => x.task_id), ["ID1", "ID4", "ID7"]);
     const m = taskList(b, "all", "", null, groups);
-    assert.deepEqual(rows(m.top), ["reserved:상위", "under:하위 하나@1", "under:하위 둘@1", "reserved:rc 일", "reserved:정하지 않음"]);
-    assert.deepEqual(rows(m.rest), ["task:진행 일", "task:둘째 목록"]);
+    assert.deepEqual(rows(m.top), ["active:진행 일", "reserved:상위", "under:하위 하나@1", "under:하위 둘@1", "reserved:rc 일", "reserved:정하지 않음"]);
+    assert.deepEqual(rows(m.rest), ["task:둘째 목록"]);
     assert.equal(m.counts.reserved, 3);
     assert.equal(reservedTasks(b), 3, "활동 막대 예약 배지는 시작 전 예약(자리 대기·확인 필요)만 센다");
     assert.equal(reservedTasks(board([q(5, 1, { state: "starting" }), q(6, 2, { state: "finished" })])), 0);
@@ -331,7 +331,7 @@ describe("할 일 한 목록과 예약", () => {
   it("하위만 예약하면 상위 경로가 붙고 상위 행에 「하위 N 예약됨」. 「예약」 거르기는 예약 행만", () => {
     const b = board([q(3, 1)]);
     const m = taskList(b, "all", "", null, groups);
-    assert.deepEqual(rows(m.top), ["reserved:하위 둘<상위"]);
+    assert.deepEqual(rows(m.top), ["active:진행 일", "reserved:하위 둘<상위"]);
     assert.deepEqual(rows(m.rest).slice(0, 2), ["task:상위+1", "task:하위 하나"]);
     const r = taskList(board([q(1, 1)]), "reserved", "", null, groups);
     assert.deepEqual(rows(r.top), ["reserved:상위"]);
@@ -371,6 +371,59 @@ describe("할 일 한 목록과 예약", () => {
     }
     assert.deepEqual(rows(taskList(b, "reserved", "", "rc", groups).top), []);
     assert.equal(repoChoices(b).find((c) => c.key === "aaa").n, 6);
+  });
+
+  // 작업 중 묶음과 상위 thread가 맡은 하위(t-3206, q-8147 1A)
+  const heirRows = (rs) => rs.map((r) => `${r.kind}:${r.t.title}${r.kind === "under" ? `@${r.depth}` : ""}${r.heir ? `^${r.heir}` : ""}${r.kind === "active" && r.crumb ? `<${r.crumb.title}` : ""}`);
+  const family = (parentThread, over = {}) => [
+    t(1, "앞 일"),
+    t(2, "묶음", { thread: parentThread }),
+    t(3, "하위 대기", { parent: 2 }),
+    t(4, "손자 대기", { parent: 3 }),
+    t(5, "하위 따로", { parent: 2, thread: "t-0003" }),
+    t(6, "하위 완료", { parent: 2, done: true }),
+    t(7, "하위 어긋남", { parent: 2, problems: [MISREAD] }),
+    t(8, "뒤 일"),
+  ].map((x) => ({ ...x, ...(over[x.line] ?? {}) }));
+  const fboard = (ts, queue = []) => ({ ...board(queue), tasks: ts });
+
+  it("작업 중 상위는 하위와 맨 위에, 대기 하위만 상위 thread를 잇고 제 thread·완료·어긋남이 먼저다", () => {
+    const ts = family("t-0001");
+    const byLine = new Map(ts.map((x) => [x.line, x]));
+    assert.deepEqual(ts.map((x) => heirThread(x, byLine, groups)), [null, null, "t-0001", "t-0001", null, null, null, null]);
+    const m = taskList(fboard(ts), "all", "", null, groups);
+    assert.deepEqual(heirRows(m.top), ["active:묶음", "under:하위 대기@1^t-0001", "under:손자 대기@2^t-0001", "under:하위 따로@1", "under:하위 완료@1", "under:하위 어긋남@1"]);
+    assert.deepEqual(heirRows(m.rest), ["task:앞 일", "task:뒤 일"]);
+    // 상위가 맡은 하위는 「진행 중」에 센다. 칩 합은 전체다
+    assert.equal(m.counts.running, 4);
+    assert.equal(Object.entries(m.counts).filter(([f]) => f !== "all").reduce((n, [, c]) => n + c, 0), m.counts.all);
+    const running = taskList(fboard(ts), "running", "", null, groups);
+    assert.deepEqual(heirRows(running.top), ["active:묶음", "under:하위 대기@1^t-0001", "under:손자 대기@2^t-0001", "under:하위 따로@1"]);
+    assert.deepEqual(running.rest, []);
+    assert.deepEqual(taskList(fboard(ts), "reserved", "", null, groups).top, [], "「예약」 거르기에 작업 중은 없다");
+  });
+
+  it("상위 thread가 끝나거나 보류면 하위 칩이 없고 모두 원래 자리다", () => {
+    for (const thread of ["t-0002", "t-0004", null]) {
+      const ts = family(thread);
+      const byLine = new Map(ts.map((x) => [x.line, x]));
+      assert.deepEqual(ts.map((x) => heirThread(x, byLine, groups)).filter(Boolean), [], String(thread));
+      const m = taskList(fboard(ts), "all", "", null, groups);
+      // 하위가 따로 맡은 thread만 작업 중으로 올라가고 상위 경로가 붙는다
+      assert.deepEqual(heirRows(m.top), ["active:하위 따로<묶음"], String(thread));
+      assert.deepEqual(heirRows(m.rest), ["task:앞 일", "task:묶음", "task:하위 대기", "task:손자 대기", "task:하위 완료", "task:하위 어긋남", "task:뒤 일"], String(thread));
+    }
+  });
+
+  it("예약에서 시작 중이라 thread가 아직 없어도 작업 중이다. 예약한 상위 밑의 작업 중 하위는 한 번만 보인다", () => {
+    const ts = family(null);
+    const starting = taskList(fboard(ts, [q(8, 1, { state: "starting" })]), "all", "", null, groups);
+    assert.deepEqual(heirRows(starting.top), ["active:하위 따로<묶음", "active:뒤 일"]);
+    assert.equal(starting.counts.running, 2, "시작 중인 예약도 「진행 중」에 센다");
+    assert.deepEqual(heirRows(taskList(fboard(ts, [q(8, 1, { state: "starting" })]), "running", "", null, groups).top), ["active:하위 따로<묶음", "active:뒤 일"]);
+    const m = taskList(fboard(ts, [q(2, 1)]), "all", "", null, groups);
+    assert.deepEqual(heirRows(m.top), ["active:하위 따로<묶음", "reserved:묶음", "under:하위 대기@1", "under:손자 대기@2", "under:하위 완료@1", "under:하위 어긋남@1"]);
+    assert.deepEqual(heirRows(m.rest), ["task:앞 일", "task:뒤 일"]);
   });
 
   it("예약 차례 순번: 놓은 자리 앞·뒤, 같은 자리는 없음, 일반 → 예약은 그 자리에", () => {
