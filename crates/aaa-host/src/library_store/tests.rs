@@ -140,8 +140,12 @@ async fn compact_links_old_duplicate_versions_without_changing_bytes_and_dry_run
     assert_eq!((again.linked_files, again.shared_files), (0, 2));
 }
 
+/// 되돌리기는 프로세스에 하나만 돈다(`library_restore`의 `RUNNING`). 되돌리기를 부르는 시험끼리는 차례로 돈다
+static RESTORE_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test]
 async fn restore_brings_moved_versions_back_linked_and_leaves_the_source_untouched() {
+    let _one = RESTORE_TESTS.lock().await;
     let lab = Lab::new(20, 20 * 1024);
     let ids: Vec<_> = ["a", "bb", "ccc"].iter().map(|t| lab.publish("week", t).unwrap()).collect();
     let overflow = lab.root.join("overflow");
@@ -318,6 +322,7 @@ fn repeated_path_in_one_version_never_rewrites_the_inode_shared_with_older_versi
 /// 판 수 상한이 켜져 있으면 되돌리기 전에 상한 밖 판의 원장·목록이 지워지고, 되돌리기는 남은 판만 가져온다.
 #[tokio::test]
 async fn moved_out_versions_do_not_break_usage_or_retention_and_cap_zero_keeps_them_for_restore() {
+    let _one = RESTORE_TESTS.lock().await;
     for cap in [2u64, 0] {
         let lab = Lab::new(cap, 20 * 1024);
         let h = &lab.h;
