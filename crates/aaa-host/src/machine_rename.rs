@@ -401,7 +401,7 @@ impl Host {
             self.sync_machine_label(&machine.id, &conn, &features);
         }
         for (project, _) in projects {
-            let _ = self.task_events.send((project.clone(), "machine-rename".into()));
+            let _ = self.send_task_event((project.clone(), "machine-rename".into()));
             match self.threads_of(Some(&project), None) {
                 Ok(threads) => {
                     for thread in threads {

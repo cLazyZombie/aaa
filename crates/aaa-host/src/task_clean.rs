@@ -448,7 +448,7 @@ impl Host {
                 .inspect_err(|error| aaa_common::diagnostic::observe(error, "선택 파일을 읽지 못해 기본값을 쓴다"))
                 .unwrap_or_default();
             aaa_common::diagnostic::ignored(
-                self.task_events.send((project.to_string(), tasks::sha256(&text))),
+                self.send_task_event((project.to_string(), tasks::sha256(&text))),
                 "수신자가 끝난 뒤에도 현재 작업은 마친다",
             );
         }

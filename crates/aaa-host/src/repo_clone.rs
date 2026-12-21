@@ -360,7 +360,7 @@ impl Host {
         pending.registered.insert(mid.to_owned());
         self.save_clone_registry(project, None, &registry)?;
         self.db.audit("repo-clone", "project_set", &format!("{project} repos.add={path}@{}", self.machine_name(mid)));
-        let _ = self.task_events.send((project.into(), "repo-clone".into()));
+        let _ = self.send_task_event((project.into(), "repo-clone".into()));
         self.tick_wake.notify_one();
         Ok(true)
     }

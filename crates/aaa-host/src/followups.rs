@@ -214,7 +214,7 @@ impl Host {
         self.flow(&rec, "followup_handled", Some(format!("threads/{thread}.md")), "완료 보고의 후속을 기록했다");
         let text = std::fs::read_to_string(&path).map_err(internal)?;
         aaa_common::diagnostic::ignored(
-            self.task_events.send((project.into(), tasks::sha256(&text))),
+            self.send_task_event((project.into(), tasks::sha256(&text))),
             "후속 처리 뒤 할 일 갱신",
         );
         self.tick_wake.notify_one();

@@ -115,6 +115,19 @@ impl Db {
         Ok(rows)
     }
 
+    /// 끝나지 않은 thread만(할 일 보드·coordinator 요약). 「끝남」 판정(`ThreadGroup::Resolved`)과 같은 칸을 기록 JSON에서
+    /// 본다: resolve했어도 정리 의도(`resolve_pending`)가 남은 thread는 아직 끝나지 않았다. 끝난 thread 전문은 읽지 않는다.
+    pub(crate) fn threads_unfinished(&self, project: &str) -> Result<Vec<String>> {
+        let c = self.conn.lock().unwrap();
+        let mut st = c.prepare_cached(
+            "SELECT data FROM threads WHERE project=?1
+               AND (NOT json_valid(data) OR json_extract(data, '$.status') IS NOT 'resolved'
+                    OR json_extract(data, '$.resolve_pending') IS NOT NULL)
+             ORDER BY project, CAST(SUBSTR(id, 3) AS INTEGER)",
+        )?;
+        Ok(st.query_map([project], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?)
+    }
+
     /// 호출자 확인에서 다른 pane의 저장 기록을 읽지 않는다. 같은 pane에 붙은 후보의 순서는 threads와 같다.
     pub(crate) fn threads_for_pane(&self, pane: &str) -> Result<Vec<String>> {
         let c = self.conn.lock().unwrap();

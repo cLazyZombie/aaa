@@ -379,6 +379,7 @@ pub const AGENT_LINK: Version = Version { major: 1, minor: 11 };
 //        (ArtifactStatus.expires_at_ms, 선택). AGENT_LINK 1.11의 선택 기능 thread_temp_sweep.v1(ThreadTempSweep)·
 //        ArtifactCheck.expired(선택 칸, 옛 agent는 버린다)를 함께 쓴다.
 // 같은 1.211에 ScreenText.cursor_visible(선택, t-3140)을 더한다. 웹은 읽지 않는다.
+// 같은 1.211에 할 일 보드 queue에서 목록에 없는 할 일의 끝난 예약 이력을 뺀다(t-3208, 모양은 같다).
 pub const FRONT_API: Version = Version { major: 1, minor: 211 };
 /// agent ↔ session host(내부). 세션이 몇 주 이어질 수 있으므로 이전 session host와 호환해야 한다.
 /// 1.1: `SessionRequest::Detect`(harness 상태 감지 입력). agent는 1.0 session host에 보내지 않고 `Screen`을 쓴다.

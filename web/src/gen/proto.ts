@@ -1080,7 +1080,11 @@ other: boolean, };
 
 export type DesignSaveFile = { path: string, base?: string, text: string, };
 
-export type TaskBoard = { queue: Array<TaskReservation>, project: string,
+export type TaskBoard = {
+/**
+ * 화면이 쓰는 예약: 기다리는·도는 예약과 목록에 있는 할 일의 예약. 지운·보관한 할 일의 끝난 이력은 `TaskQueue { action: List }`(`aaa task queue`)에 있다
+ */
+queue: Array<TaskReservation>, project: string,
 /**
  * 파일 전체 바이트의 sha256(파일이 없으면 빈 글의 hash)
  */

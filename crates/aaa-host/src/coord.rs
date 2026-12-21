@@ -13,8 +13,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use aaa_proto::{
-    ErrorBody, ErrorCode, FrontResponse, MessageMode, OwnerChoice, ProjectContext, TaskAction, TaskBoard, TaskConflict,
-    TaskEditChange, TaskEditReceipt, TaskLogFilter, TaskOp, TaskThread, TaskView, ThreadGroup, ThreadStatus,
+    ErrorBody, ErrorCode, FrontResponse, MessageMode, OwnerChoice, ProjectContext, QueueState, TaskAction, TaskBoard,
+    TaskConflict, TaskEditChange, TaskEditReceipt, TaskLogFilter, TaskOp, TaskThread, TaskView, ThreadStatus,
 };
 
 use crate::file_rev::{self, Edit};
@@ -536,7 +536,11 @@ impl Host {
 
     /// 할 일 화면(`tasks`): TASKS.md 목록·task, task 없는 열린 thread. 읽은 파일 상태를 ticker 기억에 심는다
     /// (host가 뜬 직후 첫 tick 전에 읽고 그사이 바뀐 것을 놓치지 않게)
-    pub(crate) fn task_board(&self, project: &str) -> Result<TaskBoard, ErrorBody> {
+    /// TASKS.md의 할 일 줄(ID 이행·짧은 ID·모델/머신 칸까지). 보드의 thread·확인 필요·예약 칸은 채우지 않는다.
+    fn task_rows(
+        &self,
+        project: &str,
+    ) -> Result<(String, TasksSeen, Vec<aaa_proto::TaskListView>, Vec<TaskView>), ErrorBody> {
         let dir = self.project_dir(project)?;
         self.task_identify(project)?;
         let (text, seen) = tasks_file(&dir);
@@ -544,38 +548,83 @@ impl Host {
         let (lists, mut tasks) = tasks::parse_board(&text);
         self.fill_task_ids(project, &mut tasks)?;
         tasks::fill_agent(&mut tasks, &self.known_profiles(project));
+        Ok((text, seen, lists, tasks))
+    }
+
+    /// 끝 대괄호가 저장소 꼴이라 칸으로 읽었지만 project.toml에 없는 이름(손으로 쓴 `[WIP]` 등): 시작 전에 화면에서 보이게
+    fn mark_unknown_repos(&self, project: &str, tasks: &mut [TaskView]) -> Vec<String> {
+        let repos = crate::task_repo::repo_names(&self.settings(project).repos);
+        for t in tasks {
+            if let Some(r) = t.repo.as_deref().filter(|r| *r != tasks::REPO_DIR && !repos.iter().any(|x| x == r)) {
+                t.problems.push(format!("project.toml repos에 없는 저장소 칸: [{r}]"));
+            }
+        }
+        repos
+    }
+
+    /// 예약 판정·기동에 쓰는 할 일 목록: 보드와 같은 줄·ID·형식 문제이고, thread·확인 필요·예약 칸은 읽지 않는다.
+    pub(crate) fn task_list(&self, project: &str) -> Result<Vec<TaskView>, ErrorBody> {
+        let (_, _, _, mut tasks) = self.task_rows(project)?;
+        self.mark_unknown_repos(project, &mut tasks);
+        Ok(tasks)
+    }
+
+    /// 할 일 줄과 확인 필요(`attention`)만: 편집이 푼 확인 필요를 기록할 때 쓴다.
+    fn task_attention_list(&self, project: &str) -> Result<Vec<TaskView>, ErrorBody> {
+        let mut tasks = self.task_list(project)?;
+        self.fill_attention(project, &mut tasks);
+        Ok(tasks)
+    }
+
+    /// 한 순회 안에서 같은 판이면 다시 읽지 않는 `task_list`(예약 순회가 예약마다 부른다). 판이 바뀌면(기동의 thread 연결 등) 새로 읽는다.
+    pub(crate) fn task_list_cached(
+        &self,
+        project: &str,
+        cache: &mut Option<(String, Vec<TaskView>)>,
+    ) -> Result<Vec<TaskView>, ErrorBody> {
+        if let Some((sha, tasks)) = cache.as_ref()
+            && tasks_file(&self.project_dir(project)?).1.sha256 == *sha
+        {
+            return Ok(tasks.clone());
+        }
+        let (_, seen, _, mut tasks) = self.task_rows(project)?;
+        self.mark_unknown_repos(project, &mut tasks);
+        *cache = Some((seen.sha256, tasks.clone()));
+        Ok(tasks)
+    }
+
+    pub(crate) fn task_board(&self, project: &str) -> Result<TaskBoard, ErrorBody> {
+        let (text, seen, lists, mut tasks) = self.task_rows(project)?;
         let auto_mode = self.db.thread_auto_mode_on(project).map_err(internal)?;
         for t in &mut tasks {
             t.auto_mode = t.id.as_ref().is_some_and(|id| auto_mode.contains(id));
         }
         let linked: std::collections::HashSet<String> = tasks.iter().filter_map(|t| t.thread.clone()).collect();
-        // 기획 대화 thread는 할 일과 잇지 않는다
-        let open: Vec<_> = self
-            .threads_of(Some(project), None)?
-            .into_iter()
-            .filter(|t| t.group != ThreadGroup::Resolved && t.design.is_none())
-            .collect();
+        // 기획 대화 thread는 할 일과 잇지 않는다. 끝난 thread는 읽지 않는다(수천 건이면 보드마다 초 단위가 든다)
+        let open: Vec<_> = self.unfinished_threads_of(project)?.into_iter().filter(|t| t.design.is_none()).collect();
         // 「정리 제안」의 연결 후보는 이 프로젝트의 열린 thread 번호다
         let open_ids: Vec<String> = open.iter().map(|t| t.id.clone()).collect();
         for t in &mut tasks {
             t.suggestion = tasks::suggest(t, &open_ids);
         }
         self.fill_attention(project, &mut tasks);
-        // 끝 대괄호가 저장소 꼴이라 칸으로 읽었지만 project.toml에 없는 이름(손으로 쓴 `[WIP]` 등): 시작 전에 화면에서 보이게
-        let repos = crate::task_repo::repo_names(&self.settings(project).repos);
-        for t in &mut tasks {
-            if let Some(r) = t.repo.as_deref().filter(|r| *r != tasks::REPO_DIR && !repos.iter().any(|x| x == r)) {
-                t.problems.push(format!("project.toml repos에 없는 저장소 칸: [{r}]"));
-            }
-        }
+        let repos = self.mark_unknown_repos(project, &mut tasks);
         // 임무 thread는 특수 패널의 일이고, 자동화 thread는 출처(규칙)가 있어 task가 필요 없다(plan t-0475 §5.3): 할 일과 잇지 않는다
         let unlinked_threads = open
             .into_iter()
             .filter(|t| t.automation.is_none() && !linked.contains(&t.id))
             .map(|t| TaskThread { id: t.id, title: t.title, group: t.group, stage: t.stage })
             .collect();
+        // 화면은 기다리는·도는 예약과 목록에 있는 할 일의 예약만 쓴다. 끝난 예약 이력(지운·완료 보관한 할 일)은 `aaa task queue`가 읽는다
+        let listed: std::collections::HashSet<&str> = tasks.iter().filter_map(|t| t.id.as_deref()).collect();
+        let queue = self
+            .db
+            .queue_list_where(project, |q| {
+                !matches!(q.state, QueueState::Finished | QueueState::Cancelled) || listed.contains(q.task_id.as_str())
+            })
+            .map_err(crate::orch::internal)?;
         Ok(TaskBoard {
-            queue: self.db.queue_list(project).map_err(crate::orch::internal)?,
+            queue,
             project: project.to_string(),
             sha256: seen.sha256,
             lists,
@@ -597,19 +646,45 @@ impl Host {
         })
     }
 
+    /// 할 일 사건(`tasks`): 화면이 보드를 다시 읽는다. 이어 읽던 보드 페이지 보관도 이때 낡는다.
+    pub(crate) fn send_task_event(
+        &self,
+        event: (String, String),
+    ) -> Result<usize, tokio::sync::broadcast::error::SendError<(String, String)>> {
+        self.task_event_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.task_events.send(event)
+    }
+
     pub(crate) fn task_board_response(
         &self,
         project: &str,
         page: Option<aaa_proto::JsonPageQuery>,
     ) -> Result<FrontResponse, ErrorBody> {
-        let board = self.task_board(project)?;
-        match page {
-            Some(page) => {
-                let (json, next) = front::json_page(&board, page.cursor.as_deref(), "할 일 보드")?;
-                Ok(FrontResponse::TaskBoardPage { json, next })
-            }
-            None => Ok(FrontResponse::TaskBoard(board)),
+        const LABEL: &str = "할 일 보드";
+        let Some(page) = page else { return Ok(FrontResponse::TaskBoard(self.task_board(project)?)) };
+        // 이어지는 페이지는 첫 페이지를 낸 그 판에서 자른다. 큰 보드(여러 페이지)를 페이지마다 다시 계산하지 않는다
+        let generation = self.task_event_generation.load(std::sync::atomic::Ordering::SeqCst);
+        if let Some(cursor) = page.cursor.as_deref()
+            && let Some(cached) = self.task_board_pages.lock().unwrap().get(project).cloned()
+            && cached.generation == generation
+            && cursor.split_once(':').is_some_and(|(want, _)| want == cached.revision)
+            // 사건 없이 바뀐 파일(직접 편집을 ticker가 아직 못 봄)도 낡은 판이다
+            && tasks_file(&self.project_dir(project)?).1.sha256 == cached.tasks_sha256
+        {
+            let (json, next) = front::json_page_of(&cached.json, &cached.revision, Some(cursor), LABEL)?;
+            return Ok(FrontResponse::TaskBoardPage { json, next });
         }
+        let board = self.task_board(project)?;
+        let tasks_sha256 = board.sha256.clone();
+        let (json, revision) = front::page_json(&board, LABEL)?;
+        let (part, next) = front::json_page_of(&json, &revision, page.cursor.as_deref(), LABEL)?;
+        if next.is_some() {
+            self.task_board_pages
+                .lock()
+                .unwrap()
+                .insert(project.to_string(), BoardPages { revision, json: json.into(), generation, tasks_sha256 });
+        }
+        Ok(FrontResponse::TaskBoardPage { json: part, next })
     }
 
     pub(crate) fn task_edit_response(
@@ -705,8 +780,8 @@ impl Host {
         }
         // 「답할 것」의 할 일 확인 필요(plan §8.345): 이 편집으로 풀린 것을 기록에 남긴다
         let attention_before: Vec<(String, String, Option<String>)> = self
-            .task_board(project)
-            .map(|b| b.tasks.into_iter().filter_map(|t| Some((t.title.clone(), t.attention?, t.thread))).collect())
+            .task_attention_list(project)
+            .map(|tasks| tasks.into_iter().filter_map(|t| Some((t.title.clone(), t.attention?, t.thread))).collect())
             .unwrap_or_default();
         self.task_op_ids(project, &mut ops)?;
         // owner 판정에 쓸 목록(쓰기 lock 밖에서 한 번, 머신마다 묻는다)
@@ -720,10 +795,14 @@ impl Host {
         let owners = if checks_owner { self.assignable(project).await } else { Vec::new() };
         // 승인판을 바꾸는 편집은 기동 선점과 직렬화한다. 기동의 thread 연결은 이 문을 다시 잡지 않는다.
         let refresh_content = crate::task_queue::refreshable_content_edit(&actor, &ops);
+        let refresh_choices = crate::task_queue::refreshable_choice_edit(&actor, &ops);
         // 선택을 검증하고 파일에 쓰는 동안 계정 별칭이 바뀌지 않게 한다.
         let _account_read = self.account_rename_gate.read().await;
-        let _queue_guard =
-            if user_request.is_some() || refresh_content { Some(self.queue_gate.lock().await) } else { None };
+        let _queue_guard = if user_request.is_some() || refresh_content || refresh_choices {
+            Some(self.queue_gate.lock().await)
+        } else {
+            None
+        };
         let owner_ok = |o: &str, person: bool| -> Result<(), String> {
             if person {
                 return tasks::check_person(o);
@@ -770,9 +849,15 @@ impl Host {
             decision,
             refresh_content,
         )?;
-        // 보드를 다시 채우는 일이 실패해도 이미 끝난 저장 결과를 보낸다.
-        let board = if !attention_before.is_empty() || conflict.is_some() {
+        // 보드를 다시 채우는 일이 실패해도 이미 끝난 저장 결과를 보낸다. 충돌 화면은 보드와 같은 할 일 칸을, 확인 필요 풀림은
+        // 할 일 줄과 확인 필요만 본다(보드 전체는 thread·예약까지 읽어 큰 프로젝트에서 저장마다 초 단위가 든다)
+        let board = if conflict.is_some() {
             self.task_board(project)
+                .map(|b| b.tasks)
+                .inspect_err(|e| tracing::warn!(project, error = %e.message, "편집 뒤 할 일 조회 실패"))
+                .ok()
+        } else if !attention_before.is_empty() {
+            self.task_attention_list(project)
                 .inspect_err(|e| tracing::warn!(project, error = %e.message, "편집 뒤 할 일 조회 실패"))
                 .ok()
         } else {
@@ -780,7 +865,7 @@ impl Host {
         };
         if let Some(board) = &board {
             for (title, why, thread) in &attention_before {
-                let now = tasks::find(&board.tasks, title);
+                let now = tasks::find(board, title);
                 if now.is_some_and(|t| t.attention.is_some()) {
                     continue;
                 }
@@ -795,7 +880,7 @@ impl Host {
             }
         }
         let conflict = conflict.map(|(op, mut reason, title)| {
-            let latest = board.as_ref().filter(|_| !title.is_empty()).and_then(|b| tasks::find(&b.tasks, &title));
+            let latest = board.as_ref().filter(|_| !title.is_empty()).and_then(|b| tasks::find(b, &title));
             let (latest, latest_id) = match latest {
                 Some(t) if serde_json::to_vec(t).expect("할 일은 JSON으로 쓴다").len() > EDIT_DETAIL_BYTES => {
                     (None, t.id.clone())
@@ -1067,7 +1152,9 @@ impl Host {
                     profile_thread,
                 )?;
             } else {
-                self.record_task_choices(project, &saved.before.text, &after.text, actor)?;
+                // 사용자의 칸 편집은 기다리는 예약도 옮긴다(예약 문은 task_edit가 쥐었다). 원문 저장·내부 쓰기는 아니다
+                let refresh_choices = crate::task_queue::refreshable_choice_edit(actor, ops);
+                self.record_task_choices(project, &saved.before.text, &after.text, actor, refresh_choices)?;
             }
             if refresh_content {
                 self.refresh_task_content(project, &saved.before.text, &after.text, log_actor)?;
@@ -1119,7 +1206,7 @@ impl Host {
             (seen.len, seen.mtime, seen.sha256, seen.text) = (u64::MAX, None, after.sha256.clone(), after.text.clone());
             drop(guard);
             aaa_common::diagnostic::ignored(
-                self.task_events.send((project.to_string(), after.sha256.clone())),
+                self.send_task_event((project.to_string(), after.sha256.clone())),
                 "수신자가 끝난 뒤에도 현재 작업은 마친다",
             );
             self.tick_wake.notify_one();
@@ -1317,7 +1404,7 @@ impl Host {
         }
         if changed {
             aaa_common::diagnostic::ignored(
-                self.task_events.send((project.to_string(), sha256)),
+                self.send_task_event((project.to_string(), sha256)),
                 "수신자가 끝난 뒤에도 현재 작업은 마친다",
             );
         }
@@ -1331,11 +1418,8 @@ impl Host {
         tasks::fill_agent(&mut tasks, &self.known_profiles(project));
         self.fill_attention(project, &mut tasks);
         // 기획 대화 thread는 사용자와의 대화라 coordinator가 맡지 않는다
-        let mut threads: Vec<_> = self
-            .threads_of(Some(project), None)?
-            .into_iter()
-            .filter(|t| t.group != ThreadGroup::Resolved && t.design.is_none())
-            .collect();
+        let mut threads: Vec<_> =
+            self.unfinished_threads_of(project)?.into_iter().filter(|t| t.design.is_none()).collect();
         for t in &mut threads {
             t.next = self.next_lines(&dir, &t.next, &t.id);
         }
@@ -1423,6 +1507,17 @@ fn tasks_file(dir: &Path) -> (String, TasksSeen) {
     let sha256 = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&bytes));
     let text = String::from_utf8_lossy(&bytes).into_owned();
     (text.clone(), TasksSeen { len, mtime, sha256, text })
+}
+
+/// 첫 페이지를 낸 할 일 보드(이어지는 페이지를 같은 판에서 자른다)
+#[derive(Clone)]
+pub(crate) struct BoardPages {
+    revision: String,
+    json: Arc<str>,
+    /// 그때의 할 일 사건 세대(`send_task_event`)
+    generation: u64,
+    /// 그때의 TASKS.md 내용 sha256
+    tasks_sha256: String,
 }
 
 /// 할 일 쓰기 충돌: 동작 차례, 까닭, 대상 제목(없으면 빈 글)

@@ -193,7 +193,7 @@ impl Host {
                         .map(|r| r.sha256)
                         .unwrap_or_default();
                     aaa_common::diagnostic::ignored(
-                        self.task_events.send((project.to_string(), sha)),
+                        self.send_task_event((project.to_string(), sha)),
                         "수신자가 끝난 뒤에도 현재 작업은 마친다",
                     );
                 }

@@ -52,10 +52,30 @@ fn choices_changed(old: &TaskView, new: &TaskView) -> bool {
     old.owner != new.owner || old.review != new.review
 }
 
+/// 사용자가 직접 고친 편집(웹 기기, aaa 세션 밖 CLI). coordinator 일반 편집·파일 직접 수정은 아니다.
+fn user_actor(actor: &str) -> bool {
+    actor.starts_with("device:") || actor.starts_with("local:") && !crate::front::in_session(actor)
+}
+
+/// 사용자가 칸 편집으로 고친 모델·머신·검수·저장소: 기다리는 예약도 그 값으로 바뀐다(`record_task_choices`). 기동 선점과 직렬화한다.
+/// 원문 저장은 무엇이 바뀌었는지 칸으로 알 수 없어 예전처럼 예약 갱신을 거친다.
+pub(crate) fn refreshable_choice_edit(actor: &str, ops: &[TaskOp]) -> bool {
+    user_actor(actor)
+        && !ops.iter().any(|op| matches!(op, TaskOp::RawSave { .. }))
+        && ops.iter().any(|op| {
+            matches!(
+                op,
+                TaskOp::Update { owner: Some(_), .. }
+                    | TaskOp::Update { profile: Some(_), .. }
+                    | TaskOp::Update { machine: Some(_), .. }
+                    | TaskOp::Update { review: Some(_), .. }
+                    | TaskOp::Update { repo: Some(_), .. }
+            )
+        })
+}
+
 pub(crate) fn refreshable_content_edit(actor: &str, ops: &[TaskOp]) -> bool {
-    (actor.starts_with("device:")
-        || actor.starts_with("coordinator:")
-        || actor.starts_with("local:") && !crate::front::in_session(actor))
+    (user_actor(actor) || actor.starts_with("coordinator:"))
         && ops.iter().any(|op| {
             matches!(
                 op,
@@ -339,27 +359,46 @@ impl Host {
     }
 
     /// 일반 사용자 API의 선택 변경을 새 출처로 인정한다. 파일 직접 수정·coordinator 일반 편집은 근거가 아니다.
+    /// 사용자가 직접 고친 칸(모델·머신·검수·저장소)은 아직 기동하지 않은 예약의 실행값도 바꾼다(t-3208): 차례·생성 시각·
+    /// 앞 할 일·지정 계정을 그대로 두고 새 승인판으로 자리를 기다린다. 편집 직전 판이 승인판과 같을 때만 옮긴다.
+    /// 다른 내용이 이미 바뀐 예약(파일 직접 수정 등)이나 새 모델을 풀 수 없으면 예전처럼 다음 순회가 「확인 필요」로 둔다.
+    /// `refresh`는 이 쓰기가 사용자의 칸 편집인가(`refreshable_choice_edit`, 호출자가 예약 문을 쥐고 있다)다.
     pub(crate) fn record_task_choices(
         &self,
         project: &str,
         before: &str,
         after: &str,
         actor: &str,
+        refresh: bool,
     ) -> Result<(), ErrorBody> {
         if actor == "host" || actor.starts_with("coordinator:") {
             return Ok(());
         }
-        let old = tasks::parse(before);
+        let profiles = self.known_profiles(project);
+        let mut old = tasks::parse(before);
+        tasks::fill_agent(&mut old, &profiles);
         let mut new = tasks::parse(after);
-        tasks::fill_agent(&mut new, &self.known_profiles(project));
-        self.db
+        tasks::fill_agent(&mut new, &profiles);
+        // 지정 계정은 바꾸지 않는다: 새 모델의 harness와 다르면 옮기지 않고 예약 갱신에서 계정을 다시 고르게 둔다
+        let account_harness: std::collections::HashMap<String, String> = if refresh {
+            self.accounts.list()?.into_iter().map(|a| (a.name, a.harness)).collect()
+        } else {
+            Default::default()
+        };
+        let refreshed = self
+            .db
             .queue_change(project, actor, |rows| {
+                let mut refreshed = Vec::new();
                 for q in rows {
                     let a = old.iter().find(|t| t.id.as_ref() == Some(&q.task_id));
                     let b = new.iter().find(|t| t.id.as_ref() == Some(&q.task_id));
-                    if let (Some(a), Some(b)) = (a, b)
-                        && choices_changed(a, b)
-                    {
+                    let (Some(a), Some(b)) = (a, b) else { continue };
+                    let chosen = choices_changed(a, b);
+                    if !chosen && !(refresh && a.repo != b.repo) {
+                        continue;
+                    }
+                    let now = aaa_common::util::now_ms();
+                    if chosen {
                         if a.owner != b.owner {
                             q.selection.owner.clone_from(&b.owner);
                             q.selection.profile =
@@ -368,12 +407,65 @@ impl Host {
                         }
                         update_review_pin(&mut q.selection.review, a, b);
                         q.selection.actor = actor.into();
-                        q.selection.at_ms = aaa_common::util::now_ms();
+                        q.selection.at_ms = now;
                     }
+                    let pending =
+                        matches!(q.state, S::Queued | S::Check) && q.launch_id.is_none() && q.thread.is_none();
+                    // 사람·me에게 넘긴 할 일은 agent 예약으로 옮기지 않는다(미할당은 기본 모델로 시작한다)
+                    let agent = b.owner.is_none() || b.profile.is_some() || b.machine.is_some();
+                    if !(refresh && pending && agent && a.block_sha256 == q.approved_block)
+                        || b.done
+                        || b.repo.is_none()
+                        || b.thread.is_some()
+                        || old.iter().filter(|t| t.id == b.id).count() != 1
+                        || new.iter().filter(|t| t.id == b.id).count() != 1
+                    {
+                        continue;
+                    }
+                    // 머신만 바꿀 때는 예약 때 고정한 모델과 설정 판을 유지한다(사용자 지시 편집과 같다).
+                    let model = if a.owner != b.owner && a.profile != b.profile {
+                        let profile = b.profile.clone().unwrap_or_else(|| self.default_thread_profile(project));
+                        let harness = match self.profile_resolve(Some(&profile)) {
+                            Ok(FrontResponse::ProfileResolved { profile: p }) => p.harness,
+                            _ => continue,
+                        };
+                        if q.account.as_ref().is_some_and(|name| account_harness.get(name) != Some(&harness)) {
+                            continue;
+                        }
+                        match model_selection(self, &profile) {
+                            Ok(m) => Some((profile, m)),
+                            Err(_) => continue,
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some((profile, (model, effort, revision))) = model {
+                        q.profile = profile;
+                        q.model = model;
+                        q.effort = effort;
+                        q.profile_revision = revision;
+                    }
+                    if a.owner != b.owner {
+                        q.selection.profile.clone_from(&q.profile);
+                        q.machine.clone_from(&b.machine);
+                    }
+                    q.task = b.clone();
+                    q.approved_block.clone_from(&b.block_sha256);
+                    q.state = S::Queued;
+                    q.reason = "모델·머신 등 변경 반영 · 자리 대기".into();
+                    q.updated_ms = now;
+                    refreshed.push((q.task_id.clone(), a.block_sha256.clone(), b.block_sha256.clone()));
                 }
-                Ok(())
+                Ok(refreshed)
             })
-            .map_err(internal)
+            .map_err(internal)?;
+        for (id, before, after) in &refreshed {
+            self.db.audit(actor, "task_reservation_choice_refresh", &format!("{project}/{id} {before}→{after}"));
+        }
+        if !refreshed.is_empty() {
+            self.queue_changed(project);
+        }
+        Ok(())
     }
 
     /// 내용은 그대로 두고 식별 주석만 이행한다. 파일 잠금 안의 최신 판에 적용해 동시 첫 조회도 안전하다.
@@ -396,7 +488,7 @@ impl Host {
             self.task_identity_seen(project, &saved.before.sha256, &after);
             self.db.audit("host", "task_identity_migrate", project);
             aaa_common::diagnostic::ignored(
-                self.task_events.send((project.to_string(), after.sha256)),
+                self.send_task_event((project.to_string(), after.sha256)),
                 "수신자가 끝난 뒤에도 현재 작업은 마친다",
             );
             self.tick_wake.notify_one();
@@ -436,14 +528,14 @@ impl Host {
                 after,
                 after_all,
             } => {
-                let board = self.task_board(project)?;
-                let old = tasks::find(&board.tasks, &task)
-                    .or_else(|| board.tasks.iter().find(|t| t.id.as_deref() == Some(&task)))
+                let listed = self.task_list(project)?;
+                let old = tasks::find(&listed, &task)
+                    .or_else(|| listed.iter().find(|t| t.id.as_deref() == Some(&task)))
                     .ok_or_else(|| err(ErrorCode::NotFound, "task가 없다"))?;
                 let explicit_all = after_all.is_some();
                 let mut dependencies = Vec::new();
                 for value in after_all.unwrap_or_else(|| after.into_iter().collect()) {
-                    let id = self.after_id(project, &board.tasks, &value)?;
+                    let id = self.after_id(project, &listed, &value)?;
                     if !dependencies.contains(&id) {
                         dependencies.push(id);
                     }
@@ -516,10 +608,9 @@ impl Host {
                 }
                 let title = old.title.clone();
                 self.task_identify(project)?;
-                let board = self.task_board(project)?;
-                let mut t = tasks::find(&board.tasks, &title)
-                    .ok_or_else(|| err(ErrorCode::Conflict, "task가 바뀌었다"))?
-                    .clone();
+                let listed = self.task_list(project)?;
+                let mut t =
+                    tasks::find(&listed, &title).ok_or_else(|| err(ErrorCode::Conflict, "task가 바뀌었다"))?.clone();
                 // ID 이행 외에 내용이 바뀌었으면 이전 승인으로 등록하지 않는다.
                 if (&old.title, &old.owner, &old.repo, &old.notes, &old.thread, old.done, &old.review)
                     != (&t.title, &t.owner, &t.repo, &t.notes, &t.thread, t.done, &t.review)
@@ -548,7 +639,7 @@ impl Host {
                         &empty_ctx(),
                         false,
                     )?;
-                    t = tasks::find(&self.task_board(project)?.tasks, &title)
+                    t = tasks::find(&self.task_list(project)?, &title)
                         .ok_or_else(|| internal("연결 해제 뒤 task가 없다"))?
                         .clone();
                 }
@@ -736,17 +827,26 @@ impl Host {
     }
 
     /// 앞 할 일이 끝났나: 활성 목록에 있으면 기다리고, 없으면 완료 보관(복원 안 됨)에 있어야 끝난 것이다.
-    fn after_done(&self, project: &str, active: &[TaskView], after: &str) -> Result<Option<bool>, ErrorBody> {
+    /// 완료 보관은 한 순회에 한 번만 읽는다(`archived`, 선행마다 수천 건을 다시 풀지 않는다).
+    fn after_done(
+        &self,
+        project: &str,
+        active: &[TaskView],
+        after: &str,
+        archived: &mut Option<Vec<aaa_proto::ArchivedTask>>,
+    ) -> Result<Option<bool>, ErrorBody> {
         if active.iter().any(|t| t.id.as_deref() == Some(after)) {
             return Ok(Some(false));
         }
-        let archived = self.db.archive_list(project).map_err(internal)?;
-        Ok(archived.iter().any(|r| r.task_id == after && !r.restored).then_some(true))
+        if archived.is_none() {
+            *archived = Some(self.db.archive_list(project).map_err(internal)?);
+        }
+        Ok(archived.iter().flatten().any(|r| r.task_id == after && !r.restored).then_some(true))
     }
 
     fn queue_changed(&self, project: &str) {
         aaa_common::diagnostic::ignored(
-            self.task_events.send((project.into(), "queue".into())),
+            self.send_task_event((project.into(), "queue".into())),
             "수신자가 끝난 뒤에도 현재 작업은 마친다",
         );
     }
@@ -840,10 +940,13 @@ impl Host {
     /// 대기 예약의 수명은 승인 당시 사본이 아니라 현재 할 일·완료 보관을 따른다.
     /// 명시적으로 지운 일만 취소한다. 파일에서 근거 없이 사라진 일은 확인 경고를 남긴다.
     pub(crate) fn retire_task_queue(&self, project: &str, before: Option<&str>, after: &str) -> Result<(), ErrorBody> {
-        if !self.db.queue_list(project).map_err(internal)?.iter().any(|r| matches!(r.state, S::Queued | S::Check)) {
+        let pending =
+            self.db.queue_list_where(project, |r| matches!(r.state, S::Queued | S::Check)).map_err(internal)?;
+        let active = tasks::parse(after);
+        // 끝낼 예약은 할 일이 완료 체크됐거나 목록에서 빠진 것뿐이다. 없으면 완료 보관을 읽지 않는다(편집마다 부른다)
+        if !pending.iter().any(|r| active.iter().find(|t| t.id.as_deref() == Some(&r.task_id)).is_none_or(|t| t.done)) {
             return Ok(());
         }
-        let active = tasks::parse(after);
         let removed: std::collections::HashSet<_> = before
             .map(tasks::parse)
             .unwrap_or_default()
@@ -978,6 +1081,9 @@ impl Host {
         // 앞 예약이 한도 부족으로 멈춘 머신은 같은 순회의 뒤 예약이 추월하지 못하게 잠근다.
         // 다른 여유 머신을 쓰는 예약은 그대로 진행한다.
         let mut exhausted_machines: std::collections::HashSet<String> = std::collections::HashSet::new();
+        // 예약마다 같은 판의 할 일 목록·완료 보관을 다시 풀지 않는다(이 순회는 예약 문을 쥐고 있다)
+        let mut listed = None;
+        let mut archived = None;
         for row in rows {
             if matches!(row.state, S::Cancelled | S::Finished) {
                 continue;
@@ -1017,8 +1123,10 @@ impl Host {
                 self.queue_status(project, &row.task_id, state, why)?;
                 // 파일과 DB는 별개다. 기동 의도가 남아 있으면 같은 ID의 task에 연결을 복구한다.
                 if matches!(state, S::Starting | S::Running)
-                    && let Some(t) =
-                        self.task_board(project)?.tasks.into_iter().find(|t| t.id.as_deref() == Some(&row.task_id))
+                    && let Some(t) = self
+                        .task_list_cached(project, &mut listed)?
+                        .into_iter()
+                        .find(|t| t.id.as_deref() == Some(&row.task_id))
                     && t.thread.is_none()
                     && let Some(reason) = self.link_started(project, &t, tid, "host").await
                 {
@@ -1029,8 +1137,8 @@ impl Host {
             if row.state != S::Queued {
                 continue;
             }
-            let board = self.task_board(project)?;
-            let Some(t) = board.tasks.iter().find(|t| t.id.as_deref() == Some(&row.task_id)) else {
+            let tasks = self.task_list_cached(project, &mut listed)?;
+            let Some(t) = tasks.iter().find(|t| t.id.as_deref() == Some(&row.task_id)) else {
                 self.queue_status(
                     project,
                     &row.task_id,
@@ -1039,7 +1147,7 @@ impl Host {
                 )?;
                 continue;
             };
-            if board.tasks.iter().filter(|t| t.id.as_deref() == Some(&row.task_id)).count() != 1
+            if tasks.iter().filter(|t| t.id.as_deref() == Some(&row.task_id)).count() != 1
                 || t.block_sha256 != row.approved_block
             {
                 self.queue_status(project, &row.task_id, S::Check, "예약 내용이 바뀌었다 · 내용을 확인해 예약 갱신")?;
@@ -1050,7 +1158,7 @@ impl Host {
             let mut missing = Vec::new();
             for (i, after) in row.predecessors().iter().enumerate() {
                 let name = row.predecessor_labels().get(i).unwrap_or(after);
-                match self.after_done(project, &board.tasks, after)? {
+                match self.after_done(project, &tasks, after, &mut archived)? {
                     Some(true) => {}
                     Some(false) => waiting.push(name.as_str()),
                     None => missing.push(name.as_str()),

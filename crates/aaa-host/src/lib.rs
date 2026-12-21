@@ -471,6 +471,10 @@ pub struct Host {
     pub task_events: broadcast::Sender<(String, String)>,
     /// ticker가 마지막으로 본 프로젝트마다의 TASKS.md 상태
     tasks_seen: Mutex<HashMap<String, coord::TasksSeen>>,
+    /// 프로젝트마다 마지막으로 첫 페이지를 낸 할 일 보드(판, 가린 JSON, 그때의 사건 세대). 같은 판의 다음 페이지는 보드를 다시
+    /// 계산하지 않는다. 그사이 할 일 사건(`send_task_event`)이 났으면 버리고 새로 계산한다(바뀐 판은 예전처럼 충돌)
+    task_board_pages: Mutex<HashMap<String, coord::BoardPages>>,
+    task_event_generation: AtomicU64,
     queue_gate: tokio::sync::Mutex<()>,
     /// 파일마다의 쓰기 lock(TASKS.md 편집과 ticker의 외부 변경 감지, file_rev.rs)
     file_locks: file_rev::Locks,
@@ -774,6 +778,8 @@ impl Host {
             notice_events: broadcast::channel(64).0,
             task_events: broadcast::channel(64).0,
             tasks_seen: Mutex::new(HashMap::new()),
+            task_board_pages: Mutex::new(HashMap::new()),
+            task_event_generation: AtomicU64::new(0),
             queue_gate: tokio::sync::Mutex::new(()),
             file_locks: Default::default(),
             model_catalogs: Default::default(),

@@ -416,6 +416,7 @@ pub struct TaskThread {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(default)]
 pub struct TaskBoard {
+    /// 화면이 쓰는 예약: 기다리는·도는 예약과 목록에 있는 할 일의 예약. 지운·보관한 할 일의 끝난 이력은 `TaskQueue { action: List }`(`aaa task queue`)에 있다
     #[serde(default)]
     pub queue: Vec<crate::TaskReservation>,
     pub project: String,
