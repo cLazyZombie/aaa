@@ -38,7 +38,7 @@ export default async function () {
           const original = entry();
           const p = (await pairPage(engine, aaa("web", "pair").code, { width, height: 844 }, { hash: "#tasks" })).page;
           try {
-            await p.locator('.task-row[data-title="예약 일"] .task-pick').first().click();
+            await p.locator('.task-row[data-title="예약 일"] .task-pick').click();
             await domIs(p, "예약됨", reserved, "fake-claude");
             await p.getByTestId("task-field-profile").selectOption("fake-claude2");
             await domIs(p, "새 모델로 예약됨", reserved, "fake-claude2");

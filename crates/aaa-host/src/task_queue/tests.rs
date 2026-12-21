@@ -2868,3 +2868,64 @@ async fn board_queue_omits_finished_history_of_tasks_not_on_the_board() {
     assert!(lab.h.task_board("demo").unwrap().queue.is_empty());
     assert_eq!(lab.h.db.queue_list("demo").unwrap().len(), 1);
 }
+
+/// 바로 반영은 사용자의 담당·모델·머신 칸 편집뿐이다. 검수·저장소 칸과 원문 저장이 끼면 예약 갱신을 거친다.
+#[test]
+fn only_user_owner_model_machine_field_edits_refresh_reservations() {
+    let anchor =
+        aaa_proto::TaskAnchor { list: "Backlog".into(), title: "일".into(), block_sha256: String::new(), line: 1 };
+    let update = |profile: bool, repo: bool| TaskOp::Update {
+        at: anchor.clone(),
+        title: None,
+        owner: None,
+        person: false,
+        profile: profile.then(|| "codex".into()),
+        machine: None,
+        review: None,
+        notes: None,
+        thread: None,
+        done: None,
+        repo: repo.then(|| "다른 저장소".into()),
+    };
+    assert!(refreshable_choice_edit("device:user", &[update(true, false)]));
+    assert!(!refreshable_choice_edit("coordinator:pane", &[update(true, false)]));
+    assert!(!refreshable_choice_edit("device:user", &[update(false, true)]));
+    assert!(!refreshable_choice_edit("device:user", &[update(true, false), update(false, true)]));
+    let raw = TaskOp::RawSave { expected_sha256: String::new(), text: String::new() };
+    assert!(!refreshable_choice_edit("device:user", &[update(true, false), raw]));
+}
+
+/// 보드·context의 열린 thread 목록은 SQL에서 끝난 thread를 거른다: 전체를 풀어 거른 것과 같아야 한다.
+#[tokio::test]
+async fn unfinished_threads_match_unresolved_threads() {
+    let lab = Lab::new();
+    for (status, pending) in [
+        (ThreadStatus::Open, false),
+        (ThreadStatus::Resolved, false),
+        (ThreadStatus::Resolved, true),
+        (ThreadStatus::Failed, false),
+    ] {
+        let id = lab
+            .h
+            .db
+            .thread_insert_next("demo", |id| {
+                let mut r = Lab::rec();
+                r.id = id.into();
+                serde_json::to_string(&r).unwrap()
+            })
+            .unwrap();
+        lab.h
+            .update_rec("demo", &id, |r| {
+                r.status = status;
+                if pending {
+                    r.resolve_pending = Some(Default::default());
+                }
+            })
+            .unwrap();
+    }
+    let ids = |v: Vec<aaa_proto::ThreadView>| v.into_iter().map(|t| t.id).collect::<Vec<_>>();
+    let all = lab.h.threads_of(Some("demo"), None).unwrap();
+    let want: Vec<_> = all.into_iter().filter(|t| t.group != aaa_proto::ThreadGroup::Resolved).collect();
+    assert!(!want.is_empty());
+    assert_eq!(ids(lab.h.unfinished_threads_of("demo").unwrap()), ids(want));
+}

@@ -57,19 +57,21 @@ fn user_actor(actor: &str) -> bool {
     actor.starts_with("device:") || actor.starts_with("local:") && !crate::front::in_session(actor)
 }
 
-/// 사용자가 칸 편집으로 고친 모델·머신·검수·저장소: 기다리는 예약도 그 값으로 바뀐다(`record_task_choices`). 기동 선점과 직렬화한다.
-/// 원문 저장은 무엇이 바뀌었는지 칸으로 알 수 없어 예전처럼 예약 갱신을 거친다.
+/// 사용자가 칸 편집으로 고친 담당·모델·머신: 기다리는 예약도 그 값으로 바뀐다(`record_task_choices`). 기동 선점과 직렬화한다.
+/// 원문 저장은 무엇이 바뀌었는지 칸으로 알 수 없고, 검수·저장소는 예약 확인(저장소 등록 등)을 다시 거치므로 예전처럼 예약 갱신을 거친다.
 pub(crate) fn refreshable_choice_edit(actor: &str, ops: &[TaskOp]) -> bool {
     user_actor(actor)
-        && !ops.iter().any(|op| matches!(op, TaskOp::RawSave { .. }))
+        && ops.iter().all(|op| match op {
+            TaskOp::RawSave { .. } => false,
+            TaskOp::Update { review, repo, .. } => review.is_none() && repo.is_none(),
+            _ => true,
+        })
         && ops.iter().any(|op| {
             matches!(
                 op,
                 TaskOp::Update { owner: Some(_), .. }
                     | TaskOp::Update { profile: Some(_), .. }
                     | TaskOp::Update { machine: Some(_), .. }
-                    | TaskOp::Update { review: Some(_), .. }
-                    | TaskOp::Update { repo: Some(_), .. }
             )
         })
 }
@@ -394,7 +396,7 @@ impl Host {
                     let b = new.iter().find(|t| t.id.as_ref() == Some(&q.task_id));
                     let (Some(a), Some(b)) = (a, b) else { continue };
                     let chosen = choices_changed(a, b);
-                    if !chosen && !(refresh && a.repo != b.repo) {
+                    if !chosen {
                         continue;
                     }
                     let now = aaa_common::util::now_ms();
@@ -415,6 +417,11 @@ impl Host {
                     let agent = b.owner.is_none() || b.profile.is_some() || b.machine.is_some();
                     if !(refresh && pending && agent && a.block_sha256 == q.approved_block)
                         || b.done
+                        // 예약할 때와 같은 조건(형식 문제 없음·설명 메모·저장소)이 아니면 예약 갱신에서 다시 확인한다
+                        || !b.problems.is_empty()
+                        || b.notes.is_empty()
+                        || a.repo != b.repo
+                        || a.review != b.review
                         || b.repo.is_none()
                         || b.thread.is_some()
                         || old.iter().filter(|t| t.id == b.id).count() != 1
