@@ -5,7 +5,7 @@ import { logIgnoredFailure } from "./errorDiagnostic.ts";
 
 export type ActiveTaskSort = "manual" | "number" | "title" | "state" | "profile" | "machine";
 export const ACTIVE_TASK_SORTS: readonly { key: ActiveTaskSort; label: string; hint: string }[] = [
-  { key: "manual", label: "손 차례", hint: "예약 차례 뒤 원문 차례" },
+  { key: "manual", label: "손 차례", hint: "작업 중·예약 차례 뒤 원문 차례" },
   { key: "number", label: "번호", hint: "큰 번호가 위 · 번호 없음은 끝" },
   { key: "title", label: "제목", hint: "가나다순" },
   { key: "state", label: "상태", hint: "확인 필요 → 진행 중 → 대기 → 보류 → 완료" },

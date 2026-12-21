@@ -81,21 +81,21 @@ export function agentOwner(profile: string, machine: string): string {
 const has = (needle: string, text: string | null | undefined) => (text ?? "").toLowerCase().includes(needle);
 
 /** 전체 외 칩은 서로 겹치지 않는다. 실행 상태·예약을 먼저 보고, 시작 전 일만 담당에 따라 나눈다. */
-export function taskCategory(t: TaskView, groups: ThreadGroups, reserved = false, heir = false): Exclude<TaskFilter, "all"> {
+/** `carried`: 상위 thread가 함께 맡았거나 예약에서 시작 중이라 제 thread 없이도 진행 중이다 */
+export function taskCategory(t: TaskView, groups: ThreadGroups, reserved = false, carried = false): Exclude<TaskFilter, "all"> {
   // 예약 확인 필요도 예약 칩에서 내용·차례를 함께 다룬다(기존 예약 UX).
   if (reserved) return "reserved";
   const state = taskState(t, groups);
   if (state === "problem" || state === "check" || state === "done") return "check";
-  // 상위 thread가 함께 맡은 하위도 진행 중이다
-  if (state === "run" || heir) return "running";
+  if (state === "run" || carried) return "running";
   if (state === "parked") return "parked";
   if (t.owner === "me") return "mine";
   return unassigned(t) ? "unassigned" : "waiting";
 }
 
 /** 검색(제목·메모·owner)과 거르기 칩에 맞나 */
-export function taskMatches(t: TaskView, filter: TaskFilter, query: string, groups: ThreadGroups, reserved = false, heir = false): boolean {
-  if (filter !== "all" && taskCategory(t, groups, reserved, heir) !== filter) return false;
+export function taskMatches(t: TaskView, filter: TaskFilter, query: string, groups: ThreadGroups, reserved = false, carried = false): boolean {
+  if (filter !== "all" && taskCategory(t, groups, reserved, carried) !== filter) return false;
   const needle = query.trim().toLowerCase();
   if (needle === "") return true;
   return has(needle, t.short_id) || has(needle, t.title) || has(needle, t.owner) || t.notes.some((n) => has(needle, n));
@@ -224,12 +224,10 @@ export function taskList(board: TaskBoard, filter: TaskFilter, query: string, re
   const heirs = new Map(board.tasks.map((t) => [t.line, heirThread(t, byLine, groups)]));
   const heirOf = (t: TaskView) => heirs.get(t.line) ?? null;
   const inRepo = (t: TaskView) => repo === null || repoKey(t) === repo;
-  const matches = (t: TaskView) => taskMatches(t, filter, query, groups, reservedLines.has(t.line), heirOf(t) !== null);
-  const active = (t: TaskView) => {
-    if (reservedLines.has(t.line)) return false;
-    const state = taskState(t, groups);
-    return state === "run" || (state === "wait" && t.id !== null && started.has(t.id));
-  };
+  const startingWait = (t: TaskView) => t.id !== null && started.has(t.id) && taskState(t, groups) === "wait";
+  const carried = (t: TaskView) => heirOf(t) !== null || startingWait(t);
+  const matches = (t: TaskView) => taskMatches(t, filter, query, groups, reservedLines.has(t.line), carried(t));
+  const active = (t: TaskView) => !reservedLines.has(t.line) && (taskState(t, groups) === "run" || startingWait(t));
   // 맨 위에 보인 행 중 하위를 데리고 올라간 줄(작업 중·예약)
   const lifted = new Set<number>();
   const ancestorIn = (t: TaskView, lines: ReadonlySet<number>) => {
@@ -298,7 +296,7 @@ export function taskList(board: TaskBoard, filter: TaskFilter, query: string, re
     all: scoped.length,
     mine: 0, unassigned: 0, waiting: 0, running: 0, parked: 0, reserved: 0, check: 0,
   };
-  for (const t of scoped) counts[taskCategory(t, groups, reservedLines.has(t.line), heirOf(t) !== null)] += 1;
+  for (const t of scoped) counts[taskCategory(t, groups, reservedLines.has(t.line), carried(t))] += 1;
   // 연결이 실제로 끊긴 예약도 보이는 행이다. 예약 칩에서 숨기거나 0개로 세지 않는다.
   const missing = pending.filter((q) => !byId.has(q.task_id) && inRepo(q.task));
   counts.all += missing.length;

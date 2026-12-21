@@ -419,6 +419,8 @@ describe("할 일 한 목록과 예약", () => {
     const ts = family(null);
     const starting = taskList(fboard(ts, [q(8, 1, { state: "starting" })]), "all", "", null, groups);
     assert.deepEqual(heirRows(starting.top), ["active:하위 따로<묶음", "active:뒤 일"]);
+    assert.equal(starting.counts.running, 2, "시작 중인 예약도 「진행 중」에 센다");
+    assert.deepEqual(heirRows(taskList(fboard(ts, [q(8, 1, { state: "starting" })]), "running", "", null, groups).top), ["active:하위 따로<묶음", "active:뒤 일"]);
     const m = taskList(fboard(ts, [q(2, 1)]), "all", "", null, groups);
     assert.deepEqual(heirRows(m.top), ["active:하위 따로<묶음", "reserved:묶음", "under:하위 대기@1", "under:손자 대기@2", "under:하위 완료@1", "under:하위 어긋남@1"]);
     assert.deepEqual(heirRows(m.rest), ["task:앞 일", "task:뒤 일"]);

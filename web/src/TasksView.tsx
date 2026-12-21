@@ -595,14 +595,15 @@ export function TasksView({
       ...(r.missing ? [] : [{ id: "open", label: "열어서 고치기", icon: Pencil, run: () => pick(r.t) }]),
     ];
   };
-  const rowItems = (t: TaskView): RowMenuItem[] => {
+  /** 일반 할 일 메뉴. 작업 중 행(`ordered` 거짓)은 맨 위 묶음이라 파일 차례 옮기기를 빼다 */
+  const rowItems = (t: TaskView, ordered = true): RowMenuItem[] => {
     if (!board) return [];
     const item = (id: string, label: string, icon: LucideIcon, op: TaskOp | null): RowMenuItem[] => (op ? [{ id, label, icon, run: () => act([op]) }] : []);
     const reservable = queueApi && !order.includes(t.id ?? "") && taskState(t, groups) !== "run";
     return [
-      ...item("up", "위로", ArrowUp, taskStep(t, "up")),
-      ...item("down", "아래로", ArrowDown, taskStep(t, "down")),
-      ...item("top", "맨 위로", ArrowUpToLine, taskStep(t, "top")),
+      ...item("up", "위로", ArrowUp, ordered ? taskStep(t, "up") : null),
+      ...item("down", "아래로", ArrowDown, ordered ? taskStep(t, "down") : null),
+      ...item("top", "맨 위로", ArrowUpToLine, ordered ? taskStep(t, "top") : null),
       ...(reservable ? [{ id: "reserve", label: "자리 나면 시작 예약", hint: "예약 맨 뒤에", icon: Clock, divider: true, run: () => startReserve(t, null) }] : []),
       { id: "child", label: "하위 task 더하기", icon: CornerDownRight, divider: true, run: () => {
         setPicked(null);
@@ -734,7 +735,7 @@ export function TasksView({
       menuOpen: menu?.key === menuKey,
       onPick: () => (reserved && r.missing ? undefined : pick(t)),
       onThread,
-      onMenu: (a: HTMLElement) => openMenu(menuKey, a, t.title, reserved ? reservedItems(r) : rowItems(t)),
+      onMenu: (a: HTMLElement) => openMenu(menuKey, a, t.title, reserved ? reservedItems(r) : rowItems(t, r.kind !== "active")),
       onDragStart: (e: DragEvent<HTMLElement>) => {
         if (!manual) { e.preventDefault(); return; }
         e.dataTransfer.effectAllowed = "move";
