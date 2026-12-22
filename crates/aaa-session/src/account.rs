@@ -66,8 +66,9 @@ pub async fn prepare(
             std::fs::canonicalize(path).context("신뢰할 작업 폴더 확인 실패")
         })
         .transpose()?;
+    crate::user_files::refresh_rules(home, &credential.harness, env);
     if is_thread {
-        crate::finish::refresh(home, &credential.harness, env);
+        crate::user_files::refresh_finish(home, &credential.harness, env);
     }
     match credential.harness.as_str() {
         "claude" => {
@@ -133,7 +134,7 @@ pub async fn prepare(
                 let key = serde_json::to_string(&cwd.to_string_lossy())?;
                 config.push_str(&format!("\n[projects.{key}]\ntrust_level = \"trusted\"\n"));
             }
-            // aaa 소유 실행 홈만 구성한다. 개인 홈의 설정·hook을 읽거나 복사하지 않는다.
+            // aaa 소유 실행 홈만 구성한다. 개인 홈의 설정·hook은 읽거나 복사하지 않는다(전역 규칙·finish 사본은 user_files).
             config.push_str("\n[features]\nhooks = true\n");
             private(&home.join("hooks.json"), &serde_json::to_vec_pretty(&aaa_common::codex_hooks::settings(exe))?)
                 .context("계정 Codex hook 설정 쓰기 실패")?;
@@ -435,6 +436,30 @@ mod tests {
             ("503 Service Unavailable".to_string(), r#"{"error":"credential_refresh_unavailable"}"#.to_string());
         assert_eq!(reply(None, None), unavailable);
         assert_eq!(reply(Some(200), None), unavailable);
+    }
+
+    // Codex coordinator도 격리 홈을 쓴다. 전역 규칙은 받고 finish는 thread만 받는다.
+    #[tokio::test]
+    async fn codex_coordinator_gets_global_rules_but_only_threads_get_finish() {
+        let lab = Lab::new();
+        let source = lab.0.join("local");
+        std::fs::create_dir_all(source.join("skills/finish")).unwrap();
+        std::fs::write(source.join("skills/finish/SKILL.md"), "finish").unwrap();
+        std::fs::write(source.join("AGENTS.md"), "global rules").unwrap();
+        let env = [("CODEX_HOME".to_string(), source.to_string_lossy().into_owned())];
+        for (run, name, finish) in
+            [("demo/c-01ARZ3NDEKTSV4RRFFQ69G5FAV", "coord", false), ("demo/t-0001", "thread", true)]
+        {
+            let home = lab.0.join(name);
+            let mut auth = credential(None);
+            (auth.run, auth.harness) = (run.into(), "codex".into());
+            auth.secret = SecretText("{}".into());
+            let (tx, _) = mpsc::channel(1);
+            let prepared = prepare(&home, auth, Path::new("aaa"), tx, &["codex".into()], &env).await.unwrap();
+            drop(prepared);
+            assert_eq!(std::fs::read_to_string(home.join("AGENTS.md")).unwrap(), "global rules", "{run}");
+            assert_eq!(home.join("skills/finish/SKILL.md").exists(), finish, "{run}");
+        }
     }
 
     #[tokio::test]

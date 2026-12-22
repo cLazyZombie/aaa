@@ -3,7 +3,8 @@
 계정으로 실행하는 Codex는 `account-runs/<project>/<thread>/codex-home`만 쓴다.
 세션 시작 전에 session host가 이 홈의 `hooks.json`에 `SessionStart`·`UserPromptSubmit`·
 `PostToolUse`를 쓰고 `config.toml`의 `[features] hooks = true`를 켠다.
-사용자의 `~/.codex`나 다른 계정 실행 홈은 읽거나 변경하지 않는다.
+사용자의 `~/.codex` 설정·hook이나 다른 계정 실행 홈은 읽거나 변경하지 않는다.
+전역 규칙과 finish 스킬만 [읽기 전용 사본](accounts.md#격리-계정-실행의-전역-규칙)으로 받는다.
 
 전역 설치와 계정 실행의 명령·사건 생성은 `aaa-common::codex_hooks`를 공유한다.
 Unix는 셸 인용, Windows는 명시적 cmd guard 안에서 기존 PowerShell UTF-16LE

@@ -1187,7 +1187,7 @@ assert home.name == kind+'-home', 'not an account home'
 skill=home/'skills'/'finish'
 reviewer=home/'agents'/'finish-reviewer.md'
 files={}
-for path in [*skill.rglob('*'), reviewer]:
+for path in [*skill.rglob('*'), reviewer, *(home/'rules').rglob('*'), home/'CLAUDE.md', home/'AGENTS.override.md', home/'AGENTS.md']:
     assert not path.is_symlink(), path
     if path.is_file():
         assert path.stat().st_mode & 0o222 == 0, path
@@ -1215,12 +1215,28 @@ fn account_finish_case(harness: &str, profile: &str) {
     let extra = if harness == "claude" { "agents/finish-reviewer.md" } else { "skills/finish/agents/openai.yaml" };
     let skill = "skills/finish/SKILL.md";
     let retired = "skills/finish/references/retired.md";
+    // harness마다 자기 전역 규칙만 받는다. 상대 도구의 규칙 파일은 원본 홈에만 남는다.
+    let (rules, extra_rules, foreign) = if harness == "claude" {
+        ("CLAUDE.md", "rules/style.md", "AGENTS.md")
+    } else {
+        ("AGENTS.md", "AGENTS.override.md", "CLAUDE.md")
+    };
     let write = |rel: &str, content: &str| {
         let path = source.join(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, content).unwrap();
     };
-    for rel in [extra, skill, retired, "skills/other/SKILL.md", "agents/other.md", "unrelated-settings.json"] {
+    for rel in [
+        extra,
+        skill,
+        retired,
+        rules,
+        extra_rules,
+        foreign,
+        "skills/other/SKILL.md",
+        "agents/other.md",
+        "unrelated-settings.json",
+    ] {
         write(rel, "first");
     }
     if harness == "codex" {
@@ -1271,25 +1287,37 @@ fn account_finish_case(harness: &str, profile: &str) {
         });
         (home, pane)
     };
-    let (home, _) = inspect(serde_json::json!({skill: "first", retired: "first", extra: "first"}), false);
+    let (home, _) = inspect(
+        serde_json::json!({skill: "first", retired: "first", extra: "first", rules: "first", extra_rules: "first"}),
+        false,
+    );
     write(skill, "updated");
     write(extra, "review updated");
+    write(rules, "rules updated");
     std::fs::remove_file(source.join(retired)).unwrap();
+    std::fs::remove_file(source.join(extra_rules)).unwrap();
     w.h.ok(&["thread", "restart", "demo", id, "--resume"]);
-    let (resumed_home, _) = inspect(serde_json::json!({skill: "updated", extra: "review updated"}), true);
+    let (resumed_home, _) =
+        inspect(serde_json::json!({skill: "updated", extra: "review updated", rules: "rules updated"}), true);
     assert_eq!(resumed_home, home);
     // 격리 파일의 mode 변경과 복사가 원본에 닿지 않았다.
     assert_eq!(std::fs::read_to_string(source.join(skill)).unwrap(), "updated");
     assert!(!source.join(skill).metadata().unwrap().permissions().readonly());
 
     std::fs::rename(source.join("skills/finish"), source.join("removed-finish")).unwrap();
+    std::fs::remove_file(source.join(rules)).unwrap();
     if harness == "claude" {
         std::fs::rename(source.join(extra), source.join("removed-reviewer.md")).unwrap();
     }
     w.h.ok(&["thread", "restart", "demo", id]);
     let (_, pane) = inspect(serde_json::json!({}), false);
     let log = std::fs::read_to_string(w.h.state.join("agent/sessions").join(pane).join("session-host.log")).unwrap();
-    assert!(log.contains("finish 전달 실패") && log.contains("skills/finish") && log.contains("os error"), "{log}");
+    assert!(
+        log.contains("사용자 파일 전달 실패") && log.contains("skills/finish") && log.contains("os error"),
+        "{log}"
+    );
+    // 전역 규칙은 선택 파일이라 없어도 경고하지 않는다.
+    assert!(!log.contains(rules) && !log.contains(extra_rules), "{log}");
     if harness == "claude" {
         assert!(log.contains("agents/finish-reviewer.md"), "{log}");
     }

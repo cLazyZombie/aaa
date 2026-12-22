@@ -459,7 +459,22 @@ Claude에서는 `/finish`, Codex에서는 `/skills` 또는 `$finish`로 찾을 �
 격리 홈에는 파일 쓰기 권한을 뺀 독립 사본을 둔다. 원본 편집과 삭제는 다음 시작부터 반영된다.
 전달 대상 경로 안의 심볼릭 링크와 특수 파일은 거부한다. 원본이 없거나 읽을 수 없으면 세션 호스트 로그에
 경고를 남긴 뒤 실행한다. 원래 격리 홈에 별도로 둔 같은 이름의 항목이 있으면 이를 보존한다.
-전달 범위는 두 경로로 제한한다. [검증 기록](testing-account-finish-t-2271.md)
+finish로 전하는 것은 위 두 경로뿐이다. [검증 기록](testing-account-finish-t-2271.md)
+
+### 격리 계정 실행의 전역 규칙
+
+격리 홈을 쓰는 실행은 시작하거나 재개할 때 사용자의 전역 규칙을 읽기 전용 사본으로 받는다.
+Claude thread는 `CLAUDE.md`와 `rules/`, Codex thread와 coordinator는 `AGENTS.override.md`와 `AGENTS.md`다.
+Claude Code는 2.1.347부터 `CLAUDE_CONFIG_DIR`을 쓰면 `~/.claude`의 규칙을 읽지 않고, Codex는 `CODEX_HOME`의 규칙만 읽는다.
+원본 홈을 고르는 순서, 링크·특수 파일 거부, 기존 항목 보존은 finish와 같다. 다른 점과 한계는 다음과 같다.
+
+- 원본이 없는 것은 정상이라 경고하지 않는다. 지난 시작의 사본이 있으면 내린다.
+- 원본 파일이나 `rules/` 안의 파일이 심볼릭 링크면 그 항목을 전하지 않고 세션 호스트 로그에 경고를 남긴다.
+  dotfiles 도구로 링크해 둔 규칙은 일반 파일로 두어야 전해진다.
+- 원본을 고치면 다음 시작부터 반영된다. 도는 세션은 시작할 때의 규칙을 쓴다.
+- `CLAUDE.md` 안의 상대 경로 `@import`는 격리 홈을 기준으로 풀려 찾지 못한다. 절대 경로나 `@~/`로 적는다.
+
+[검증 기록](testing-account-global-rules-t-3293.md)
 
 
 ## 계정 Claude thread의 첫 실행 안내

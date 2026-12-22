@@ -1,3 +1,4 @@
+- t-3293 [계정 격리 실행의 전역 규칙 사본 검증](testing-account-global-rules-t-3293.md)
 - t-3173 [재시작으로 이은 대화의 이어서 진행과 첫 턴 없는 세션 멈춤 알림 검증](testing-restart-resume-t-3173.md)
 - t-3117 [큰 diff 검수 조각 검증](testing-review-big-diff-t-3117.md)
 - t-3168 [자동 결정 카드 질문·근거 검증](testing-auto-decision-question-t-3168.md)
