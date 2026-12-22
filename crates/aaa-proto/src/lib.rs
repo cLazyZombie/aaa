@@ -389,6 +389,7 @@ pub fn typescript_bindings() -> String {
         AutomationStage::decl(&cfg),
         AutomationReceipt::decl(&cfg),
         AutomationRunEvent::decl(&cfg),
+        AutomationRunRepeat::decl(&cfg),
         AutomationExecution::decl(&cfg),
         RoutineView::decl(&cfg),
         AutomationMemory::decl(&cfg),

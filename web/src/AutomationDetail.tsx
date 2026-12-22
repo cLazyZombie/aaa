@@ -10,8 +10,8 @@ import { call } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { DrawerToggle, HeadMore, HeadNote } from "./drawer";
 import { Toggle } from "./herdr/SettingsControls";
-import type { AutomationExecution, RoutineRun, RoutineSource, RoutineView, ThreadView } from "./gen/proto";
-import { cardTone, cardWord, lastSkip, legacyRule, ruleTargets, runTone, runWord, shortTrigger, stuckBatch } from "./automationModel";
+import type { AutomationExecution, AutomationRunEvent, RoutineRun, RoutineSource, RoutineView, ThreadView } from "./gen/proto";
+import { cardTone, cardWord, joinHistory, lastSkip, legacyRule, ruleTargets, runTone, runWord, shortTrigger, stuckBatch, type RunHistoryPages } from "./automationModel";
 import { bodyOf, runKey, type Form } from "./automationForm";
 import { flowOf, hostScheduleTime, profileChip, type Choices, type Flow, type FlowRow } from "./automationChoices";
 import { ProfileChipText, useAutomationChoices } from "./AutomationPickers";
@@ -168,7 +168,7 @@ function useRuns(project: string, name: string, stamp: unknown) {
     try {
       const r = await call({ op: "routine_runs", project, name });
       if (r.kind !== "routine_runs") throw new Error("기록 응답이 아니다");
-      if (mine === ticket.current) { setRuns(r.runs); setExecutions(r.executions ?? []); setNext(r.executions?.length === 100 ? r.executions[99].id : null); setSource(r.source ?? null); setError(null); }
+      if (mine === ticket.current) { setRuns(r.runs); setExecutions(r.executions ?? []); setNext(r.executions_next ?? null); setSource(r.source ?? null); setError(null); }
     } catch (e) {
       if (mine === ticket.current) setError(String(e));
     } finally {
@@ -189,6 +189,45 @@ function useRuns(project: string, name: string, stamp: unknown) {
     finally {setMoreBusy(false);}
   };
   return { runs, executions, next, moreBusy, loadMore, source, error, loading, load };
+}
+
+/** 펼친 실행의 이력. 목록에는 없어 최근 쪽부터 따로 읽고, 실행이 바뀌면(stamp) 최근 쪽을 다시 읽어 잇는다 */
+function RunHistory({ project, id, stamp }: { project: string; id: string; stamp: number }) {
+  const [history, setHistory] = useState<RunHistoryPages | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const ticket = useRef(0);
+  const read = useCallback(async (before?: number) => {
+    const mine = ++ticket.current;
+    setBusy(true);
+    try {
+      const r = await call({ op: "automation_execution", project, id, before });
+      if (r.kind !== "automation_execution") throw new Error("실행 이력 응답이 아니다");
+      if (mine === ticket.current) { setHistory((old) => joinHistory(old, { base: r.older ?? 0, events: r.run.events })); setError(null); }
+    } catch (e) {
+      if (mine === ticket.current) setError(String(e));
+    } finally {
+      if (mine === ticket.current) setBusy(false);
+    }
+  }, [project, id]);
+  useEffect(() => { void read(); }, [read, stamp]);
+  useEffect(() => () => { ++ticket.current; }, []);
+  return <div data-testid="automation-run-history">
+    {error && <p role="alert">{error}</p>}
+    {!history && busy && <p role="status" className="automation-dim">읽는 중…</p>}
+    {history && history.base > 0 && <button type="button" className="ghost small" disabled={busy} onClick={() => void read(history.base)}>이전 이력 더 읽기</button>}
+    {history && <ol start={history.base + 1}>{history.events.map((e, i) => <li key={history.base + i} className="automation-run-detail">{eventLine(e)}</li>)}</ol>}
+  </div>;
+}
+function Execution({ project, run, onThread }: { project: string; run: AutomationExecution; onThread?: (id: string) => void }) {
+  const [open, setOpen] = useState(false);
+  return <details data-testid="automation-execution" onToggle={(e) => setOpen(e.currentTarget.open)}>
+    <summary><span className="automation-ledger-row"><time>{short(run.updated_at_ms)}</time><strong>{executionWord(run)}</strong><span>{[run.repo, run.thread || run.reason].filter(Boolean).join(" · ")}</span></span></summary>
+    <Facts rows={[["실행",<code>{run.id}</code>],["원인",<code>{run.source} · {run.input_id}</code>],["설정 판",<code>{run.revision || "옛 입력"}</code>],
+      ["후속 작업",run.thread ? <button type="button" className="ghost small" onClick={() => onThread?.(run.thread!)}>{run.thread}</button> : "미연결"],
+      ["할 일",run.task ?? "미연결"],["입력 처리",run.processed ? "확인됨(작업 성공과 별도)" : "미확인"],["후속 결과",run.outcome ? ({completed:"완료 신고",failed:"실패 신고",needs_decision:"결정 필요 신고"}[run.outcome] ?? run.outcome) : "미연결"],["보고",run.report ?? "미연결"]]} />
+    {open && <RunHistory project={project} id={run.id} stamp={run.updated_at_ms} />}
+  </details>;
 }
 
 type ApprovalSnapshot = Pick<RoutineView, "name" | "title" | "start_scope" | "start_approval_sha256" | "approval_changes" | "command" | "machine" | "command_sha256" | "commands_allowed" | "command_approval_reason">;
@@ -357,13 +396,7 @@ export function RuleDetail({ reviewAfterSave, onReviewOpened, project, rule, can
     <Section title="실행 기록" testid="automation-executions">
       {executions.length === 0 ? <p className="automation-dim">{loading ? "읽는 중…" : "실행 기록 없음"}</p> :
         <div className="automation-ledger-row automation-ledger-head"><span>시각</span><span>상태</span><span>결과</span></div>}
-      {executions.map(run => <details key={run.id} data-testid="automation-execution">
-        <summary><span className="automation-ledger-row"><time>{short(run.updated_at_ms)}</time><strong>{executionWord(run)}</strong><span>{[run.repo, run.thread || run.reason].filter(Boolean).join(" · ")}</span></span></summary>
-        <Facts rows={[["실행",<code>{run.id}</code>],["원인",<code>{run.source} · {run.input_id}</code>],["설정 판",<code>{run.revision || "옛 입력"}</code>],
-          ["후속 작업",run.thread ? <button type="button" className="ghost small" onClick={() => onThread?.(run.thread!)}>{run.thread}</button> : "미연결"],
-          ["할 일",run.task ?? "미연결"],["입력 처리",run.processed ? "확인됨(작업 성공과 별도)" : "미확인"],["후속 결과",run.outcome ? ({completed:"완료 신고",failed:"실패 신고",needs_decision:"결정 필요 신고"}[run.outcome] ?? run.outcome) : "미연결"],["보고",run.report ?? "미연결"]]} />
-        <ol>{run.events.map((e,i) => <li key={i} className="automation-run-detail">{time(e.at_ms)} · {stageWord[e.stage]} · {e.reason}</li>)}</ol>
-      </details>)}
+      {executions.map(run => <Execution key={run.id} project={project} run={run} onThread={onThread} />)}
       {next && <button type="button" className="ghost small" disabled={moreBusy} onClick={()=>void loadMore()}>이전 실행 더 읽기</button>}
     </Section>
     <details className="automation-fold"><summary>관측 기록 · 최근 {runs.length}건</summary>
@@ -434,6 +467,10 @@ export function RuleDetail({ reviewAfterSave, onReviewOpened, project, rule, can
 }
 
 const stageWord: Record<AutomationExecution["stage"],string> = {trigger:"접수",observe:"조회",condition:"조건",policy:"정책",action:"동작",follow_up:"후속 작업",legacy:"옛 관측"};
+function eventLine(e: AutomationRunEvent): string {
+  const repeat = e.repeat && `${e.repeat.count.toLocaleString()}번 · 마지막 ${time(e.repeat.last_at_ms)}`;
+  return [time(e.at_ms), stageWord[e.stage], e.reason, repeat].filter(Boolean).join(" · ");
+}
 function executionWord(run: AutomationExecution): string {
   if (run.legacy) return "옛 관측(결과 미확인)";
   if (run.state === "succeeded" && run.receipt) return {notice_created:"안내 전달됨",message_delivered:"입력 전달됨",thread_started:"thread 시작됨",proposal_created:"제안 등록됨",command_exited:"명령 성공"}[run.receipt];

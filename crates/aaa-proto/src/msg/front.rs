@@ -1910,7 +1910,7 @@ pub enum FrontRequest {
         older_than_days: Option<u32>,
         expected: Vec<String>,
     },
-    /// 최근 실행·건너뜀 기록, 최대 50건(Reader 가능).
+    /// 실행 원장 목록(Reader 가능). 이력 없이 최대 100건이며 크면 더 적게 준다. 이어서는 답의 `next`를 `before`로 준다
     AutomationExecutions {
         #[serde(default)]
         #[ts(optional, as = "Option<String>")]
@@ -1920,12 +1920,18 @@ pub enum FrontRequest {
         #[ts(optional)]
         before: Option<String>,
     },
+    /// 실행 하나와 이력 한 쪽(Reader 가능). `before`가 없으면 가장 최근 쪽이다
     AutomationExecution {
         #[serde(default)]
         #[ts(optional, as = "Option<String>")]
         project: String,
         id: String,
+        /// 앞 답의 `older`(FRONT_API 1.213)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional, type = "number")]
+        before: Option<u64>,
     },
+    /// 최근 실행·건너뜀 관측, 최대 50건(Reader 가능).
     RoutineRuns {
         #[serde(default)]
         #[ts(optional, as = "Option<String>")]
@@ -2755,11 +2761,18 @@ pub enum FrontResponse {
     },
     AutomationExecution {
         run: crate::AutomationExecution,
+        /// 더 오래된 이력이 있으면 다음 요청의 `before`(FRONT_API 1.213)
+        #[serde(default)]
+        #[ts(type = "number | null")]
+        older: Option<u64>,
     },
     RoutineRuns {
         runs: Vec<crate::RoutineRun>,
         #[serde(default)]
         executions: Vec<crate::AutomationExecution>,
+        /// 더 오래된 실행이 있으면 `automation_executions`의 `before`(FRONT_API 1.213)
+        #[serde(default)]
+        executions_next: Option<String>,
         /// 파일 원문(FRONT_API 1.58). 임무 조건·깨진 파일·옛 host는 없다.
         #[serde(default)]
         source: Option<crate::RoutineSource>,

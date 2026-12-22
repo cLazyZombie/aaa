@@ -331,6 +331,9 @@ pub(super) enum AutomationCmd {
         name: String,
         /// `run show <실행 ID>`로 상세를 읽는다
         id: Option<String>,
+        /// `run show`에서 더 오래된 이력을 읽는다. 앞 출력의 「이전 이력」 값을 준다
+        #[arg(long)]
+        before: Option<u64>,
     },
     /// 끈 뒤 automations/.trash/로 옮긴다. 대기 입력은 취소하고 기록·본문 파일은 둔다
     Delete {

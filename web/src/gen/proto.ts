@@ -1956,7 +1956,11 @@ comments?: Array<string | null>, implementation_model?: ImplementationModel, } |
 /**
  * 본문 파일의 본 판. 없으면 그 파일이 아직 없어야 한다
  */
-body_expected_sha256?: string, } | { "op": "automation_delete", project?: string, name: string, expected_sha256: string, } | { "op": "automation_restore", project?: string, id: string, } | { "op": "automation_run", project?: string, name: string, key: string, } | { "op": "project_settings", project?: string, } | { "op": "workspace_access", project?: string, machine: string, } | { "op": "workspace_access_set", project?: string, machine: string, workspace: string, enabled: boolean, revision: string, } | { "op": "project_repo_edit", project?: string, from: string, to: string, } | { "op": "thread_resolve_preview", project?: string, thread: string, } | { "op": "library_prune_apply", project: string | null, older_than_days: number | null, expected: Array<string>, } | { "op": "automation_executions", project?: string, name: string, before?: string, } | { "op": "automation_execution", project?: string, id: string, } | { "op": "routine_runs", project?: string, name: string, } | { "op": "routine_approve", project?: string, name: string, command_sha256: string, } | { "op": "routine_toggle", project?: string, name: string, on: boolean | null, } | { "op": "events", project: string | null, after: number, limit: number | null,
+body_expected_sha256?: string, } | { "op": "automation_delete", project?: string, name: string, expected_sha256: string, } | { "op": "automation_restore", project?: string, id: string, } | { "op": "automation_run", project?: string, name: string, key: string, } | { "op": "project_settings", project?: string, } | { "op": "workspace_access", project?: string, machine: string, } | { "op": "workspace_access_set", project?: string, machine: string, workspace: string, enabled: boolean, revision: string, } | { "op": "project_repo_edit", project?: string, from: string, to: string, } | { "op": "thread_resolve_preview", project?: string, thread: string, } | { "op": "library_prune_apply", project: string | null, older_than_days: number | null, expected: Array<string>, } | { "op": "automation_executions", project?: string, name: string, before?: string, } | { "op": "automation_execution", project?: string, id: string,
+/**
+ * 앞 답의 `older`(FRONT_API 1.213)
+ */
+before?: number, } | { "op": "routine_runs", project?: string, name: string, } | { "op": "routine_approve", project?: string, name: string, command_sha256: string, } | { "op": "routine_toggle", project?: string, name: string, on: boolean | null, } | { "op": "events", project: string | null, after: number, limit: number | null,
 /**
  * 가장 최근 `limit`개(차례는 그대로 오래된 것부터, FRONT_API 1.77). 웹 알림함 「흐름 사건」이 쓴다. 옛 host는 버린다
  */
@@ -2131,7 +2135,15 @@ dry_run: boolean,
 /**
  * 계획 hash. 실행 요청에 실어 보내면 그 사이 바뀐 계획을 거부한다.
  */
-plan_sha256: string, } | { "kind": "automation_executions", runs: Array<AutomationExecution>, next: string | null, } | { "kind": "automation_execution", run: AutomationExecution, } | { "kind": "routine_runs", runs: Array<RoutineRun>, executions: Array<AutomationExecution>,
+plan_sha256: string, } | { "kind": "automation_executions", runs: Array<AutomationExecution>, next: string | null, } | { "kind": "automation_execution", run: AutomationExecution,
+/**
+ * 더 오래된 이력이 있으면 다음 요청의 `before`(FRONT_API 1.213)
+ */
+older: number | null, } | { "kind": "routine_runs", runs: Array<RoutineRun>, executions: Array<AutomationExecution>,
+/**
+ * 더 오래된 실행이 있으면 `automation_executions`의 `before`(FRONT_API 1.213)
+ */
+executions_next: string | null,
 /**
  * 파일 원문(FRONT_API 1.58). 임무 조건·깨진 파일·옛 host는 없다.
  */
@@ -3090,13 +3102,23 @@ export type AutomationStage = "trigger" | "observe" | "condition" | "policy" | "
 
 export type AutomationReceipt = "notice_created" | "message_delivered" | "thread_started" | "proposal_created" | "command_exited";
 
-export type AutomationRunEvent = { at_ms: number, stage: AutomationStage, state: AutomationRunState, reason: string, };
+export type AutomationRunEvent = { at_ms: number, stage: AutomationStage, state: AutomationRunState, reason: string,
+/**
+ * 같은 까닭의 대기를 묶은 기록(FRONT_API 1.213). `at_ms`는 처음 시각이다. 한 번뿐이거나 옛 기록이면 없다
+ */
+repeat?: AutomationRunRepeat, };
+
+export type AutomationRunRepeat = { count: number, last_at_ms: number, };
 
 export type AutomationExecution = { id: string, name: string, input_id: string, revision: string, source: string, created_at_ms: number, updated_at_ms: number, state: AutomationRunState, stage: AutomationStage, reason: string, receipt: AutomationReceipt | null, thread: string | null,
 /**
  * 펼친 thread 동작의 저장소 이름(`repos = "design"`). 펼치지 않은 입력은 없다
  */
-repo?: string, task: string | null, report: string | null, input_file: string | null, processed: boolean, outcome: string | null, legacy: boolean, events: Array<AutomationRunEvent>, };
+repo?: string, task: string | null, report: string | null, input_file: string | null, processed: boolean, outcome: string | null, legacy: boolean,
+/**
+ * 상태 이력(오래된 것부터). 목록 응답은 비우고, 실행 하나를 읽을 때만 나눠 싣는다(FRONT_API 1.213)
+ */
+events: Array<AutomationRunEvent>, };
 
 export type RoutineView = {
 /**

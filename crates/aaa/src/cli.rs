@@ -811,14 +811,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
             crate::person::require("aaa automation unblock")?;
             front(json, FrontRequest::AutomationUnblock { project: project_or_here(None)?, name, batch, discard })
         }
-        Cmd::Automation { cmd: AutomationCmd::Run { name, id } } => {
+        Cmd::Automation { cmd: AutomationCmd::Run { name, id, before } } => {
             let project = project_or_here(None)?;
             if name == "show"
                 && let Some(id) = id
             {
-                front(json, FrontRequest::AutomationExecution { project, id })
+                front(json, FrontRequest::AutomationExecution { project, id, before })
             } else {
-                anyhow::ensure!(id.is_none(), "run <이름> 또는 run show <실행 ID>를 쓴다");
+                anyhow::ensure!(id.is_none() && before.is_none(), "run <이름> 또는 run show <실행 ID>를 쓴다");
                 front(json, FrontRequest::AutomationRun { project, name, key: aaa_common::util::new_id() })
             }
         }

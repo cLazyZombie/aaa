@@ -507,7 +507,7 @@ fn automation_completion_uses_authenticated_thread_and_explicit_receipt() {
     h.db.thread_import("demo", &rec.id, "open", &serde_json::to_string(&rec).unwrap()).unwrap();
     let key = "automation:demo:watch";
     h.db.update_meta(key, |_| Ok(serde_json::json!({"pending":[{"id":"event","source":"ci"}]}).to_string())).unwrap();
-    let run = h.db.automation_executions("demo", Some("watch"), None).unwrap().remove(0);
+    let run = h.db.automation_executions("demo", Some("watch"), None).unwrap().0.remove(0);
     let receipt = format!("automation_done:demo:watch:{}", hex::encode(Sha256::digest(b"event")));
     h.db.update_meta_checked(key, &[], |_| Ok((serde_json::json!({"pending":[]}).to_string(), vec![(receipt,
         serde_json::json!({"state":"succeeded","stage":"action","reason":"시작","receipt":"thread_started","thread":rec.id}).to_string())]))).unwrap();
@@ -557,7 +557,7 @@ fn completion_fixture() -> (Arc<Host>, Lab, Vec<String>) {
          serde_json::json!({"state":"succeeded","stage":"action","reason":"시작","receipt":"thread_started","thread":rec.id}).to_string())
     }).collect();
     h.db.update_meta_checked(key, &[], |_| Ok((serde_json::json!({"pending":[]}).to_string(), receipts))).unwrap();
-    let ids = h.db.automation_executions("demo", Some("watch"), None).unwrap().into_iter().map(|r| r.id).collect();
+    let ids = h.db.automation_executions("demo", Some("watch"), None).unwrap().0.into_iter().map(|r| r.id).collect();
     (h, lab, ids)
 }
 fn completion_input(n: u32, body: serde_json::Value) -> PostInput {

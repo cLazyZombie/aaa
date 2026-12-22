@@ -1276,7 +1276,7 @@ pub(super) fn render_front(r: &FrontResponse) -> String {
                 let _ = writeln!(s, "이전 실행: --before {next}");
             }
         }
-        FrontResponse::AutomationExecution { run } => {
+        FrontResponse::AutomationExecution { run, older } => {
             let _ = writeln!(
                 s,
                 "{}\t{:?} · {:?}{}\n{}\nthread: {} · 후속 결과: {}",
@@ -1288,10 +1288,17 @@ pub(super) fn render_front(r: &FrontResponse) -> String {
                 run.thread.as_deref().unwrap_or("미연결"),
                 run.outcome.as_deref().unwrap_or("미연결")
             );
+            if let Some(older) = older {
+                let _ = writeln!(s, "이전 이력: --before {older}");
+            }
             for event in &run.events {
+                let repeat = event
+                    .repeat
+                    .map(|r| format!(" · {}번, 마지막 {}", r.count, aaa_common::util::utc_text(r.last_at_ms)))
+                    .unwrap_or_default();
                 let _ = writeln!(
                     s,
-                    "{}\t{:?} · {:?} · {}",
+                    "{}\t{:?} · {:?} · {}{repeat}",
                     aaa_common::util::utc_text(event.at_ms),
                     event.stage,
                     event.state,

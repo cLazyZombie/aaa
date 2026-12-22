@@ -40,12 +40,16 @@ aaa automation show nightly-coverage
 aaa automation runs nightly-coverage
 aaa automation runs nightly-coverage --before ar-...
 aaa automation run show ar-...
+aaa automation run show ar-... --before 120
 aaa automation enable nightly-coverage
 aaa automation disable nightly-coverage
 aaa automation run nightly-coverage
 ```
 
-새 실행 목록은 100건씩 읽으며 이전 페이지 cursor를 반환한다. 상세는 실행 ID로 읽는다. 기존 routine list/runs/toggle/approve와 automation convert API는 호환 입구다. routine_runs 응답에는 새 executions와 옛 runs가 함께 있다. 웹은 host 1.120 이상에서 직접 명령 동작을 편집한다. 구형 host에는 기존 편집 동작만 보낸다.
+실행 목록은 이력 없이 최대 100건씩(크면 384KiB에서 끊어) 읽으며 이전 페이지 cursor를 반환한다. 실행 하나의 이력은 실행 ID로 최근 200줄부터 같은 크기 안에서 읽고, 더 있으면 `이전 이력: --before N`을 보인다(웹은 「이전 이력 더 읽기」).
+
+이력에서 같은 까닭의 대기는 한 줄로 묶어 횟수와 처음·마지막 시각을 남긴다. 기다리는 입력은 차례마다 잡았다가 되돌리므로 그 사이의 「실행 중」·「다음 판정 대기」도 그 대기에 든다. 까닭이 다르거나 조회 결과·실패·결과 불명·동작 결과가 끼면 묶지 않는다. 묶기 전 host가 쌓은 기록은 DB에서 고치지 않고 읽을 때 같은 규칙으로 묶어 보인다(Front API 1.213).
+기존 routine list/runs/toggle/approve와 automation convert API는 호환 입구다. routine_runs 응답에는 새 executions와 옛 runs가 함께 있다. 웹은 host 1.120 이상에서 직접 명령 동작을 편집한다. 구형 host에는 기존 편집 동작만 보낸다.
 
 ## 웹 설정과 배정
 

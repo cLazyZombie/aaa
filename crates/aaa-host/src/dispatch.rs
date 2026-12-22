@@ -1075,28 +1075,30 @@ impl Host {
                         .automation_executions(&project, Some(&name), before.as_deref())
                         .map_err(|e| err(ErrorCode::Internal, e.to_string()))
                 })
-                .and_then(|mut runs| {
+                .and_then(|(mut runs, next)| {
                     self.automation_execution_links(&project, &mut runs)?;
-                    let next = (runs.len() == 100).then(|| runs.last().unwrap().id.clone());
                     Ok(FrontResponse::AutomationExecutions { runs, next })
                 }),
-            FrontRequest::AutomationExecution { project, id } => self
+            FrontRequest::AutomationExecution { project, id, before } => self
                 .project_dir(&project)
                 .and_then(|_| {
-                    self.db.automation_execution(&project, &id).map_err(|e| err(ErrorCode::Internal, e.to_string()))
+                    self.db
+                        .automation_history(&project, &id, before)
+                        .map_err(|e| err(ErrorCode::Internal, e.to_string()))
                 })
                 .and_then(|run| run.ok_or_else(|| err(ErrorCode::NotFound, "실행이 없다")))
-                .and_then(|mut run| {
+                .and_then(|(mut run, older)| {
                     self.automation_execution_links(&project, std::slice::from_mut(&mut run))?;
-                    Ok(FrontResponse::AutomationExecution { run })
+                    Ok(FrontResponse::AutomationExecution { run, older })
                 }),
             FrontRequest::RoutineRuns { project, name } => self.routine_runs(&project, &name).and_then(|runs| {
-                let mut executions = self
+                let (mut executions, executions_next) = self
                     .db
                     .automation_executions(&project, Some(&name), None)
                     .map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
                 self.automation_execution_links(&project, &mut executions)?;
-                Ok(FrontResponse::RoutineRuns { runs, executions, source: self.routine_source(&project, &name)? })
+                let source = self.routine_source(&project, &name)?;
+                Ok(FrontResponse::RoutineRuns { runs, executions, executions_next, source })
             }),
             FrontRequest::RoutineToggle { project, name, on } => {
                 self.routines_reply(&project, self.routine_toggle(&project, &name, on, actor).await)

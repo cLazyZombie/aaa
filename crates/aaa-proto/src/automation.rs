@@ -257,6 +257,16 @@ pub struct AutomationRunEvent {
     pub stage: AutomationStage,
     pub state: AutomationRunState,
     pub reason: String,
+    /// 같은 까닭의 대기를 묶은 기록(FRONT_API 1.213). `at_ms`는 처음 시각이다. 한 번뿐이거나 옛 기록이면 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub repeat: Option<AutomationRunRepeat>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct AutomationRunRepeat {
+    pub count: u32,
+    #[ts(type = "number")]
+    pub last_at_ms: u64,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct AutomationExecution {
@@ -284,6 +294,7 @@ pub struct AutomationExecution {
     pub processed: bool,
     pub outcome: Option<String>,
     pub legacy: bool,
+    /// 상태 이력(오래된 것부터). 목록 응답은 비우고, 실행 하나를 읽을 때만 나눠 싣는다(FRONT_API 1.213)
     pub events: Vec<AutomationRunEvent>,
 }
 

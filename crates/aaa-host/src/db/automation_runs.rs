@@ -1,11 +1,20 @@
 //! 큐·커서·receipt와 같은 SQLite transaction에 쓰는 실행 원장.
 use super::*;
 use aaa_proto::{
-    AutomationExecution as Run, AutomationRunEvent, AutomationRunState as Status, AutomationStage as Stage,
+    AutomationExecution as Run, AutomationRunEvent, AutomationRunRepeat, AutomationRunState as Status,
+    AutomationStage as Stage,
 };
 use anyhow::Context;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+
+/// 목록 한 쪽의 실행 수와 이력 한 쪽의 줄 수
+const RUNS_PAGE: usize = 100;
+const EVENTS_PAGE: usize = 200;
+/// 한 쪽의 JSON 크기. `routine_runs`는 관측 기록과 파일 원문을 함께 실으므로 frame 상한보다 넉넉히 작게 둔다.
+const PAGE_BYTES: usize = 384 * 1024;
+const RUNNING: &str = "실행 중";
+const NEXT_DECISION: &str = "다음 판정 대기";
 
 pub(crate) fn id(name: &str, input: &str) -> String {
     format!("ar-{}", hex::encode(Sha256::digest(format!("{name}\n{input}").as_bytes())))
@@ -16,16 +25,44 @@ fn read(c: &Connection, p: &str, id: &str) -> Result<Option<Run>> {
         .optional()?;
     raw.map(|v| serde_json::from_str(&v).map_err(Into::into)).transpose()
 }
+fn event(run: &Run) -> AutomationRunEvent {
+    AutomationRunEvent {
+        at_ms: run.updated_at_ms,
+        stage: run.stage,
+        state: run.state,
+        reason: run.reason.clone(),
+        repeat: None,
+    }
+}
+/// 이력에 하나를 더한다. 같은 까닭으로 다시 기다리면 앞 대기에 횟수와 마지막 시각만 보탠다.
+/// 기다리는 입력은 차례마다 묶음을 잡았다가 되돌리므로 그 사이의 「실행 중」·「다음 판정 대기」도 그 대기에 든다.
+/// 조회 결과·실패·결과 불명·다른 까닭이 끼면 묶지 않는다.
+fn append(events: &mut Vec<AutomationRunEvent>, new: AutomationRunEvent) {
+    let waiting = |e: &AutomationRunEvent| (e.stage, e.state) == (Stage::Policy, Status::Waiting);
+    let bounced = |e: &AutomationRunEvent| {
+        waiting(e) && e.reason == NEXT_DECISION
+            || (e.stage, e.state) == (Stage::Action, Status::Running) && e.reason == RUNNING
+    };
+    if waiting(&new) && !bounced(&new) {
+        let end = events.iter().rposition(|e| !bounced(e)).map_or(0, |at| at + 1);
+        if let Some(last) = events[..end].last_mut().filter(|e| waiting(e) && e.reason == new.reason) {
+            let count = |e: &AutomationRunEvent| e.repeat.map_or(1, |r| r.count);
+            last.repeat = Some(AutomationRunRepeat {
+                count: count(last).saturating_add(count(&new)),
+                last_at_ms: new.repeat.map_or(new.at_ms, |r| r.last_at_ms),
+            });
+            events.truncate(end);
+            return;
+        }
+    }
+    events.push(new);
+}
 fn put(c: &Connection, p: &str, mut run: Run, batch: Option<&str>) -> Result<()> {
     let previous = read(c, p, &run.id)?;
     if previous.as_ref().is_none_or(|old| old.state != run.state || old.stage != run.stage || old.reason != run.reason)
     {
-        run.events.push(AutomationRunEvent {
-            at_ms: run.updated_at_ms,
-            stage: run.stage,
-            state: run.state,
-            reason: run.reason.clone(),
-        });
+        let new = event(&run);
+        append(&mut run.events, new);
     }
     c.execute("INSERT INTO automation_runs(project,id,name,input_id,batch,updated,data) VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(project,id) DO UPDATE SET batch=COALESCE(excluded.batch,automation_runs.batch),updated=excluded.updated,data=excluded.data",params![p,run.id,run.name,run.input_id,batch,run.updated_at_ms,serde_json::to_string(&run)?])?;
     Ok(())
@@ -91,17 +128,14 @@ pub(super) fn sync(
                     stage: Stage::Observe,
                     state: if ok { Status::Succeeded } else { Status::Failed },
                     reason: format!("조회 종료 코드 {} · timeout {}", result["exit_code"], result["timed_out"]),
+                    repeat: None,
                 });
             }
             run.state = if b["unknown"].as_bool() == Some(true) { Status::Unknown } else { Status::Running };
             run.stage =
                 if e["observe"].is_object() && b["command_result"].is_null() { Stage::Observe } else { Stage::Action };
-            run.reason = if run.state == Status::Unknown {
-                "외부 실행 결과 불명 · 재실행 안 함"
-            } else {
-                "실행 중"
-            }
-            .into();
+            run.reason =
+                if run.state == Status::Unknown { "외부 실행 결과 불명 · 재실행 안 함" } else { RUNNING }.into();
             run.thread = b["target"].as_str().map(str::to_owned).or(run.thread);
             if e["action"]["start"]["reuse"] == "open" {
                 run.input_file = b["input_name"].as_str().map(|s| format!("inbox/{s}.json"));
@@ -114,7 +148,7 @@ pub(super) fn sync(
         } else if run.state == Status::Running {
             run.state = Status::Waiting;
             run.stage = Stage::Policy;
-            run.reason = "다음 판정 대기".into();
+            run.reason = NEXT_DECISION.into();
         }
         put(c, p, run, batch.and_then(|b| b["id"].as_str()))?;
     }
@@ -168,13 +202,61 @@ impl Db {
         })
     }
 
-    pub(crate) fn automation_executions(&self, p: &str, name: Option<&str>, before: Option<&str>) -> Result<Vec<Run>> {
+    /// 최근 실행부터 한 쪽과 다음 쪽의 `before`. 이력은 옛 기록에서 수 MiB일 수 있어 DB에서 빼고 읽는다.
+    pub(crate) fn automation_executions(
+        &self,
+        p: &str,
+        name: Option<&str>,
+        before: Option<&str>,
+    ) -> Result<(Vec<Run>, Option<String>)> {
         let c = self.conn.lock().unwrap();
-        let mut stmt=c.prepare("SELECT data FROM automation_runs WHERE project=?1 AND (?2 IS NULL OR name=?2) AND (?3 IS NULL OR rowid<(SELECT rowid FROM automation_runs WHERE project=?1 AND id=?3)) ORDER BY rowid DESC LIMIT 100")?;
-        let rows = stmt
-            .query_map(params![p, name, before], |r| r.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        rows.into_iter().map(|s| serde_json::from_str(&s).map_err(Into::into)).collect()
+        // 정렬보다 먼저 볼 실행을 고른다. 그러지 않으면 SQLite가 이름이 같은 모든 실행의 JSON을 풀어 정렬한다.
+        let mut stmt = c.prepare(
+            "SELECT json_set(data,'$.events',json('[]')) FROM automation_runs WHERE rowid IN (
+               SELECT rowid FROM automation_runs WHERE project=?1 AND (?2 IS NULL OR name=?2)
+                 AND (?3 IS NULL OR rowid<(SELECT rowid FROM automation_runs WHERE project=?1 AND id=?3))
+               ORDER BY rowid DESC LIMIT ?4)
+             ORDER BY rowid DESC",
+        )?;
+        let mut runs: Vec<Run> = vec![];
+        let mut bytes = 0;
+        for raw in stmt.query_map(params![p, name, before, RUNS_PAGE + 1], |r| r.get::<_, String>(0))? {
+            let raw = raw?;
+            bytes += raw.len();
+            if runs.len() == RUNS_PAGE || !runs.is_empty() && bytes > PAGE_BYTES {
+                let next = runs.last().map(|r| r.id.clone());
+                return Ok((runs, next));
+            }
+            runs.push(serde_json::from_str(&raw)?);
+        }
+        Ok((runs, None))
+    }
+    /// 실행 하나와 이력 한 쪽(오래된 것부터), 더 오래된 이력의 `before`. 묶기 전에 쌓인 이력은 저장된 기록을 두고 묶어 보인다.
+    pub(crate) fn automation_history(
+        &self,
+        p: &str,
+        run: &str,
+        before: Option<u64>,
+    ) -> Result<Option<(Run, Option<u64>)>> {
+        let Some(mut run) = self.automation_execution(p, run)? else { return Ok(None) };
+        let mut events = Vec::new();
+        for e in std::mem::take(&mut run.events) {
+            append(&mut events, e);
+        }
+        if let Some(before) = before {
+            events.truncate(usize::try_from(before)?);
+        }
+        let mut start = events.len();
+        let mut bytes = 0;
+        while start > 0 && events.len() - start < EVENTS_PAGE {
+            bytes += serde_json::to_vec(&events[start - 1])?.len();
+            if start < events.len() && bytes > PAGE_BYTES {
+                break;
+            }
+            start -= 1;
+        }
+        run.events = events.split_off(start);
+        Ok(Some((run, (start > 0).then_some(start as u64))))
     }
     pub(crate) fn automation_execution(&self, p: &str, run: &str) -> Result<Option<Run>> {
         read(&self.conn.lock().unwrap(), p, run)
@@ -249,6 +331,7 @@ impl Db {
                         stage: Stage::FollowUp,
                         state: run.state,
                         reason: format!("입력 처리 신고: {:?}", completion.outcome),
+                        repeat: None,
                     });
                     put(c, p, run, None)
                 })()
@@ -278,10 +361,16 @@ impl Db {
                 if !matches!(run.state, Status::Queued | Status::Waiting | Status::Running) {
                     continue;
                 }
+                let again = (run.stage, run.state) == (Stage::Policy, Status::Waiting) && run.reason == reason;
                 run.state = Status::Waiting;
                 run.stage = Stage::Policy;
                 run.reason = reason.into();
                 run.updated_at_ms = aaa_common::util::now_ms();
+                if again {
+                    // 상태가 그대로면 put이 이력을 더하지 않는다. 다시 기다린 횟수와 시각은 여기서 남긴다.
+                    let new = event(&run);
+                    append(&mut run.events, new);
+                }
                 run.thread = thread.map(str::to_owned).or(run.thread);
                 put(c, p, run, None)?;
             }
@@ -325,6 +414,70 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// 한도 대기는 묶음을 잡았다가 되돌리는 일을 되풀이한다. 실제 큐 전이로 그 순환을 만든다(t-3330).
+    #[test]
+    fn repeated_waits_for_one_reason_stay_one_entry() {
+        let dir = std::env::temp_dir().join(format!("aaa-waits-{}", aaa_common::util::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("db")).unwrap();
+        let e =
+            serde_json::json!({"id":"schedule:1","at_ms":1,"source":"routine","revision":"rev","action":{"start":{}}});
+        let queue = |value: Value| db.update_meta("automation:demo:watch", |_| Ok(value.to_string())).unwrap();
+        let pending = || serde_json::json!({"pending":[e],"inflight":null});
+        let held = || serde_json::json!({"pending":[],"inflight":{"id":"batch","events":[e]}});
+        let bounce = |reason: &str| {
+            queue(held());
+            queue(pending());
+            db.automation_wait("demo", "watch", "schedule:1", reason, None).unwrap();
+        };
+        queue(pending());
+        for _ in 0..200 {
+            bounce("계정 한도");
+        }
+        let run = db.automation_execution("demo", &id("watch", "schedule:1")).unwrap().unwrap();
+        assert!(run.events.len() < 10, "같은 까닭의 대기 200번이 이력 {}개로 쌓였다", run.events.len());
+        let wait = run.events.last().unwrap();
+        assert_eq!((run.events.len(), wait.reason.as_str()), (4, "계정 한도"));
+        let first = wait.at_ms;
+        let repeat = wait.repeat.unwrap();
+        assert_eq!((repeat.count, repeat.last_at_ms), (200, run.updated_at_ms));
+        assert!(first <= repeat.last_at_ms);
+        // 상태가 그대로인 채 다시 기다려도 센다
+        db.automation_wait("demo", "watch", "schedule:1", "계정 한도", None).unwrap();
+        // 다른 까닭이 끼면 앞 대기와 합치지 않는다
+        bounce("머신 대기");
+        bounce("계정 한도");
+        // 실제로 돌린 조회의 실패는 양쪽 대기를 가른다
+        let mut observed = e.clone();
+        observed["observe"] = serde_json::json!({"command":"check"});
+        queue(serde_json::json!({"pending":[],"inflight":{"id":"batch","events":[observed]}}));
+        queue(serde_json::json!({"pending":[],"inflight":{"id":"batch","events":[observed],
+            "command_result":{"exit_code":1,"timed_out":false}}}));
+        bounce("계정 한도");
+        let run = db.automation_execution("demo", &run.id).unwrap().unwrap();
+        let waits: Vec<_> = run
+            .events
+            .iter()
+            .filter(|e| matches!(e.reason.as_str(), "계정 한도" | "머신 대기"))
+            .map(|e| (e.reason.as_str(), e.repeat.map_or(1, |r| r.count)))
+            .collect();
+        assert_eq!(waits, [("계정 한도", 201), ("머신 대기", 1), ("계정 한도", 1), ("계정 한도", 1)]);
+        assert!(run.events.iter().any(|e| (e.stage, e.state) == (Stage::Observe, Status::Failed)));
+        // 실제 시작과 그 결과는 마지막 대기 뒤에 그대로 남는다
+        queue(held());
+        let receipt = format!("automation_done:demo:watch:{}", hex::encode(Sha256::digest(b"schedule:1")));
+        let done = serde_json::json!({"state":"succeeded","stage":"action","reason":"시작","receipt":"thread_started","thread":"t-0001"});
+        db.update_meta_checked("automation:demo:watch", &[], |_| {
+            Ok((serde_json::json!({"pending":[],"inflight":null}).to_string(), vec![(receipt, done.to_string())]))
+        })
+        .unwrap();
+        let run = db.automation_execution("demo", &run.id).unwrap().unwrap();
+        let tail: Vec<_> = run.events.iter().rev().take(3).map(|e| e.reason.as_str()).collect();
+        assert_eq!(tail, ["시작", RUNNING, "계정 한도"]);
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn queue_receipt_and_execution_commit_together_and_survive_restart() {
         let dir = std::env::temp_dir().join(format!("aaa-ledger-{}", aaa_common::util::new_id()));
@@ -336,7 +489,7 @@ mod tests {
             serde_json::json!({"id":"schedule:1","at_ms":1,"source":"routine","revision":"rev","action":{"inbox":{}}});
         let queued = serde_json::json!({"pending":[e],"inflight":null}).to_string();
         db.update_meta(key, |_| Ok(queued.clone())).unwrap();
-        let run = db.automation_executions("demo", Some("watch"), None).unwrap().remove(0);
+        let run = db.automation_executions("demo", Some("watch"), None).unwrap().0.remove(0);
         assert_eq!(run.state, Status::Queued);
         let receipt = format!("automation_done:demo:watch:{}", hex::encode(Sha256::digest(b"schedule:1")));
         let empty = serde_json::json!({"pending":[],"inflight":null}).to_string();
