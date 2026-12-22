@@ -506,7 +506,7 @@ host는 작업 의도가 남은 idle thread가 새 보고·진행 보고·질문
   때는 `--add "…"`. Next 줄을 coordinator가 직접 하지 않는다.
 - 그 밖의 메시지: `aaa thread message <id> --text …`. Claude·Codex는 작업 중에도 바로 입력하고 harness가 다음 턴으로 줄 세운다.
   agy가 작업 중이면 아직 쓰지 않은 메시지와 카드 답은 전달 대기에 둔다. 같은 실행의 빈 입력창이 열리면 한 번 보낸다.
-  앞선 일반 지시를 거둘 때는 응답의 메시지 ID로 `aaa thread message-withdraw <메시지 ID>`를 쓴다(FRONT_API 1.205).
+  앞선 일반 지시를 거둘 때는 응답의 메시지 ID로 `aaa thread message-withdraw <메시지 ID>`를 쓴다.
   같은 프로젝트 coordinator가 직접 보낸 지시의 대기 중에만 성공한다. 전송이 시작됐으면 CLI가 지금 상태를 알린다.
   대기 중 pane에 직접 입력했거나 연결·pane이 바뀌면 보류한다. 카드 답은 보고 판도 대조한다. 웹 알림함과 CLI에서 전달 상태를 확인한다.
   보낸 글은 task 기록에 남아 다시 시작한 thread도 본다. 확인창이 떠 있으면 거부한다: 먼저 답한다(`aaa guide prompts`).
@@ -627,7 +627,7 @@ thread가 키를 기다리는 화면(시작 때 신뢰 창, 질문 메뉴, 명�
 처리한다(`trust_screens = user`인 신뢰 창은 빼고). inbox에는 30초 넘게 뜬 확인창이 `blocked on a prompt`로 온다.
 `thread stalled`는 확인창과 다른 알림이다. 먼저 `aaa thread read <id>`와 보고를 읽는다. 일시 오류의 자동 재개 결과는
 `thread resumed`에 있으며, 전달 불명(unknown)은 중복 전송하지 않는다. 사용량 한도·panic·재개 횟수 초과는 원인을 확인한다.
-거기서 명령이 실패할 때만 사용자를 pane으로 보낸다.
+아래 명령이 실패할 때만 사용자를 pane으로 보낸다.
 1. `aaa thread read <id>`가 pane이 보이는 것을 보인다(`--lines N`이면 기록 끝 N줄).
 2. 아래 규칙으로 정한다.
 3. `aaa thread keys <id> <키…>`로 누른다: `up`·`down`·`enter`·`esc`·`tab`·숫자·글자·`ctrl+c`. `--text "<글>"`은 먼저 친다
@@ -717,7 +717,7 @@ const TASKS: &str = r#"# TASKS.md(coordinator와 사용자가 고친다)
 - 보이기: 사용자가 task를 보자고 하면 채팅으로 목록별로 답한다. task마다 맡은 쪽(모델·머신, `me`·사람, 없으면 「미할당」), 메모가 있으면 짧은 한 줄,
   맡긴 task는 `aaa context`의 열린 thread에서 그 thread의 지금 묶음을 보인다. task 줄이 없는 열린 thread는 따로 머리를 두어
   보인다. 사용자를 기다리는 task를 말한다. 파일을 그대로 붙이지 않는다.
-- thread가 끝나면: 먼저 보고·요약의 Next를 확인해 후속 할 일 연결이나 명시적 버림·정리 완료 사유를 기록한다(위 TASKS.md 규칙).
+- thread가 끝나면: 먼저 보고·요약의 Next를 확인해 후속 할 일 연결이나 명시적 버림·정리 완료 사유를 기록한다(`aaa guide threads`의 「끝내기」).
   사용자 답에 따라 후속을 별도 할 일로 등록했고 원래 할 일이 끝났다면, resolve 전에 원래 할 일을 `aaa task edit <task ID> --done`으로 체크한다.
   CLI resolve는 정리 전용 외 미처리 후속이 있으면 거부한다(`aaa guide threads`). 웹에서 직접 끝낸 후속은 `task needs check`의 「후속 남음」으로 남는다. host가 그 thread에 이어진 task를 정리한다. 원격 main에 포함됐거나 마지막 보고 첫 줄이 `[완료]`면 완료 보관하고
   inbox에 `task auto-cleaned`로 알린다(되살리기 `aaa task archive --restore <task ID>`). 그 밖이면 줄을 남기고 「확인 필요」로 둔다
@@ -741,7 +741,7 @@ const DEPLOY: &str = r#"# aaa 배포(사용자가 채팅에서 배포를 지시�
 배포는 coordinator가 직접 한다. thread 보고·inbox·routine·새 release 알림만 보고 배포하지 않는다.
 `aaa safety show`에서 `coordinator_deploy`가 on일 때만 한다. 기본 off다. 사용자가 aaa 밖 host 터미널에서
 `aaa safety set coordinator_deploy on`을 한 번 켠다(철회: 끝의 on 대신 off). coordinator가 설정을 대신 켜지 않는다.
-thread·평가자·임의 pane·웹 기기는 이 허용을 받지 않는다. 사람은 aaa 밖 host 터미널의 deploy start에서 후보/SHA/대상을 읽고 yes로 시작한다(FRONT1.55 이상). coordinator safety를 대신 켜지 않는다. 처음 L5 반영은 기존 coordinator/설치 경로로 한다.
+thread·평가자·임의 pane·웹 기기는 이 허용을 받지 않는다. 사람은 aaa 밖 host 터미널의 deploy start에서 후보/SHA/대상을 읽고 yes로 시작한다. coordinator safety를 대신 켜지 않는다.
 자동화의 배포 제안은 commit과 빌드 안내 자료다. 제안만으로 빌드·배포를 시작하지 않는다.
 1. `scripts/deploy-build.sh <origin/main의 조상 커밋> --out <새 폴더>`로 한 번 빌드한 후보와 provenance를 받는다.
    빌드 머신에서 aaa와 provenance.json을 함께 둔다. retention.json의 preserve를 true로 바꾸면 수동 보존한다.
@@ -771,7 +771,7 @@ const AUTOMATION: &str = r#"# 자동화
   proposal(배포 제안)이다. notice 전달·thread 시작은 본래 작업 완료가 아니다. `aaa automation runs <이름>`과
   `aaa automation run show <실행 ID>`에서 마지막 오류·대기 사유·연결 thread·후속 처리 신고를 확인한다.
 - 웹은 규칙 목록에서 새 자동화나 고치기를 열고 트리거·조건·동작·배정을 고른다. 일정은 매일 시각 또는 숫자와 단위로 고르고 바로 아래에서 host 기준 다음 예정을 확인한다. 실행 원장과 관측 기록은 규칙의 「실행 기록」에서 본다.
-- thread의 모델·머신은 할 일과 같은 assignable 목록이다. 모델 자동은 `project_profile = true`와 `profiles = []`로 시작 시점의 프로젝트 기본을 쓴다. 머신 자동은 빈 후보 목록이다. 추가 후보는 원래 순서를 보존한다. `review_profile`을 생략하면 구현 모델로 검수한다(Front API 1.197).
+- thread의 모델·머신은 할 일과 같은 assignable 목록이다. 모델 자동은 `project_profile = true`와 `profiles = []`로 시작 시점의 프로젝트 기본을 쓴다. 머신 자동은 빈 후보 목록이다. 추가 후보는 원래 순서를 보존한다. `review_profile`을 생략하면 구현 모델로 검수한다.
 - thread 시작 범위 승인은 사람만 한다. 제어 권한이 있는 웹 기기에서 「자동화 → 해당 규칙 → 승인 검토」로 들어가 범위를 확인한 뒤 승인한다.
   터미널에서는 `aaa automation list --json`의 `start_scope`와 `start_approval_sha256`를 확인한 뒤 aaa 세션 밖에서
   `aaa automation approve <이름> <범위-hash>`를 실행한다.
