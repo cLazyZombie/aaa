@@ -195,27 +195,32 @@ function useRuns(project: string, name: string, stamp: unknown) {
 function RunHistory({ project, id, stamp }: { project: string; id: string; stamp: number }) {
   const [history, setHistory] = useState<RunHistoryPages | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const ticket = useRef(0);
-  const read = useCallback(async (before?: number) => {
-    const mine = ++ticket.current;
-    setBusy(true);
-    try {
-      const r = await call({ op: "automation_execution", project, id, before });
-      if (r.kind !== "automation_execution") throw new Error("실행 이력 응답이 아니다");
-      if (mine === ticket.current) { setHistory((old) => joinHistory(old, { base: r.older ?? 0, events: r.run.events })); setError(null); }
-    } catch (e) {
-      if (mine === ticket.current) setError(String(e));
-    } finally {
-      if (mine === ticket.current) setBusy(false);
-    }
+  const [olderBusy, setOlderBusy] = useState(false);
+  const read = useCallback(async (before?: number): Promise<RunHistoryPages> => {
+    const r = await call({ op: "automation_execution", project, id, before });
+    if (r.kind !== "automation_execution") throw new Error("실행 이력 응답이 아니다");
+    return { base: r.older ?? 0, events: r.run.events };
   }, [project, id]);
-  useEffect(() => { void read(); }, [read, stamp]);
-  useEffect(() => () => { ++ticket.current; }, []);
+  useEffect(() => {
+    let live = true;
+    read().then((page) => { if (live) { setHistory((old) => joinHistory(old, page)); setError(null); } })
+      .catch((e) => { if (live) setError(String(e)); });
+    return () => { live = false; };
+  }, [read, stamp]);
+  // 최근 쪽을 다시 읽는 일과 따로 간다: 그 사이 최근 쪽이 바뀌어도 누른 이전 쪽은 잇는다
+  const readOlder = async (before: number) => {
+    setOlderBusy(true);
+    try {
+      const page = await read(before);
+      setHistory((old) => old?.base === before ? joinHistory(old, page) : old);
+      setError(null);
+    } catch (e) { setError(String(e)); }
+    finally { setOlderBusy(false); }
+  };
   return <div data-testid="automation-run-history">
     {error && <p role="alert">{error}</p>}
-    {!history && busy && <p role="status" className="automation-dim">읽는 중…</p>}
-    {history && history.base > 0 && <button type="button" className="ghost small" disabled={busy} onClick={() => void read(history.base)}>이전 이력 더 읽기</button>}
+    {!history && !error && <p role="status" className="automation-dim">읽는 중…</p>}
+    {history && history.base > 0 && <button type="button" className="ghost small" disabled={olderBusy} onClick={() => void readOlder(history.base)}>이전 이력 더 읽기</button>}
     {history && <ol start={history.base + 1}>{history.events.map((e, i) => <li key={history.base + i} className="automation-run-detail">{eventLine(e)}</li>)}</ol>}
   </div>;
 }

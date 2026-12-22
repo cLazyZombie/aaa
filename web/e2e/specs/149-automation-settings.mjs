@@ -1,7 +1,8 @@
 // 자동화 편집→실제 schema 2 저장→사람의 승인 검토→기록. 새 규칙은 두 기기에서 따로 만든다.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import { aaa, browser, pairPage, root, shot, step, webkit } from "../lib/harness.mjs";
+import { AA, aaa, browser, env, pairPage, root, shot, step, webkit } from "../lib/harness.mjs";
 import { seedHost } from "../lib/bulk-fixture.mjs";
 
 const config = root + "/c/host.toml";
@@ -47,6 +48,10 @@ export default async function () {
     assert.equal(older.older, null);
     assert.equal(older.run.events.length, latest.older);
     assert.equal(older.run.events[0].reason, "입력 접수");
+    const text = execFileSync(AA, ["automation", "run", "show", "ar-old"], { env, encoding: "utf8" });
+    console.log(text.split("\n").filter((line, i) => i < 6 || line.includes("9700번")).join("\n"));
+    assert.match(text, /^이전 이력: --before 54$/m);
+    assert.match(text, /사용 한도 도달 · 9700번, 마지막 /);
   }, { always: true });
   const wk = await webkit.launch({ headless: true });
   try {

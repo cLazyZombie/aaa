@@ -36,15 +36,17 @@ fn event(run: &Run) -> AutomationRunEvent {
 }
 /// 이력에 하나를 더한다. 같은 까닭으로 다시 기다리면 앞 대기에 횟수와 마지막 시각만 보탠다.
 /// 기다리는 입력은 차례마다 묶음을 잡았다가 되돌리므로 그 사이의 「실행 중」·「다음 판정 대기」도 그 대기에 든다.
+/// 함께 묶인 둘째부터의 입력은 까닭이 따로 적히지 않아 「다음 판정 대기」가 그 대기다.
 /// 조회 결과·실패·결과 불명·다른 까닭이 끼면 묶지 않는다.
 fn append(events: &mut Vec<AutomationRunEvent>, new: AutomationRunEvent) {
     let waiting = |e: &AutomationRunEvent| (e.stage, e.state) == (Stage::Policy, Status::Waiting);
-    let bounced = |e: &AutomationRunEvent| {
-        waiting(e) && e.reason == NEXT_DECISION
-            || (e.stage, e.state) == (Stage::Action, Status::Running) && e.reason == RUNNING
-    };
-    if waiting(&new) && !bounced(&new) {
-        let end = events.iter().rposition(|e| !bounced(e)).map_or(0, |at| at + 1);
+    let claimed =
+        |e: &AutomationRunEvent| (e.stage, e.state) == (Stage::Action, Status::Running) && e.reason == RUNNING;
+    // 여러 번 묶은 「다음 판정 대기」는 그 자체로 기록이므로 건너뛰지 않는다
+    let returned = |e: &AutomationRunEvent| waiting(e) && e.reason == NEXT_DECISION && e.repeat.is_none();
+    if waiting(&new) {
+        let between = |e: &AutomationRunEvent| claimed(e) || new.reason != NEXT_DECISION && returned(e);
+        let end = events.iter().rposition(|e| !between(e)).map_or(0, |at| at + 1);
         if let Some(last) = events[..end].last_mut().filter(|e| waiting(e) && e.reason == new.reason) {
             let count = |e: &AutomationRunEvent| e.repeat.map_or(1, |r| r.count);
             last.repeat = Some(AutomationRunRepeat {
@@ -474,6 +476,38 @@ mod tests {
         let run = db.automation_execution("demo", &run.id).unwrap().unwrap();
         let tail: Vec<_> = run.events.iter().rev().take(3).map(|e| e.reason.as_str()).collect();
         assert_eq!(tail, ["시작", RUNNING, "계정 한도"]);
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 함께 묶였다가 되돌아온 둘째 입력에는 까닭이 따로 적히지 않는다. 그 이력도 자라지 않는다(t-3330).
+    #[test]
+    fn repeated_waits_of_a_batched_follower_stay_one_entry() {
+        let dir = std::env::temp_dir().join(format!("aaa-batch-waits-{}", aaa_common::util::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("db")).unwrap();
+        let events = serde_json::json!([{"id":"a","at_ms":1,"action":{}}, {"id":"b","at_ms":1,"action":{}}]);
+        let queue = |value: Value| db.update_meta("automation:demo:watch", |_| Ok(value.to_string())).unwrap();
+        queue(serde_json::json!({"pending":events,"inflight":null}));
+        for _ in 0..200 {
+            queue(serde_json::json!({"pending":[],"inflight":{"id":"batch","events":events}}));
+            queue(serde_json::json!({"pending":events,"inflight":null}));
+            db.automation_wait("demo", "watch", "a", "계정 한도", None).unwrap();
+        }
+        let shape = |input: &str| {
+            let run = db.automation_execution("demo", &id("watch", input)).unwrap().unwrap();
+            run.events.into_iter().map(|e| (e.reason, e.repeat.map_or(1, |r| r.count))).collect::<Vec<_>>()
+        };
+        let want = |last: &str, count| {
+            let mut want = vec![("입력 접수".to_string(), 1), (RUNNING.into(), 1), (NEXT_DECISION.into(), 1)];
+            if last == NEXT_DECISION {
+                want.pop();
+            }
+            want.push((last.into(), count));
+            want
+        };
+        assert_eq!(shape("a"), want("계정 한도", 200));
+        assert_eq!(shape("b"), want(NEXT_DECISION, 200));
         drop(db);
         std::fs::remove_dir_all(dir).unwrap();
     }
