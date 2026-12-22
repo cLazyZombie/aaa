@@ -750,6 +750,131 @@ async fn routine_runs_carries_rule_source_and_body_file() {
     };
 }
 
+/// 묶기 전 host가 남긴 한도 대기 기록(t-3330). 한 번 기다릴 때마다 상태 기록 셋이 쌓였다.
+fn old_waiting_run(rounds: usize) -> serde_json::Value {
+    let mut events = vec![serde_json::json!({"at_ms":1,"stage":"trigger","state":"queued","reason":"입력 접수"})];
+    for n in 0..rounds as u64 {
+        let at = 10 + n * 10;
+        events.push(serde_json::json!({"at_ms":at,"stage":"action","state":"running","reason":"실행 중"}));
+        events.push(serde_json::json!({"at_ms":at+1,"stage":"policy","state":"waiting","reason":"다음 판정 대기"}));
+        events.push(serde_json::json!({"at_ms":at+2,"stage":"policy","state":"waiting","reason":OLD_WAIT}));
+    }
+    serde_json::json!({
+        "id":"ar-old","name":"watch","input_id":"schedule:1","revision":"rev","source":"routine",
+        "created_at_ms":1,"updated_at_ms":9,"state":"waiting","stage":"policy","reason":OLD_WAIT,"receipt":null,
+        "thread":null,"task":null,"report":null,"input_file":null,"processed":false,"outcome":null,"legacy":false,
+        "events":events,
+    })
+}
+const OLD_WAIT: &str = "계정 배정 대기 · worker-a: 사용 한도 도달; worker-b: 사용 한도 도달; worker-c: 사용 한도 도달";
+fn insert_run(h: &crate::Host, run: &serde_json::Value) {
+    h.db.image_transaction(|c| {
+        c.execute(
+            "INSERT INTO automation_runs(project,id,name,input_id,updated,data) VALUES('demo',?1,'watch',?2,1,?3)",
+            rusqlite::params![run["id"].as_str(), run["input_id"].as_str(), run.to_string()],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// 이미 쌓인 큰 기록도 고치지 않고 목록·상세·웹 기록 응답이 frame 하나에 들어간다(t-3330).
+#[tokio::test]
+async fn large_old_execution_history_fits_every_response() {
+    use aaa_proto::{DeviceRole::Reader, FrontRequest as R, FrontResponse};
+    let p = Project::new();
+    let h = demo_host(&p);
+    let old = old_waiting_run(9_700);
+    assert!(old.to_string().len() > 3 * aaa_proto::MAX_FRAME);
+    insert_run(&h, &old);
+    let ask = |project: &str| {
+        let project = project.to_string();
+        [
+            R::AutomationExecutions { project: project.clone(), name: "watch".into(), before: None },
+            serde_json::from_value(serde_json::json!({"op":"automation_execution","project":project,"id":"ar-old"}))
+                .unwrap(),
+            R::RoutineRuns { project, name: "watch".into() },
+        ]
+    };
+    let mut too_large = vec![];
+    for request in ask("demo") {
+        let name = format!("{request:?}").split(' ').next().unwrap().to_string();
+        let bytes = serde_json::to_vec(&h.call(Reader, "device:r", request).await.unwrap()).unwrap().len();
+        if bytes >= aaa_proto::MAX_FRAME {
+            too_large.push((name, bytes));
+        }
+    }
+    assert!(too_large.is_empty(), "frame 상한을 넘은 응답: {too_large:?}");
+    // 옛 기록은 그대로 두고 읽을 때만 묶는다. 같은 까닭의 대기 9,700번이 한 줄이다.
+    let read = |before| R::AutomationExecution { project: "demo".into(), id: "ar-old".into(), before };
+    let Ok(FrontResponse::AutomationExecution { run, older: None }) = h.call(Reader, "device:r", read(None)).await
+    else {
+        panic!("묶은 이력은 한 쪽이다")
+    };
+    let last = run.events.last().unwrap();
+    assert_eq!((run.events.len(), last.at_ms, last.reason.as_str()), (4, 12, OLD_WAIT));
+    assert_eq!(last.repeat.map(|r| (r.count, r.last_at_ms)), Some((9_700, 97_002)));
+    assert_eq!(h.db.automation_execution("demo", "ar-old").unwrap().unwrap().events.len(), 29_101);
+}
+
+/// 묶이지 않는 이력이 많거나 한 줄이 길어도 모든 줄을 한 번씩 차례대로 나눠 읽는다(t-3330).
+#[tokio::test]
+async fn execution_history_and_list_pages_cover_everything_once() {
+    use aaa_proto::{DeviceRole::Reader, FrontRequest as R, FrontResponse};
+    let p = Project::new();
+    let h = demo_host(&p);
+    let mut run = old_waiting_run(0);
+    let long = "가".repeat(2_000);
+    run["events"] = (0..450)
+        .map(|n| {
+            let reason = if n < 150 { format!("{n} {long}") } else { n.to_string() };
+            serde_json::json!({"at_ms":n,"stage":"policy","state":"waiting","reason":reason})
+        })
+        .collect();
+    insert_run(&h, &run);
+    let (mut seen, mut before, mut sizes) = (vec![], None, vec![]);
+    loop {
+        let request = R::AutomationExecution { project: "demo".into(), id: "ar-old".into(), before };
+        let response = h.call(Reader, "device:r", request).await.unwrap();
+        assert!(serde_json::to_vec(&response).unwrap().len() < aaa_proto::MAX_FRAME / 2);
+        let FrontResponse::AutomationExecution { run, older } = response else { panic!() };
+        sizes.push(run.events.len());
+        seen.splice(0..0, run.events.iter().map(|e| e.at_ms));
+        before = older;
+        if older.is_none() {
+            break;
+        }
+    }
+    assert_eq!(seen, (0..450).collect::<Vec<u64>>());
+    assert!(sizes[0] == 200 && sizes.len() > 3, "줄 수와 크기로 나눈다: {sizes:?}");
+
+    // 까닭이 긴 실행이 많으면 100건보다 먼저 끊고, 이어 읽을 곳을 알린다
+    for n in 0..149 {
+        let mut run = old_waiting_run(1);
+        run["id"] = format!("ar-{n:03}").into();
+        run["input_id"] = format!("schedule:{n:03}").into();
+        run["reason"] = long.clone().into();
+        insert_run(&h, &run);
+    }
+    let Ok(FrontResponse::RoutineRuns { executions, executions_next, .. }) =
+        h.call(Reader, "device:r", R::RoutineRuns { project: "demo".into(), name: "watch".into() }).await
+    else {
+        panic!()
+    };
+    assert!(executions.len() < 100 && executions.iter().all(|r| r.events.is_empty()));
+    let (mut ids, mut before): (Vec<_>, _) = (executions.into_iter().map(|r| r.id).collect(), executions_next);
+    while before.is_some() {
+        let request = R::AutomationExecutions { project: "demo".into(), name: "watch".into(), before };
+        let Ok(FrontResponse::AutomationExecutions { runs, next }) = h.call(Reader, "device:r", request).await else {
+            panic!()
+        };
+        ids.extend(runs.into_iter().map(|r| r.id));
+        before = next;
+    }
+    let want: Vec<_> = (0..149).rev().map(|n| format!("ar-{n:03}")).chain(["ar-old".into()]).collect();
+    assert_eq!(ids, want);
+}
+
 /// 자기 사건 거르기(plan t-0475 A1 §3.5): 규칙 a가 띄운 thread의 report_ready는 a도, include_automation 없는 b도 깨우지 않는다.
 /// include_automation인 b는 받고, 그래도 b 자신이 띄운 thread의 사건은 늘 뺀다. 사람이 띄운 thread의 사건은 그대로 받는다.
 #[test]

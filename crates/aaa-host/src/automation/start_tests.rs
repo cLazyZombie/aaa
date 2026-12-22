@@ -841,7 +841,7 @@ async fn start_explicit_wait_expiry_and_changed_brief_notice_do_not_repeat() {
     l.h.automation_drain_at("demo", &r, now + 120_000).await.unwrap();
     assert_eq!(l.h.db.threads(Some("demo")).unwrap().len(), 2);
     assert_eq!(
-        l.h.db.automation_executions("demo", Some("check"), None).unwrap()[0].state,
+        l.h.db.automation_executions("demo", Some("check"), None).unwrap().0[0].state,
         AutomationRunState::Skipped
     );
     assert_eq!(l.h.automation_count("demo", "check").unwrap(), 0);
@@ -1411,7 +1411,7 @@ async fn command_result_and_uncertain_intent_survive_restart_without_reexecution
         sql.execute_batch("DROP TRIGGER IF EXISTS reject_result; DROP TRIGGER IF EXISTS reject_receipt;").unwrap();
         let restarted = Host::open(l.h.cfg.clone(), l.root.join("host")).unwrap();
         restarted.automation_drain_at("demo", &rule, util::now_ms()).await.unwrap();
-        let run = restarted.db.automation_executions("demo", Some("check"), None).unwrap().remove(0);
+        let run = restarted.db.automation_executions("demo", Some("check"), None).unwrap().0.remove(0);
         assert_eq!(run.state, if lose_result { AutomationRunState::Unknown } else { AutomationRunState::Succeeded });
         assert_eq!(count(), 1, "저장된 결과는 이어 받고 결과 불명은 재실행하지 않는다");
         if lose_result {
@@ -1429,7 +1429,7 @@ async fn durable_start_receipt_recovers_success_without_restarting_or_spending_b
     l.h.automation_submit("demo", &r, "due:recovered", "data".into(), None).unwrap();
     l.h.db.set_meta(&crate::auto_start::start_key("demo", &r.name, "due:recovered"), "t-0042").unwrap();
     l.h.automation_drain_at("demo", &r, util::now_ms()).await.unwrap();
-    let run = l.h.db.automation_executions("demo", Some(&r.name), None).unwrap().remove(0);
+    let run = l.h.db.automation_executions("demo", Some(&r.name), None).unwrap().0.remove(0);
     assert_eq!(run.state, AutomationRunState::Succeeded);
     assert_eq!(run.receipt, Some(AutomationReceipt::ThreadStarted));
     assert_eq!(run.thread.as_deref(), Some("t-0042"));
@@ -1616,7 +1616,7 @@ async fn spread_starts_one_thread_per_design_repo_and_waits_per_repo() {
     let app = l.h.load("demo", &started("schedule:1#app").unwrap()).unwrap();
     assert!(matches!(app.repo.as_deref(), Some("/work/app" | "/w/app")), "{:?}", app.repo);
     assert_eq!(app.title, "app 기획 최신화");
-    let runs = l.h.db.automation_executions("demo", Some("check"), None).unwrap();
+    let runs = l.h.db.automation_executions("demo", Some("check"), None).unwrap().0;
     let mut repos_seen: Vec<_> = runs.iter().filter_map(|run| run.repo.clone()).collect();
     repos_seen.sort();
     assert_eq!(repos_seen, ["app", "game"]);

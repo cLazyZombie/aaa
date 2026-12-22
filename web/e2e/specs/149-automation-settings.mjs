@@ -1,12 +1,28 @@
 // 자동화 편집→실제 schema 2 저장→사람의 승인 검토→기록. 새 규칙은 두 기기에서 따로 만든다.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import { aaa, browser, pairPage, root, shot, step, webkit } from "../lib/harness.mjs";
+import { AA, aaa, browser, env, pairPage, root, shot, step, webkit } from "../lib/harness.mjs";
+import { seedHost } from "../lib/bulk-fixture.mjs";
 
 const config = root + "/c/host.toml";
 fs.writeFileSync(config, fs.readFileSync(config, "utf8")
   .replace('allow_profiles = ["fake"]', 'allow_profiles = ["fake", "review-claude"]')
   + '\n[profiles.review-claude]\nagent = "claude"\nmodel = "review-model"\n');
+
+// 묶기 전 host가 남긴 3 MiB 기록(t-3330): 서로 다른 대기 250줄 뒤에 같은 한도 대기 9,700번
+const limit = "계정 배정 대기 · worker-a: 사용 한도 도달; worker-b: 사용 한도 도달; worker-c: 사용 한도 도달";
+const started = Date.UTC(2026, 0, 2, 3);
+const oldEvents = [{ at_ms: started, stage: "trigger", state: "queued", reason: "입력 접수" }];
+for (let n = 0; n < 250; n++) oldEvents.push({ at_ms: started + n, stage: "policy", state: "waiting", reason: `머신 대기 ${n}` });
+for (let n = 0; n < 9700; n++) {
+  const at_ms = started + 1000 + n * 5000;
+  oldEvents.push({ at_ms, stage: "action", state: "running", reason: "실행 중" },
+    { at_ms, stage: "policy", state: "waiting", reason: "다음 판정 대기" }, { at_ms, stage: "policy", state: "waiting", reason: limit });
+}
+const oldRun = JSON.stringify({ id: "ar-old", name: "receipt-check", input_id: "schedule:old", revision: "rev", source: "routine", created_at_ms: started,
+  updated_at_ms: started, state: "cancelled", stage: "policy", reason: limit, receipt: null, thread: null, task: null, report: null, input_file: null,
+  processed: false, outcome: null, legacy: false, events: oldEvents });
 
 export default async function () {
   await step("프로젝트 기본 모델 지정", async () => {
@@ -19,6 +35,23 @@ export default async function () {
       fs.writeFileSync(root + "/projects/demo/automations/" + name + ".toml",
         "schema = 2\ntitle = '기존 자동화'\nenabled = false\n[trigger]\nkind = 'event'\nsource = 'thread'\n[condition]\nevents = ['thread_failed']\n[action]\nkind = 'thread'\ntitle = '검토'\ntext = '확인'\n# 후보 우선순위\nprofiles = ['fake', 'review-claude']\n");
     }
+  }, { always: true });
+  await step("큰 옛 실행 기록을 CLI로 연다", async () => {
+    assert.ok(oldRun.length > 2 << 20);
+    await seedHost(db => db.prepare("INSERT INTO automation_runs(project,id,name,input_id,updated,data) VALUES('demo','ar-old','receipt-check','schedule:old',1,?)").run(oldRun));
+    const listed = aaa("automation", "runs", "receipt-check").runs.find(run => run.id === "ar-old");
+    assert.deepEqual(listed.events, []);
+    const latest = aaa("automation", "run", "show", "ar-old");
+    assert.equal(latest.run.events.length, 200);
+    assert.equal(latest.run.events.at(-1).repeat.count, 9700);
+    const older = aaa("automation", "run", "show", "ar-old", "--before", String(latest.older));
+    assert.equal(older.older, null);
+    assert.equal(older.run.events.length, latest.older);
+    assert.equal(older.run.events[0].reason, "입력 접수");
+    const text = execFileSync(AA, ["automation", "run", "show", "ar-old"], { env, encoding: "utf8" });
+    console.log(text.split("\n").filter((line, i) => i < 6 || line.includes("9700번")).join("\n"));
+    assert.match(text, /^이전 이력: --before 54$/m);
+    assert.match(text, /사용 한도 도달 · 9700번, 마지막 /);
   }, { always: true });
   const wk = await webkit.launch({ headless: true });
   try {
@@ -89,6 +122,18 @@ export default async function () {
           await receipt.locator("summary").click();
           await receipt.getByText("후속 결과", { exact: true }).waitFor();
           await shot(page, "settings-history-" + device);
+          const old = id("execution").filter({ hasText: "ar-old" });
+          await old.locator("summary").click();
+          const lines = old.getByTestId("automation-run-history").getByRole("listitem");
+          await lines.filter({ hasText: "9,700번" }).waitFor();
+          assert.equal(await lines.count(), 200);
+          await lines.last().scrollIntoViewIfNeeded();
+          await shot(page, "settings-history-old-" + device);
+          const more = old.getByRole("button", { name: "이전 이력 더 읽기" });
+          await more.click();
+          await lines.filter({ hasText: "입력 접수" }).waitFor();
+          assert.equal(await lines.count(), 254);
+          assert.equal(await more.count(), 0);
           assert.deepEqual(errors, []);
         } finally {
           await page.context().close();

@@ -1,5 +1,5 @@
 // 자동화 상세·변환·막힌 큐의 판정(관리 GUI W1, plan §8.303). 화면은 이 결과만 그린다. 정본은 host다.
-import type { RoutineRun, RoutineView } from "./gen/proto";
+import type { AutomationRunEvent, RoutineRun, RoutineView } from "./gen/proto";
 
 /** host가 이 판(FRONT_API) 이상인가. 옛 host는 `/api/v1/me`에 판을 싣지 않는다(빈 값 = 옛 host) */
 export function apiAtLeast(have: string | null | undefined, major: number, minor: number): boolean {
@@ -99,3 +99,14 @@ export const archiveDirs = (files: readonly string[]): string[] =>
 /** 마지막 건너뜀·대기: host가 준 값, 없으면 기록에서 */
 export const lastSkip = (r: Pick<RoutineView, "last_skip">, runs: readonly RoutineRun[]): RoutineRun | null =>
   r.last_skip ?? runs.find((run) => run.status === "skipped" || run.status === "waiting") ?? null;
+
+/** 읽어 둔 실행 이력. `base`는 첫 줄보다 오래된 줄 수이며 더 오래된 쪽을 읽을 때의 `before`다 */
+export type RunHistoryPages = { base: number; events: AutomationRunEvent[] };
+/** 새로 읽은 쪽을 잇는다: 바로 앞 쪽이면 앞에 붙이고, 최근 쪽이면 겹치는 줄을 새 것으로 바꾼다. 사이가 비면 새 쪽만 남긴다 */
+export function joinHistory(old: RunHistoryPages | null, page: RunHistoryPages): RunHistoryPages {
+  if (!old) return page;
+  if (page.base + page.events.length === old.base) return { base: page.base, events: [...page.events, ...old.events] };
+  const keep = page.base - old.base;
+  if (keep < 0 || keep > old.events.length) return page;
+  return { base: old.base, events: [...old.events.slice(0, keep), ...page.events] };
+}

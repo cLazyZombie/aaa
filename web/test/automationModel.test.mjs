@@ -1,10 +1,26 @@
 // 자동화 상세·변환·막힌 큐 판정(src/automationModel.ts, 관리 GUI W1, plan §8.303).
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { archiveDirs, canPreviewConvert, cardTone, cardWord, convertGroups, legacyFiles, legacyRule, lastSkip, ruleTargets, shortTrigger, stuckBatch } from "../src/automationModel.ts";
+import { archiveDirs, canPreviewConvert, cardTone, cardWord, convertGroups, joinHistory, legacyFiles, legacyRule, lastSkip, ruleTargets, shortTrigger, stuckBatch } from "../src/automationModel.ts";
 
 const rule = (over) => ({ enabled: true, error: null, queue: null, last_result: null, last_skip: null, ...over });
 const inflight = (over) => ({ id: "automation-1", events: 2, at_ms: 1, thread: "t-0001", unknown: true, ...over });
+
+describe("실행 이력", () => {
+  const page = (base, ...reasons) => ({ base, events: reasons.map((reason) => ({ at_ms: 1, stage: "policy", state: "waiting", reason })) });
+  const words = (h) => [h.base, ...h.events.map((e) => e.reason)];
+  it("이전 쪽은 앞에 붙이고, 다시 읽은 최근 쪽은 겹치는 줄만 바꾼다", () => {
+    const latest = joinHistory(null, page(2, "c", "d"));
+    const all = joinHistory(latest, page(0, "a", "b"));
+    assert.deepEqual(words(all), [0, "a", "b", "c", "d"]);
+    assert.deepEqual(words(joinHistory(all, page(3, "d2", "e"))), [0, "a", "b", "c", "d2", "e"]);
+    assert.deepEqual(words(joinHistory(all, page(4, "e"))), [0, "a", "b", "c", "d", "e"]);
+  });
+  it("사이가 비면 빠진 줄을 숨기지 않게 새 쪽만 남긴다", () => {
+    assert.deepEqual(words(joinHistory(page(0, "a", "b"), page(5, "f"))), [5, "f"]);
+    assert.deepEqual(words(joinHistory(page(4, "e"), page(2, "c", "d", "e2"))), [2, "c", "d", "e2"]);
+  });
+});
 
 describe("자동화 상세", () => {
   it("변환 미리보기는 판을 알린 1.58 이상 host에만 보낸다: 옛 host는 dry_run을 버리고 실제로 변환한다", () => {
