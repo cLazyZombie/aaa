@@ -1029,7 +1029,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     match file {
                         None => FrontRequest::ThreadSummary { project, thread },
                         Some(f) => {
-                            FrontRequest::ThreadSummarySet { project, thread, text: file_text(&f, "요약 파일")? }
+                            let text = file_text(&f, "요약 파일")?;
+                            match aaa_host::validate_thread_summary(&text) {
+                                Ok(notes) => summary_notes(&notes),
+                                Err(e) => return front_print(json, Err(e)),
+                            }
+                            FrontRequest::ThreadSummarySet { project, thread, text }
                         }
                     }
                 }

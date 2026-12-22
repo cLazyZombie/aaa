@@ -25,6 +25,8 @@ import { Markdown } from "./Markdown";
 import { call, onAccountsChanged, uploadTaskFile } from "./api";
 import { TaskAttachments, dragHasFiles, filesOf, resolveReportLink, type PendingUpload } from "./TaskAttachments";
 import { GROUP_WORD } from "./sidebarModel";
+import { StateDot, useThreadState } from "./ThreadState";
+import { stepsText } from "./threadMark";
 import { usePhoneSheetBack } from "./herdr/sheetHistory";
 import { ThreadAutoModeCheck, ThreadAutoModeSwitch, setThreadAutoMode } from "./ThreadAutoMode";
 import type { MyEdit } from "./TaskDialogs";
@@ -69,24 +71,28 @@ export function StateIcon({ state }: { state: TaskState }) {
   return <Icon className={`task-state is-${state}`} aria-hidden="true" />;
 }
 
-/** thread 칩: `t-0468 · 작업 중`, 누르면 그 thread로. 모르는 thread는 누를 수 없다. `heir`는 하위 줄에 단 상위 thread(흐리게, `상위에서 작업 중`) */
+/** thread 칩: 점과 `t-0468 · 11/15`, 누르면 그 thread로. 모르는 thread는 누를 수 없다. `heir`는 하위 줄에 단 상위 thread(흐리게, 앞에 「상위」) */
 export function ThreadChip({ id, groups, onThread, heir = false }: { id: string; groups: ThreadGroups; onThread: (id: string) => void; heir?: boolean }) {
   const g = groups.get(id);
-  const own = g ? (GROUP_WORD[g] ?? g) : "모름";
-  const word = !heir ? own : g === "working" ? "상위에서 작업 중" : `상위 ${own}`;
+  const state = useThreadState(id);
+  // 상태는 점이 말한다. 점이 없는 끝남·보류·모르는 thread만 말로 적는다
+  const closed = g === undefined ? "모름" : g === "resolved" || g === "parked" ? GROUP_WORD[g] : null;
+  const label = [heir ? "상위" : null, id, closed ?? stepsText(state?.steps)].filter(Boolean).join(" · ");
   return (
     <button
       type="button"
       className={`task-chip task-thread is-${g ?? "unknown"}${heir ? " is-heir" : ""}`}
       disabled={g === undefined}
-      aria-label={`${id} ${word}, thread 열기`}
+      aria-label={`${[label, state?.mark?.why].filter(Boolean).join(" · ")}, thread 열기`}
+      title={state?.mark?.why}
       data-testid={heir ? `task-heir-${id}` : `task-thread-${id}`}
       onClick={(e) => {
         e.stopPropagation();
         onThread(id);
       }}
     >
-      {id} · {word}
+      {state?.mark && <StateDot mark={state.mark} />}
+      {label}
     </button>
   );
 }

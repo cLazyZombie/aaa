@@ -175,12 +175,13 @@ pub(super) enum ThreadCmd {
         #[arg(hide = true)]
         legacy: Option<String>,
     },
-    /// 작업 요약(웹 hover 카드·「요약」 단추). --file이면 통째로 다시 쓴다(큰 작업의 상태·방향이 바뀔 때).
-    /// 쉬운 말의 짧은 구로 몇 줄만 쓴다. 형식:
+    /// 작업 요약(웹 hover 카드·「요약」 단추). --file이면 통째로 다시 쓴다(작업의 상태·방향이 바뀔 때).
+    /// 쉬운 말의 짧은 구로 쓴다. 형식:
     ///
     /// # 목표 / 목표 한 줄 / 처음: 처음 일(선택) / ## 진행 / - [x] 완료 / - [~] 진행 중 / - [ ] 대기 /
     /// ## 정함 / - 사용자 15:0x 정한 것 / ## 바뀜 / - ~~사용자 14:0x 무효가 된 것~~ / - 사용자 14:1x 최근 바뀐 것(맨 아래).
-    /// 큰 작업 3~6개(최대 6개)를 순서대로 두고 완료해도 남긴다. 한 줄 30자, 진행 외 한 절 3줄, 전체 1KB까지.
+    /// 아는 작업을 모두 순서대로 두고 완료해도 남긴다. 하지 않기로 한 작업은 - [-]로 둔다. 짧은 구가 읽기 쉽다.
+    /// 진행 60줄, 다른 절 15줄, 한 줄 80자, 전체 16KB를 넘으면 거기까지 받고 알린다(거부하지 않는다).
     /// 옛 ## 지금 / ## 끝남도 읽는다. 상태 없는 항목은 완료 여부를 추측하지 않는다.
     Summary {
         /// 볼 요약의 thread ID
@@ -545,15 +546,24 @@ pub(super) fn file_text(file: &str, what: &str) -> Result<String> {
 
 pub(super) fn check_summary_file(json: bool, file: &str) -> Result<ExitCode> {
     let text = file_text(file, "요약 파일")?;
-    if let Err(error) = aaa_host::validate_thread_summary(&text) {
-        return front_print(json, Err(error));
-    }
+    let notes = match aaa_host::validate_thread_summary(&text) {
+        Ok(notes) => notes,
+        Err(error) => return front_print(json, Err(error)),
+    };
     if json {
-        println!("{}", serde_json::json!({ "valid": true }));
+        println!("{}", serde_json::json!({ "valid": true, "notes": notes }));
     } else {
         println!("작업 요약 형식이 맞다");
+        summary_notes(&notes);
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// 한도를 넘어 줄어드는 것을 쓴 쪽에 알린다. 요약과 말은 그대로 나간다
+pub(super) fn summary_notes(notes: &[String]) {
+    for note in notes {
+        eprintln!("요약 한도: {note}");
+    }
 }
 
 /// 시작 뒤 할 일(auto mode, 작업 요약)을 이어 한다. `mode_after`는 제목으로 띄운 thread의 auto mode
@@ -565,10 +575,11 @@ pub(super) fn with_summary(
     summary: Option<String>,
     mode_after: Option<(String, Option<String>)>,
 ) -> Result<ExitCode> {
-    if let Some(text) = &summary
-        && let Err(e) = aaa_host::validate_thread_summary(text)
-    {
-        return front_print(json, Err(e));
+    if let Some(text) = &summary {
+        match aaa_host::validate_thread_summary(text) {
+            Ok(notes) => summary_notes(&notes),
+            Err(e) => return front_print(json, Err(e)),
+        }
     }
     let res = front_call(req)?;
     if let Some((mode, reason)) = mode_after {

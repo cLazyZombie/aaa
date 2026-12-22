@@ -13,8 +13,12 @@
 }
 .summary-hover {
   width: 320px;
+  box-sizing: border-box;
+  /* 화면을 넘지 않고, 긴 목록은 카드 안에서 굴린다(진행도와 접기 단추는 남는다) */
+  max-height: calc(100dvh - 10px);
+  display: flex;
+  flex-direction: column;
   padding: 12px 14px;
-  pointer-events: none;
   transform-origin: left top;
 }
 /* t3code TooltipPopup: 나타날 때 scale .98·투명에서(150ms), 400ms 안에 옮긴 줄은 바로(data-instant) */
@@ -38,7 +42,7 @@
 }
 .summary-pop-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
   margin-bottom: 8px;
 }
@@ -56,57 +60,51 @@
 .summary-detail {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
+  min-height: 0;
 }
-.summary-goal {
-  display: flex;
-  gap: 7px;
-  align-items: center;
-  margin: 0;
-  font-weight: 700;
-  color: var(--text-strong);
-  font-size: var(--fs-md, 14px);
-}
-.summary-goal svg { width: 15px; height: 15px; flex: none; color: var(--accent); }
-.summary-goal span,
-.summary-card .summary-now li,
-.summary-latest span {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
-}
-.summary-goal.is-auto { font-weight: 600; color: var(--text); }
-.summary-origin { margin: -4px 0 0 22px; color: var(--text-dim); font-size: var(--fs-xs); }
-.summary-note { margin: -4px 0 0 22px; }
-.summary-activity { min-width: 0; margin-left: 22px; font-size: var(--fs-xs); }
-.summary-activity p { margin: 0; }
-.summary-model { color: var(--text); }
-.summary-account { color: var(--text-dim); }
-.summary-card .summary-activity p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.summary-detail .summary-activity p { overflow-wrap: anywhere; }
-.summary-progress-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin: 0 0 7px 22px;
-  color: var(--text-dim);
-  font-size: var(--fs-xs);
-}
-.summary-progress ul { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
-.summary-step { display: flex; align-items: center; gap: 7px; min-width: 0; color: var(--text-dim); }
-.summary-step svg { width: 15px; height: 15px; flex: none; }
-.summary-step.is-done svg { color: var(--status-done); }
-.summary-step.is-working { color: var(--text-strong); font-weight: 600; }
-.summary-step.is-working svg,
-.summary-step-working { color: var(--status-working); }
-.summary-step-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.summary-step-working { flex: none; font-weight: 500; font-size: var(--fs-2xs); }
-.summary-detail .summary-progress-head { margin-left: 0; }
-.summary-detail .summary-step { align-items: flex-start; }
-.summary-detail .summary-step svg { margin-top: 2px; }
-.summary-detail .summary-step-text { white-space: normal; overflow: visible; overflow-wrap: anywhere; }
+.summary-card p, .summary-detail p, .summary-group h4, .summary-group ul { margin: 0; padding: 0; list-style: none; }
+.summary-goal { display: flex; align-items: flex-start; gap: 8px; color: var(--text-strong); font-size: var(--fs-md, 14px); font-weight: 650; line-height: 1.35; }
+.summary-goal > span:first-child { flex: 1; min-width: 0; display: -webkit-box; overflow: hidden; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.summary-goal .state-cell { height: 1.35em; }
+.summary-origin { color: var(--text-dim); font-size: var(--fs-xs); }
+.summary-top { display: flex; flex: none; align-items: center; gap: 14px; }
+.summary-top > div { display: flex; flex-direction: column; gap: 6px; }
+.summary-top > svg { flex: none; width: 60px; height: 60px; }
+.summary-top > svg circle { fill: none; stroke: color-mix(in srgb, var(--text-dim) 24%, transparent); stroke-width: 5; }
+.summary-top > svg circle.is-on { stroke: var(--status-done); stroke-linecap: round; transform: rotate(-90deg); transform-origin: center; }
+.summary-top > svg text { fill: var(--text-strong); font-size: 12.5px; font-weight: 700; text-anchor: middle; }
+.summary-done { color: var(--text-strong); font-size: 20px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
+.summary-done small { margin-left: 1px; color: var(--text-dim); font-size: var(--fs-xs); font-weight: 500; }
+.summary-time { display: flex; align-items: center; gap: 4px; color: var(--text-dim); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+.summary-time svg { width: 12px; height: 12px; }
+.summary-change { display: flex; align-items: center; gap: 5px; color: var(--text-dim); font-size: var(--fs-xs); }
+.summary-change svg { width: 13px; height: 13px; flex: none; color: var(--notice); }
+.summary-steps { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+.summary-card .summary-steps { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; margin-right: -6px; padding-right: 6px; }
+.summary-group { display: flex; flex-direction: column; gap: 6px; }
+.summary-group h4 { display: flex; gap: 6px; color: var(--text-dim); font-size: var(--fs-2xs); font-weight: 600; font-variant-numeric: tabular-nums; }
+.summary-group.is-working h4 { color: var(--status-working); }
+.summary-group ul { display: flex; flex-direction: column; gap: 6px; }
+.is-dense .summary-group ul { gap: 3px; }
+.summary-step { display: flex; align-items: flex-start; gap: 8px; min-width: 0; color: var(--text); line-height: 1.4; }
+.summary-step[data-state="working"] { color: var(--text-strong); font-weight: 600; }
+.summary-step[data-state="done"], .summary-step[data-state="dropped"] { color: var(--text-dim); }
+.summary-step[data-state="dropped"] .summary-step-text { text-decoration: line-through; }
+.summary-step-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.summary-detail .summary-step-text { white-space: normal; overflow-wrap: anywhere; }
+.summary-step-mark { display: grid; flex: none; place-items: center; box-sizing: border-box; width: 14px; height: 14px; margin-top: calc((1.4em - 14px) / 2); border: 1.5px solid color-mix(in srgb, var(--text-dim) 55%, transparent); border-radius: 50%; }
+.summary-step-mark svg { width: 10px; height: 10px; stroke-width: 3; }
+[data-state="done"] > .summary-step-mark { border-color: transparent; background: var(--status-done-tint); color: var(--status-done); }
+[data-state="working"] > .summary-step-mark { border-color: var(--status-working); }
+[data-state="working"] > .summary-step-mark::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--status-working); }
+.summary-added { display: inline-flex; flex: none; align-items: center; gap: 1px; color: var(--notice); font-size: var(--fs-2xs); font-weight: 500; line-height: 1.9; }
+.summary-added svg { width: 10px; height: 10px; }
+button.summary-more { display: flex; flex: none; align-items: center; width: 100%; height: auto; min-height: 0; padding: 9px 0 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; background: none; color: var(--text-dim); font: inherit; font-size: var(--fs-xs); text-align: left; cursor: pointer; }
+.summary-more svg { width: 13px; height: 13px; margin-left: auto; }
+.summary-more[aria-expanded="true"] svg { transform: rotate(-90deg); }
+@media (hover: hover) { button.summary-more:hover { background: none; color: var(--text); } }
+@media (pointer: coarse) { button.summary-more { min-height: 40px; } }
 .summary-now {
   margin: 0;
   padding: 0 0 0 22px;
@@ -125,35 +123,8 @@
   border-radius: 50%;
   background: var(--status-working);
 }
-.summary-now li.summary-more::before { display: none; }
-.summary-more { color: var(--text-dim); font-size: var(--fs-xs); }
-.summary-latest {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  margin: 0;
-  color: var(--text);
-}
-.summary-latest svg { width: 14px; height: 14px; flex: none; color: var(--status-done); }
-.summary-latest span:first-of-type { flex: 1; }
-.summary-status {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 2px 0 0;
-  padding-top: 8px;
-  border-top: 1px solid var(--border);
-  font-size: var(--fs-xs);
-}
-.summary-status .thread-state { font-weight: 600; }
-.summary-warn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--notice);
-  font-weight: 600;
-}
-.summary-warn svg { width: 13px; height: 13px; }
+.summary-now li.summary-more-now::before { display: none; }
+.summary-more-now { color: var(--text-dim); font-size: var(--fs-xs); }
 .summary-dim { color: var(--text-dim); font-size: var(--fs-xs); }
 .summary-chip {
   flex: none;
@@ -167,7 +138,6 @@
 }
 .summary-chip.is-user { color: var(--accent); background: var(--accent-tint); }
 .summary-chip.is-agent { color: var(--status-done); background: var(--status-done-tint); }
-.summary-block h4,
 .summary-fold > summary {
   display: flex;
   align-items: center;
@@ -177,7 +147,6 @@
   font-weight: 700;
   color: var(--text-strong);
 }
-.summary-block h4 svg,
 .summary-fold > summary svg { width: 14px; height: 14px; color: var(--status-working); }
 .summary-folds { display: flex; flex-direction: column; gap: 2px; }
 .summary-fold > summary {
@@ -213,13 +182,7 @@
 .summary-fold li { display: flex; gap: 6px; align-items: baseline; }
 .summary-fold li .summary-text { flex: 1; min-width: 0; }
 li.is-dropped .summary-text { text-decoration: line-through; color: var(--text-dim); }
-.summary-foot {
-  margin: 2px 0 0;
-  padding-top: 6px;
-  border-top: 1px solid var(--border);
-  color: var(--text-dim);
-  font-size: var(--fs-2xs);
-}
+.summary-foot { flex: none; color: var(--text-dim); font-size: var(--fs-2xs); }
 .summary-error { color: var(--status-blocked); margin: 0; }
 
 /* 머리 단추: 노란 점은 요약 뒤 지시가 있다는 뜻 */
@@ -256,11 +219,6 @@ li.is-dropped .summary-text { text-decoration: line-through; color: var(--text-d
   line-height: 1.5;
 }
 
-/* 상세 창은 원문 전체를 읽는다. hover 카드의 한 줄 훑어보기 규칙은 그대로다. */
-.summary-detail .summary-goal span {
-  white-space: normal;
-  overflow: visible;
-  overflow-wrap: anywhere;
-  text-overflow: clip;
-}
+/* 상세 창은 원문 전체를 읽는다 */
+.summary-detail .summary-goal > span:first-child { display: block; overflow-wrap: anywhere; }
 .summary-detail .summary-text { white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -46,7 +46,7 @@ async function scenario(engine, width, agent, rows) {
     }
     await domIs(page, "질문 없는 줄 반영", id => {
       const row = document.querySelector(`[data-testid="thread-demo-${id}"]`);
-      return row?.textContent.includes("작업 중") && !row.querySelector(".thread-question");
+      return !!row?.querySelector('.state-cell[data-tone="run"]') && !row.querySelector(".thread-question");
     }, t.id);
     const source = `[결정 필요] 질문 2개: ${label}\n\n## Questions\n### 1. 진행\n- A 진행\n- B 보류\n### 2. 색\n- A 회색\n- B 파랑\n`;
     const v = await write(source);
@@ -74,7 +74,7 @@ async function scenario(engine, width, agent, rows) {
     aaa("thread", "ack", t.id);
     await domIs(page, "답한 질문 재보고 뒤 표지 없음", id => {
       const row = document.querySelector(`[data-testid="thread-demo-${id}"]`);
-      return row?.textContent.includes("작업 중") && !row.querySelector(".thread-question");
+      return !!row?.querySelector('.state-cell[data-tone="run"]') && !row.querySelector(".thread-question");
     }, t.id);
     assert.deepEqual(errors, []);
   } finally {

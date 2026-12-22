@@ -469,6 +469,18 @@ pub struct SummaryMark {
     pub at_ms: Option<u64>,
     /// 요약·정상 진행 보고에 아직 반영 안 된 task.md Follow-ups 지시 수
     pub pending: u32,
+    /// 진행 목록의 개수(FRONT_API 1.212). 목록이 아직 없거나 옛 host면 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub steps: Option<StepCount>,
+}
+
+/// 진행 목록에서 센 개수(FRONT_API 1.212). 진행도는 이 개수로만 낸다(`done / total`)
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct StepCount {
+    pub done: u32,
+    pub working: u32,
+    pub total: u32,
 }
 
 /// 작업 요약의 한 줄: 앞의 「누가 언제」(`사용자 15:0x`)와 줄 긋기(`~~…~~`, 뒤에 뒤집혀 무효)
@@ -504,6 +516,10 @@ pub enum SummaryStepState {
 pub struct SummaryStep {
     pub text: String,
     pub state: SummaryStepState,
+    /// 첫 목록에 없다가 도중에 더한 작업(FRONT_API 1.212)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub added: bool,
 }
 
 /// thread 작업 요약(`threads/<id>.summary.md`, plan §8.259). coordinator가 쓴 요약과 aaa가 붙인 것(agent 보고의
@@ -517,10 +533,18 @@ pub struct ThreadSummaryView {
     pub goal: Option<String>,
     /// 목표가 바뀌었을 때 처음 시킨 것
     pub origin: Option<String>,
-    /// 전체 큰 작업(최대 6개, FRONT_API 1.86). 옛 요약·옛 host는 목록이 없다.
+    /// 전체 작업(FRONT_API 1.86). 옛 요약·옛 host는 목록이 없다.
     #[serde(default)]
     #[ts(as = "Option<Vec<SummaryStep>>", optional)]
     pub progress: Vec<SummaryStep>,
+    /// 첫 목록의 작업 수(FRONT_API 1.212). 목록이 없으면 없다. 더한 수는 `전체 - 처음 + 뺀 수`다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub progress_start: Option<u32>,
+    /// 하지 않기로 하고 뺀 작업(FRONT_API 1.212)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub dropped: Vec<String>,
     pub now: Vec<String>,
     pub decided: Vec<SummaryEntry>,
     pub changed: Vec<SummaryEntry>,

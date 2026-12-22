@@ -35,7 +35,8 @@ import {
 } from "./palette";
 import { useRecentHistory } from "./recentHistory.ts";
 import { PAGES } from "./SettingsDialog";
-import { StatusBadge } from "./Sidebar";
+import { StateDot } from "./ThreadState";
+import { paneMark, threadMark } from "./threadMark";
 import { useShortcutOverrides, useSidebarShared } from "./settings";
 
 const RECENT_SHOWN = 3;
@@ -424,7 +425,7 @@ export function CommandPalette({ open, onClose, machines, panes, threads, select
                   <button key={target.key} data-target={target.key} id={`palette-item-${index}`} type="button" role="option" className="menu-item palette-pane" aria-selected={activeIndex === index} aria-current={isSelected ? "true" : undefined} onFocus={() => select(index)} onMouseMove={() => select(index)} onClick={() => runTarget(target)}>
                     <span className="palette-mark"><AgentMark agent={agentOf(target.pane, target.thread) ?? "shell"} /></span>
                     <span className="menu-item-main"><span className="palette-row-title">{target.title}{isSelected && <span className="palette-selected">선택됨</span>}</span>{place && <span className="palette-row-subtitle">{place}</span>}</span>
-                    <StatusBadge status={target.status === "unknown" ? undefined : target.status} />
+                    <StateDot mark={target.thread ? threadMark(target.thread, target.pane) : target.pane ? paneMark(target.pane) : null} />
                   </button>
                 );
               })}

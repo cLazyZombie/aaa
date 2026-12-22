@@ -1,6 +1,5 @@
 // thread 작업 요약 카드의 규칙(plan §8.259). 화면(ThreadSummary.tsx)과 나눠 node --test로 본다.
-import type { SummaryEntry, SummaryMark, ThreadSummaryView, ThreadView } from "./gen/proto";
-import { formatWorkingDuration } from "./sidebarModel.ts";
+import type { SummaryEntry, SummaryMark, SummaryStep, ThreadSummaryView, ThreadView } from "./gen/proto";
 
 /** 익숙한 모델 계열만 줄인다. 알 수 없는 이름은 원문을 유지한다. */
 export function modelName(model: string): string {
@@ -18,44 +17,55 @@ export function speedWord(speed: string | null | undefined): string | null {
   return null;
 }
 
-/** /model 선택 직후 기록이 없을 수 있으므로 「최근 확인」과 시작 profile을 분명히 나눈다. */
+/** 카드 맨 아래의 모델 한 줄. 아직 관측이 없으면 시작 profile이다(/model 선택 직후 기록이 없을 수 있다) */
 export function summaryModel(t: ThreadView): { text: string; title: string; speed: string | null } {
   const observed = t.agent?.model_observation;
-  if (observed) {
-    const effort = observed.effort ?? "생각 수준 미확인";
-    const speed = speedWord(observed.speed) ? observed.speed! : null;
-    return {
-      text: `최근 확인 모델: ${modelName(observed.model)} ${effort}`,
-      title: [observed.model, effort, speedWord(speed), `${new Date(observed.at_ms).toLocaleString()} 확인`].filter(Boolean).join(" · "),
-      speed,
-    };
-  }
-  return { text: `현재 모델 미확인 · 시작 profile: ${t.profile}`, title: "이 실행에서 아직 모델을 확인하지 못했습니다.", speed: null };
+  if (!observed) return { text: t.profile, title: `시작 profile ${t.profile} · 도는 모델 미확인`, speed: null };
+  const speed = speedWord(observed.speed) ? observed.speed! : null;
+  return {
+    text: [modelName(observed.model), observed.effort].filter(Boolean).join(" "),
+    title: [observed.model, observed.effort, speedWord(speed)].filter(Boolean).join(" · "),
+    speed,
+  };
 }
 
-/** host가 기억한 활동 시작을 쓴다. 마지막 보고 시각을 활동 시작으로 추측하지 않는다. */
-export function summaryActivity(t: ThreadView, now: number): { activity: string; time: string } {
-  const a = t.agent;
-  const finished = t.status === "resolved" || a?.activity === "exited" || a?.percent === 100;
-  const label = finished ? "마지막 활동" : "지금 활동";
-  const percent = a?.progress_at_ms != null ? (a.percent != null ? `~${a.percent}%` : "진행률 미정") : null;
-  const activity = `${label}: ${a?.progress ?? "아직 보고 없음"}${percent ? ` · ${percent}` : ""}`;
-  const end = t.status === "resolved" ? t.updated_at_ms : now;
-  const since = a?.progress_since_ms;
-  const activityEnd = finished ? a?.progress_at_ms ?? end : end;
-  const activityTime = since != null ? `활동 ${formatWorkingDuration(activityEnd - since)}` : "활동 시간 없음";
-  return { activity, time: `시작 후 ${formatWorkingDuration(end - t.created_at_ms)} · ${activityTime}` };
+/** 카드가 접혔을 때 보이는 남은 작업 수(사용자 결정 1C: 지금 할 것만) */
+const NEXT = 3;
+
+export interface StepGroups {
+  working: SummaryStep[];
+  rest: SummaryStep[];
+  done: SummaryStep[];
+  dropped: string[];
+  /** 접힌 카드의 「다음」 */
+  next: SummaryStep[];
+  /** 접힌 카드가 숨긴 것: 「남은 것 13개 더 · 끝난 것 11개」. 숨긴 것이 없으면 null */
+  more: string | null;
+  /** 끝난 개수 ÷ 전체 개수. 다 끝나기 전에는 100이 되지 않게 버린다 */
+  percent: number;
+  /** 도중에 늘거나 줄었을 때 「처음 5개 → 지금 15개 · 더함 11 · 뺌 1」 */
+  change: string | null;
 }
 
-/** 요약과 CLI 보고는 따로 갱신된다. 요약의 목표만 고쳐도 시각은 바뀌므로 목록 자체의 갱신 시각으로 부르지 않는다. */
-export function summaryUpdates(t: ThreadView, v: ThreadSummaryView, now: number): string {
-  const age = (at: number) => `${formatWorkingDuration(now - at)} 전`;
-  const summary = v.at_ms !== null ? age(v.at_ms) : "없음";
-  const report = t.agent?.progress_at_ms;
-  return `요약 갱신 ${summary} · 진행 보고 ${report != null ? age(report) : "없음"}`;
+export function stepGroups(v: ThreadSummaryView): StepGroups {
+  const steps = v.progress ?? [];
+  const of = (state: SummaryStep["state"]) => steps.filter((s) => s.state === state);
+  const [working, rest, done, dropped] = [of("working"), of("pending"), of("done"), v.dropped ?? []];
+  const start = v.progress_start ?? steps.length;
+  const added = steps.length - start + dropped.length;
+  const more = [rest.length > NEXT ? `남은 것 ${rest.length - NEXT}개 더` : null, done.length > 0 ? `끝난 것 ${done.length}개` : null, dropped.length > 0 ? `뺀 것 ${dropped.length}개` : null].filter(Boolean).join(" · ");
+  return {
+    working, rest, done, dropped,
+    next: rest.slice(0, NEXT),
+    more: more || null,
+    percent: steps.length === 0 ? 0 : Math.floor((100 * done.length) / steps.length),
+    change: added > 0 || dropped.length > 0
+      ? [`처음 ${start}개 → 지금 ${steps.length}개`, added > 0 ? `더함 ${added}` : null, dropped.length > 0 ? `뺌 ${dropped.length}` : null].filter(Boolean).join(" · ")
+      : null,
+  };
 }
 
-/** hover 카드가 보이는 「지금 할 것」 줄 수. 카드는 훑어보는 것이라 6줄 안팎이다(10-19 사용자) */
+/** hover 카드가 보이는 「지금 할 것」 줄 수. 카드는 훑어보는 것이다 */
 const CARD_NOW = 3;
 
 export interface CardLines {

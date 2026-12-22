@@ -132,8 +132,7 @@ export function AppearanceSettings() {
             value={a.statusIndicators}
             onChange={(statusIndicators) => updateAppearance({ statusIndicators })}
             options={[
-              { value: "classic", label: "기본" },
-              { value: "dots", label: "점" },
+              { value: "classic", label: "점" },
               { value: "symbols", label: "기호" },
             ]}
           />

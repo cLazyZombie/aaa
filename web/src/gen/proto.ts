@@ -2548,7 +2548,13 @@ at_ms: number | null,
 /**
  * 요약·정상 진행 보고에 아직 반영 안 된 task.md Follow-ups 지시 수
  */
-pending: number, };
+pending: number,
+/**
+ * 진행 목록의 개수(FRONT_API 1.212). 목록이 아직 없거나 옛 host면 없다
+ */
+steps?: StepCount, };
+
+export type StepCount = { done: number, working: number, total: number, };
 
 export type ThreadQuestions = {
 /**
@@ -2739,7 +2745,11 @@ export type FollowUpLine = { at_ms: number | null, text: string, };
 
 export type SummaryStepState = "pending" | "working" | "done";
 
-export type SummaryStep = { text: string, state: SummaryStepState, };
+export type SummaryStep = { text: string, state: SummaryStepState,
+/**
+ * 첫 목록에 없다가 도중에 더한 작업(FRONT_API 1.212)
+ */
+added?: boolean, };
 
 export type ThreadSummaryView = { project: string, thread: string,
 /**
@@ -2751,9 +2761,17 @@ text: string | null, goal: string | null,
  */
 origin: string | null,
 /**
- * 전체 큰 작업(최대 6개, FRONT_API 1.86). 옛 요약·옛 host는 목록이 없다.
+ * 전체 작업(FRONT_API 1.86). 옛 요약·옛 host는 목록이 없다.
  */
-progress?: Array<SummaryStep>, now: Array<string>, decided: Array<SummaryEntry>, changed: Array<SummaryEntry>, done: Array<string>,
+progress?: Array<SummaryStep>,
+/**
+ * 첫 목록의 작업 수(FRONT_API 1.212). 목록이 없으면 없다. 더한 수는 `전체 - 처음 + 뺀 수`다
+ */
+progress_start?: number,
+/**
+ * 하지 않기로 하고 뺀 작업(FRONT_API 1.212)
+ */
+dropped?: Array<string>, now: Array<string>, decided: Array<SummaryEntry>, changed: Array<SummaryEntry>, done: Array<string>,
 /**
  * thread 보고 `## Decisions` 줄(agent가 정한 것)
  */

@@ -380,7 +380,9 @@ pub const AGENT_LINK: Version = Version { major: 1, minor: 11 };
 //        ArtifactCheck.expired(선택 칸, 옛 agent는 버린다)를 함께 쓴다.
 // 같은 1.211에 ScreenText.cursor_visible(선택, t-3140)을 더한다. 웹은 읽지 않는다.
 // 같은 1.211에 할 일 보드 queue에서 목록에 없는 할 일의 끝난 예약 이력을 뺀다(t-3208, 모양은 같다).
-pub const FRONT_API: Version = Version { major: 1, minor: 211 };
+// 1.212: 진행 목록의 개수(SummaryMark.steps·StepCount), 도중에 더한 표지(SummaryStep.added), 첫 작업 수·뺀 작업
+//        (ThreadSummaryView.progress_start·dropped). 모두 선택 칸이라 옛 host·CLI와 함께 쓴다.
+pub const FRONT_API: Version = Version { major: 1, minor: 212 };
 /// agent ↔ session host(내부). 세션이 몇 주 이어질 수 있으므로 이전 session host와 호환해야 한다.
 /// 1.1: `SessionRequest::Detect`(harness 상태 감지 입력). agent는 1.0 session host에 보내지 않고 `Screen`을 쓴다.
 /// 1.2: `SessionRequest::Colors`(색 질의에 답할 화면 색, plan §8.187). agent는 1.1 이하 session host에 보내지 않는다.

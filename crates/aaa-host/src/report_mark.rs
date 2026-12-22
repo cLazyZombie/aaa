@@ -353,6 +353,19 @@ impl Host {
         );
     }
 
+    /// 보고의 `## 진행`을 다 받지 못했으면 그 thread에 알린다(말없이 옛 목록에 멈추지 않게, t-3294). 새 보고 판마다 한 번 부른다
+    pub(crate) async fn warn_progress(self: &Arc<Self>, rec: &ThreadRec, notes: &[String]) {
+        if notes.is_empty() || rec.brief != aaa_proto::BriefState::Delivered {
+            return;
+        }
+        let text = format!("[aaa 진행 목록 확인]\n{}\n보고의 `## 진행`을 고쳐 다시 쓴다.", notes.join("\n"));
+        if let Err(e) =
+            Box::pin(self.thread_message(&rec.project, &rec.id, text, aaa_proto::MessageMode::Queue, "host")).await
+        {
+            tracing::warn!("진행 목록 확인 알림 실패: {}", e.message);
+        }
+    }
+
     /// 사람을 기다리는 보고가 가리키는데 host 사본에 없는 library 파일. 사본 일부가 실패한 회수는 판단하지 않는다(None: 기존 값 유지).
     pub(crate) fn report_missing_files(
         &self,

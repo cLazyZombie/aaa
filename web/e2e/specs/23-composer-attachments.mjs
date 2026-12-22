@@ -761,7 +761,7 @@ while True:
     await waitOutput(pane, "esc to interrupt");
     const client = await pairPage(browser, aaa("web", "pair").code, { width: 1280, height: 800 });
     const p = client.page;
-    await p.getByTestId("agent-codex-chat").and(p.locator('[data-status="working"]')).waitFor({ state: "attached" });
+    await p.getByTestId("agent-codex-chat").and(p.locator('[data-tone="run"]')).waitFor({ state: "attached" });
     const box = await openChat(p, "codex-chat");
     await domIs(p, "Codex 기록", () => [...document.querySelectorAll('[data-role="user"]')].some((el) => el.textContent.trim() === "코덱스 첫 요청"));
     await box.fill("코덱스 작업 중 추가");
@@ -861,7 +861,7 @@ draw();
     const fake = await steerPane("claude", "steer-claude", record, "steer-claude");
     const client = await pairPage(browser, aaa("web", "pair").code, { width: 1280, height: 800 });
     const p = client.page;
-    await p.getByTestId("agent-steer-claude").and(p.locator('[data-status="working"]')).waitFor({ state: "attached" });
+    await p.getByTestId("agent-steer-claude").and(p.locator('[data-tone="run"]')).waitFor({ state: "attached" });
     const box = await openChat(p, "steer-claude");
     await domIs(p, "Claude 기록", () => [...document.querySelectorAll('[data-role="user"]')].some((el) => el.textContent.trim() === "스티어 첫 요청"));
     for (const [i, text] of ["먼저 높이부터", "그리고 다크 테마도"].entries()) {
@@ -946,7 +946,7 @@ draw();
     const fake = await steerPane("codex", "steer-codex", rollout, thread);
     const client = await pairPage(browser, aaa("web", "pair").code, { width: 1280, height: 800 });
     const p = client.page;
-    await p.getByTestId("agent-steer-codex").and(p.locator('[data-status="working"]')).waitFor({ state: "attached" });
+    await p.getByTestId("agent-steer-codex").and(p.locator('[data-tone="run"]')).waitFor({ state: "attached" });
     const box = await openChat(p, "steer-codex");
     await domIs(p, "Codex 기록", () => [...document.querySelectorAll('[data-role="user"]')].some((el) => el.textContent.trim() === "코덱스 스티어 첫 요청"));
     await box.fill("코덱스 방향 바꿔");

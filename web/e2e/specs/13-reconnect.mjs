@@ -102,7 +102,7 @@ export default async function ({ ctl, page }) {
     const offline = page.locator(".machine-list li.is-offline[inert]");
     if (!(await offline.count())) throw new Error("끊긴 머신의 줄이 흐리게·누를 수 없게 되지 않았다");
     if ((await page.locator(".machine-list li:not(.is-offline)[data-pane]").count()) !== 0) throw new Error("끊긴 머신의 pane 줄이 흐려지지 않았다");
-    if ((await offline.locator('.sidebar-status[data-status]:not([data-status="unknown"])').count()) !== 0) throw new Error("끊긴 머신 줄이 상태를 말한다");
+    if ((await offline.locator('.state-cell[data-tone]').count()) !== 0) throw new Error("끊긴 머신 줄이 상태를 말한다");
     // 입력줄은 그대로 쓸 수 있고 보내기만 막힌다(herdr-web-ui TerminalInput: 끊겨도 쓰던 글은 두고 보내기만 거부)
     if (await page.getByLabel("보낼 글").isDisabled()) throw new Error("끊겼는데 입력줄이 꺼졌다");
     if (!(await page.getByRole("button", { name: "보내기" }).isDisabled())) throw new Error("끊겼는데 보내기가 켜져 있다");
@@ -200,7 +200,7 @@ export default async function ({ ctl, page }) {
     // 일부러 남긴 프로그램 pane: 목록 경고의 까닭이 맞고(전에는 「agent backend가 다시 떴을 때 이 세션이 없었다」), 열면 까닭과 다시 열기
     const row = page.getByTestId("pane-배포");
     await until("목록 까닭", async () => {
-      const label = await row.locator('[data-status="restore-error"]').getAttribute("aria-label").catch(() => null);
+      const label = await row.locator('.state-cell[data-tone="need"]').getAttribute("aria-label").catch(() => null);
       return (label ?? "").includes("재부팅 뒤 다시 실행하지 않았다");
     });
     await row.click();

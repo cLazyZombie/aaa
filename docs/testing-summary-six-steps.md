@@ -1,5 +1,7 @@
 # 작업 요약 진행 목록 6개 상한(t-1263)
 
+> 이 한도는 t-3294가 풀었다. 지금 규칙은 plan §8.572와 [새 검증 기록](testing-progress-dots-t-3294.md)을 본다.
+
 host가 읽는 coordinator 요약과 thread 보고의 `## 진행` 상한을 5개에서 6개로 늘린다.
 권장 범위는 3~6개다. 진행 외 절의 3줄, 이름 30자, 전체 1KB 제한은 유지한다.
 thread brief·coordinator guide·CLI 도움말·프로토콜 주석과 생성 TypeScript·계획서도 같은 기준으로 맞춘다.

@@ -118,7 +118,7 @@ async function scenario(engine, width) {
     await waitOutput(main, `INBOX_RECEIVED_${before + 1}`);
     await ticking;
     // 실제 상태가 DOM에 반영된 뒤 검사한다. 알림은 초안·IME 때문에 미뤄지지 않았다.
-    await p.locator('.is-coordinator [data-status="working"]').first().waitFor({ state: "attached" });
+    await p.locator('.is-coordinator .state-cell[data-tone="run"]').first().waitFor({ state: "attached" });
     assert.match(read()[before], /^\[aaa inbox\] /);
     assert.equal(read().length, before + 1);
     assert.equal(await box.inputValue(), "앞가뒤");

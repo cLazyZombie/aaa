@@ -35,4 +35,4 @@
 .term-head .banner.pane-auto-mode-error { position: absolute; top: calc(100% + var(--space-2)); right: calc(var(--space-2) + var(--inset-r, 0px)); width: max-content; max-width: min(360px, calc(100vw - 2 * var(--space-2))); white-space: normal;
   background: linear-gradient(var(--blocked-bg), var(--blocked-bg)), var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); box-shadow: 0 4px 16px rgb(0 0 0 / 0.35); }
 /* 좁은 머리줄(700px 이하): auto mode 아이콘이 있으면 상태 표시는 진행률 숫자만 두어 제목 칸을 남긴다 */
-.term-head:has(.pane-auto-mode[data-narrow]) .chip.agent.has-pct .agent-word { display: none; }
+.term-head:has(.pane-auto-mode[data-narrow]) .agent-chip .step-bar { display: none; }

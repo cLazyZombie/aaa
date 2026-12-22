@@ -37,10 +37,11 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import type { MachineView, OwnerChoice, QueueOp, TaskBoard, TaskConflict, TaskLogEntry, TaskOp, TaskThread, TaskView, ThreadGroup, ThreadStage, ThreadView } from "./gen/proto";
+import type { MachineView, OwnerChoice, QueueOp, TaskBoard, TaskConflict, TaskLogEntry, TaskOp, TaskThread, TaskView, ThreadStage, ThreadView } from "./gen/proto";
 import { ApiError, call, me, onTasksChanged, readTaskBoard } from "./api";
 import { DrawerToggle, HeadMore, HeadNote } from "./drawer";
-import { GROUP_WORD } from "./sidebarModel";
+import { StateDot, useThreadState } from "./ThreadState";
+import { stepsText } from "./threadMark";
 import { RowMenu, type RowMenuItem } from "./RowMenu";
 import { useMediaQuery } from "./herdr/useMediaQuery";
 import { StateIcon, TaskDetail, ThreadChip, WhoChips, type SaveResult } from "./TaskDetail";
@@ -1257,6 +1258,18 @@ function TaskRow({ t, row, compact, stage, depth, state, selected, groups, canEd
   );
 }
 
+/** 이은 task가 없는 thread의 점과 끝난 개수 */
+function UnlinkedState({ id }: { id: string }) {
+  const state = useThreadState(id);
+  const steps = stepsText(state?.steps);
+  return (
+    <span className="task-chip task-thread">
+      <StateDot mark={state?.mark} />
+      {steps}
+    </span>
+  );
+}
+
 function Unlinked({ threads, canLink, onThread, onLink, onMake }: { threads: TaskThread[]; canLink: boolean; onThread: (id: string) => void; onLink: (t: TaskThread) => void; onMake: (t: TaskThread) => void }) {
   return (
     <section className="task-list task-unlinked" aria-label="task 없는 열린 thread" data-testid="tasks-unlinked">
@@ -1274,7 +1287,7 @@ function Unlinked({ threads, canLink, onThread, onLink, onMake }: { threads: Tas
               <span className="task-title">
                 {t.id} · {t.title}
               </span>
-              <span className={`task-chip task-thread is-${t.group}`}>{GROUP_WORD[t.group as ThreadGroup] ?? t.group}</span>
+              <UnlinkedState id={t.id} />
             </button>
             {canLink && (
               <span className="task-unlinked-actions">
