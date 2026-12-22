@@ -1,13 +1,21 @@
 // thread 상태 점과 진행 막대(t-3294). 목록·카드·머리·할 일이 같은 조각을 쓴다. 규칙은 threadMark.ts.
-import { createContext, useContext, type AnimationEvent } from "react";
-import type { StepCount, ThreadView } from "./gen/proto";
+import { createContext, useCallback, useContext, type AnimationEvent } from "react";
+import type { PaneView, StepCount, ThreadView } from "./gen/proto";
 import { useAppearance } from "./theme";
-import { elapsedMs, elapsedText, stepsText, type StateMark, type StateTone } from "./threadMark";
+import { elapsedMs, elapsedText, paneMark, stepsText, type StateMark, type StateTone } from "./threadMark";
 import "./ThreadState.css";
 
 /** 점과 개수는 App이 한 번만 셈하고 모든 화면이 읽는다. 열쇠는 `프로젝트/ID`(threadKey)이고, ID만 아는 할 일 화면을 위해 ID로도 찾는다 */
 export const ThreadStates = createContext<ReadonlyMap<string, { mark: StateMark | null; steps?: StepCount }>>(new Map());
 export const useThreadState = (id: string) => useContext(ThreadStates).get(id);
+
+/** coordinator가 사용자에게 올린 요청(「답할 것」의 확인 필요 post)이 열려 있나. 사용자에게 요청할 수 있는 것은 coordinator뿐이다(host post.rs) */
+export const CoordinatorAsked = createContext(false);
+/** thread가 아닌 pane의 점. 목록·머리·빠른 찾기가 같은 셈을 쓴다 */
+export function usePaneMark(): (p: PaneView) => StateMark | null {
+  const asked = useContext(CoordinatorAsked);
+  return useCallback((p: PaneView) => paneMark(p, asked), [asked]);
+}
 
 /** 숨쉬는 점은 모두 문서 시계의 같은 박자(참고 herdr-web-ui Sidebar.tsx `alignBreath`) */
 function alignBreath(event: AnimationEvent<HTMLSpanElement>) {

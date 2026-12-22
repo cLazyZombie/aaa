@@ -44,8 +44,8 @@ import { watchTouchReorder } from "./herdr/touchReorder.ts";
 import { placeBlock } from "./herdr/workspaceOrder.ts";
 import { paneEnded, roster, shortPath, threadKey, type WorkFolder } from "./sidebarModel";
 import { SummaryOverlay, useSummaryHover } from "./ThreadSummary";
-import { StateDot, ThreadProgress, ThreadStates, useThreadState } from "./ThreadState";
-import { factsLine, paneMark, worstMark, type StateMark } from "./threadMark";
+import { StateDot, ThreadProgress, ThreadStates, usePaneMark, useThreadState } from "./ThreadState";
+import { factsLine, worstMark, type StateMark } from "./threadMark";
 import "./herdr/primitives.css";
 import "./herdr/Sidebar.css";
 import "./herdr/Machines.css";
@@ -478,6 +478,7 @@ function Roster(props: SidebarProps) {
   const { pins } = useRows();
   const twoLine = appearance.sidebarRows === "two";
   const { paneOrder } = useSidebarShared();
+  const paneMark = usePaneMark();
   const { threads, folders, projects, coordinators, panes: loosePanes, machineOf } = roster(props.machines, props.panes, props.threads, paneOrder, appearance.agentOrder === "activity");
   // 첫 전체 목록 전에는 pane이 thread 소속인지 아직 모른다. 알려진 thread/coordinator는 그대로 그린다.
   const panes = props.threadsLoaded ? loosePanes : [];
@@ -687,6 +688,7 @@ function StateMeta({ mark, testid }: { mark: StateMark | null; testid?: string }
 function PaneRow({ pane: p, online, machine, twoLine, move, ...props }: SidebarProps & { pane: PaneView; online: boolean; machine: MachineView | undefined; twoLine: boolean; move?: RowMove }) {
   const selected = props.selected === `pane:${p.id}`;
   const agent = props.agentOf(p);
+  const paneMark = usePaneMark();
   const title = p.name || p.argv.join(" ") || p.id.slice(0, 8);
   const ended = paneEnded(p);
   // 머신은 트리 단계가 아니라 줄에 글자로(plan §8.195)
