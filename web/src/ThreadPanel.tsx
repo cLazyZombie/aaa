@@ -20,6 +20,9 @@ import { ResponsibilityBanner, ParkBanner, ThreadActions } from "./ThreadActions
 import { ChangedFilesCard } from "./ChangedFiles";
 import { useDiffPanel } from "./useDiffPanel";
 import { useMediaQuery } from "./herdr/useMediaQuery";
+import { useNowSecond } from "./nowClock";
+import { GROUP_WORD, threadKey } from "./sidebarModel";
+import { StateDot, ThreadProgress, useThreadState } from "./ThreadState";
 import { ReviewNotesCard, useReportReveal, useReviewNotes } from "./ReviewNotes";
 import { requestReveal, subscribeHandoff, takeReveal, type QuoteReveal } from "./quoteHandoff.ts";
 import { resolveAnchor, revealRange } from "./textAnchor.ts";
@@ -28,16 +31,6 @@ import type { DiffFocus } from "./DiffPanel";
 
 // `@pierre/diffs`는 diff를 열 때만 받는다(파일 보기의 VirtualSource와 같다)
 const DiffPanel = lazy(() => import("./DiffPanel"));
-
-export const GROUP_LABEL: Record<string, string> = {
-  waiting_on_you: "확인 필요",
-  ready_for_review: "검토 대기",
-  working: "작업 중",
-  idle: "쉼",
-  parked: "보류",
-  resolved: "끝남",
-};
-
 
 const fmtSize = (n: number) =>
   n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)}MB` : n >= 1024 ? `${(n / 1024).toFixed(1)}KB` : `${n}B`;
@@ -79,7 +72,10 @@ export function ThreadPanel({
   /** 다른 보고 판을 보고서 화면에서 연다(의견의 「위치」) */
   onOpenReport?: (project: string, report: string) => void;
 }) {
-  const statusLabel = t.status === "starting" ? "준비 중" : t.cleanup_pending ? "정리 중" : GROUP_LABEL[t.group] ?? t.group;
+  const state = useThreadState(threadKey(t));
+  const now = useNowSecond();
+  // 끝남·보류는 점이 없다: 그때만 말로 적는다
+  const closed = !t.cleanup_pending && (t.group === "resolved" || t.group === "parked") ? GROUP_WORD[t.group] : null;
   // 할 일·thread별 auto mode: 사람이 맡긴 열린 Worker의 값. 도는 pane이 있으면 그 pane 머리줄에만 두고 보고 화면에는 없다.
   const switchable = useThreadAutoModeSwitchable(t, role);
   const inPane = !!onOpenPane;
@@ -190,9 +186,9 @@ export function ThreadPanel({
           </span>
         </div>
         {modeSwitch && <ThreadAutoModeHeadSwitch project={t.project} target={t.id} on={!!t.auto_mode} compact={compactHead} onError={setMsg} />}
-        <span className={`chip head-chip ${t.group}`}>
-          {t.group === "working" && <span className="dot working" aria-hidden />}
-          {statusLabel}
+        <span className="head-progress head-chip" data-testid="thread-head-state">
+          <ThreadProgress t={t} />
+          {closed ? <span className={`chip ${t.group}`}>{closed}</span> : <StateDot mark={state?.mark} />}
         </span>
         <SummaryButton t={t} />
         {onOpenPane && (
@@ -225,7 +221,10 @@ export function ThreadPanel({
             <h1><ResponsibilityBadge value={t.responsibility} /><ThreadStageBadge stage={t.stage} />{!modeSwitch && !inPane && <ThreadAutoModeBadge on={t.auto_mode} />}{t.title}</h1>
             <div className="t-meta">
               {t.account && <span data-testid="thread-account">계정 {t.account}</span>}
-              <span className={`chip meta-chip ${t.group}`}>{statusLabel}</span>
+              <span className="head-progress" data-testid="thread-meta-state">
+                <ThreadProgress t={t} now={now} />
+                <span className="meta-chip">{closed ? <span className={`chip ${t.group}`}>{closed}</span> : <StateDot mark={state?.mark} />}</span>
+              </span>
               <span className="mono">
                 {t.project}/{t.id}
               </span>
@@ -233,7 +232,6 @@ export function ThreadPanel({
                 {t.profile}@{t.machine}
               </span>
               {t.branch && <span className="mono">{t.branch}</span>}
-              {t.agent?.percent != null && <span>{t.agent.percent}%</span>}
             </div>
             {t.account_selection && <p className="muted" data-testid="thread-account-selection">{t.account_selection.reason} · 한도 그룹 {t.account_selection.group} · 예상 예약 {({ small: 5, medium: 15, large: 30 })[t.account_selection.size]}%p</p>}
             {t.agy_account_selection && <p className="muted" data-testid="thread-account-selection">{t.agy_account_selection}</p>}

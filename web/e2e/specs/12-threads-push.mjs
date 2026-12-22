@@ -62,7 +62,7 @@ export default async function ({ page }) {
       "--task-file", `${root}/task.md`);
     await until("보고 회수", () => aaa("thread", "show", "demo", t.id).report_hash);
     const item = page.getByTestId(`thread-demo-${t.id}`);
-    await until("thread 목록에 검토 대기", async () => (await item.innerText()).includes("검토 대기"));
+    await until("thread 줄의 점이 검토 대기", async () => ((await item.locator(".state-cell").getAttribute("aria-label")) ?? "").includes("확인 대기"));
     // thread 줄은 그 agent pane을 열고(차이 목록 L4, herdr-projects: thread는 자기 agent 줄) 보고서는 터미널 머리 「보고」로
     await item.click();
     await page.getByTestId("open-report").click();
@@ -246,7 +246,7 @@ export default async function ({ page }) {
     // 넓은 화면은 아이콘·글자와 스위치가 상태 표시 바로 왼쪽이다
     await domIs(page, "PC 머리줄 auto mode", (sel) => {
       const el = document.querySelector(`${sel} [data-testid='thread-auto-mode-switch']`);
-      return el?.matches(".auto-mode-head") && el.textContent === "auto mode" && el.parentElement?.nextElementSibling?.matches(".chip.agent, [data-testid='open-report']")
+      return el?.matches(".auto-mode-head") && el.textContent === "auto mode" && el.parentElement?.nextElementSibling?.matches(".agent-chip, [data-testid='open-report']")
         && el.querySelector("[role=switch]")?.getAttribute("aria-checked") === "true";
     }, paneHead);
     await shot(page, "desktop-pane-head-auto-mode");
@@ -413,7 +413,7 @@ export default async function ({ page }) {
     const allowed = await threadFile(page, "notes/plan.md");
     if (allowed.ok?.kind !== "pane_file" || allowed.ok.info?.name !== "plan.md") throw new Error(`조작 기기 thread_file: ${JSON.stringify(allowed)}`);
     await page.getByRole("button", { name: "확인(ack)" }).click();
-    await until("ack 뒤 검토 대기 아님", async () => !(await item.innerText()).includes("검토 대기"));
+    await until("ack 뒤 검토 대기 아님", async () => !((await item.locator(".state-cell").getAttribute("aria-label")) ?? "").includes("확인 대기"));
     if (aaa("thread", "show", "demo", t.id).acked_hash !== aaa("thread", "show", "demo", t.id).report_hash) {
       throw new Error("ack가 기록되지 않았다");
     }

@@ -22,13 +22,12 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type AnimationEvent,
   type DragEvent,
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { ChevronDown, ChevronRight, ClipboardList, Ellipsis, Eraser, FileText, Folder, FolderOpen, Layers, ListChecks, Lock, Monitor, Pencil, Pin, PinOff, Plus, RotateCcw, Square, Terminal, Trash2, TriangleAlert, X } from "lucide-react";
+import { ChevronDown, ChevronRight, ClipboardList, Ellipsis, Eraser, FileText, Folder, FolderOpen, Layers, ListChecks, Lock, Monitor, Pencil, Pin, PinOff, Plus, RotateCcw, Square, Terminal, Trash2, X } from "lucide-react";
 import { AutomationIcon } from "./activityIcons";
 import type { FrontRequest, MachineView, PaneView, PlanSummary, ThreadView } from "./gen/proto";
 import { ApiError, call } from "./api";
@@ -38,16 +37,15 @@ import { RowMenu, type RowMenuItem } from "./RowMenu";
 import { currentSidebarPins, setSidebarPins, sidebarPinKey, splitPinnedRows, subscribeSidebarPins, toggleSidebarPin } from "./herdr/sidebarPins.ts";
 import { AgentMark } from "./herdr/AgentMark.tsx";
 import { asks } from "./asksModel";
-import { indicatorGlyph, knownStatus, rollupStatus, STATUS_WORD, type AgentStatus, type KnownStatus } from "./herdr/status.ts";
 import { useAppearance } from "./theme";
 import { PANEL_LABEL, type SidebarPanel } from "./sidebarPanel";
 import { updateSidebarShared, useMedia, useSidebarShared } from "./settings";
 import { watchTouchReorder } from "./herdr/touchReorder.ts";
 import { placeBlock } from "./herdr/workspaceOrder.ts";
-import { GROUP_WORD, needsYou, paneAgentStatus, paneEnded, paneProblem, projectLine, roster, shortPath, stateLine, stateTone, threadKey, workingStartedAt, type WorkFolder } from "./sidebarModel";
+import { paneEnded, roster, shortPath, threadKey, type WorkFolder } from "./sidebarModel";
 import { SummaryOverlay, useSummaryHover } from "./ThreadSummary";
-import { formatResetIn } from "./usage";
-import { WorkingDuration } from "./WorkingDuration";
+import { StateDot, ThreadProgress, ThreadStates, useThreadState } from "./ThreadState";
+import { factsLine, paneMark, worstMark, type StateMark } from "./threadMark";
 import "./herdr/primitives.css";
 import "./herdr/Sidebar.css";
 import "./herdr/Machines.css";
@@ -63,28 +61,6 @@ import { machineStats } from "./machineStats";
 import { reservationDetail } from "./machineReservation";
 import { ListId } from "./ListId";
 
-/** 상태 말(참고 status.ts STATUS_WORD는 영어 대문자 낱말이다). 화면 낭독·tooltip에 쓴다 */
-const STATUS_KO: Record<KnownStatus, string> = {
-  idle: "입력 대기",
-  working: "작업 중",
-  blocked: "답을 기다림",
-  done: "끝남(안 봄)",
-  waiting: "배경 작업 대기",
-  unknown: "—",
-};
-void STATUS_WORD;
-
-/** 숨쉬는 점은 모두 문서 시계의 같은 박자(참고 Sidebar.tsx `alignBreath`) */
-function alignBreath(event: AnimationEvent<HTMLSpanElement>) {
-  if (event.animationName !== "sidebar-breathe") return;
-  for (const animation of event.currentTarget.getAnimations()) animation.startTime = 0;
-}
-
-/**
- * 상태 칸(참고 Sidebar.tsx `StatusBadge` compact). 기본(classic)은 볼 일이 있는 상태만 그린다: 답을 기다리면 빨간 ?, 끝나고 안 봤으면
- * 초록 점, 작업 중이면 숨쉬는 점, 배경 작업을 기다리면 멈춘 고리. 입력 대기·모름은 칸만 두고 말은 aria-label·title로.
- * 설정 「상태 표시」가 점·기호면 herdr TUI 글자를 herdr 색으로.
- */
 /**
  * 그 agent가 띄워 아직 도는 배경 작업(하위 agent·배경 명령) 수(herdr-web-ui Sidebar.tsx `BackgroundBadge`): 상태 옆의 조용한 수다.
  * 상태가 아니다: agent가 답했으면 「끝남」은 그대로다.
@@ -108,48 +84,6 @@ export function PlanBadge({ plan }: { plan?: PlanSummary | null }) {
     <span className={`plan-count${plan.done === plan.total ? " is-done" : ""}`} title={plan.current ? `${label} · ${plan.current}` : label} aria-label={label} data-testid="plan-progress">
       <ListChecks aria-hidden="true" />
       {plan.done}/{plan.total}
-    </span>
-  );
-}
-
-export function StatusBadge({ status, compact = false, testid }: { status?: AgentStatus; compact?: boolean; testid?: string }) {
-  const { appearance } = useAppearance();
-  const value = knownStatus(status);
-  const label = STATUS_KO[value];
-  const description = value === "waiting" ? "agent가 배경 작업을 기다린다" : `agent ${label}`;
-  const indicators = appearance.statusIndicators;
-  const dot = value === "working" || value === "done" || value === "waiting";
-  return (
-    <span
-      className={`badge badge-${value}${compact ? " sidebar-status" : ""}`}
-      data-status={value}
-      data-testid={testid}
-      role={compact ? "status" : undefined}
-      aria-label={compact ? description : undefined}
-      title={value === "unknown" ? undefined : description}
-    >
-      {compact && indicators !== "classic" && (
-        <span className="sidebar-status-glyph" aria-hidden="true" onAnimationStart={value === "working" ? alignBreath : undefined}>
-          {indicatorGlyph(value, indicators)}
-        </span>
-      )}
-      {compact && indicators === "classic" && value === "blocked" && (
-        <span className="sidebar-status-mark" aria-hidden="true">
-          ?
-        </span>
-      )}
-      {compact && indicators === "classic" && dot && <span className="sidebar-status-dot" aria-hidden="true" onAnimationStart={value === "working" ? alignBreath : undefined} />}
-      <span className={compact ? "visually-hidden" : undefined}>{label}</span>
-    </span>
-  );
-}
-
-/** 상태 칸 대신 경고 하나, 이유는 hover(참고 Sidebar.tsx `RestoreErrorBadge`) */
-function ProblemBadge({ reason, testid }: { reason: string; testid?: string }) {
-  return (
-    <span className="badge badge-restore-error sidebar-status" data-status="restore-error" data-testid={testid} role="status" aria-label={reason} title={reason}>
-      <TriangleAlert aria-hidden="true" />
-      <span className="visually-hidden">{reason}</span>
     </span>
   );
 }
@@ -220,7 +154,7 @@ interface MenuState {
   point?: { x: number; y: number };
   previousFocus?: HTMLElement | null;
   title: string;
-  place: string;
+  place?: string;
   items: () => RowMenuItem[];
   /** 제목 대신 둘 머리(특수 줄: 제목과 셈 한 줄) */
   header?: ReactNode;
@@ -694,20 +628,8 @@ function Roster(props: SidebarProps) {
                     {otherCollapsed ? <Folder aria-hidden="true" /> : <FolderOpen aria-hidden="true" />}
                   </button>
                   <div className="pane-select workspace-select project-select" role="button" tabIndex={0} title={otherLabel} onClick={toggleOther} onKeyDown={(e) => onRowKey(e, toggleOther)}>
-                    <span className={`workspace-copy${twoLine ? " is-two-line" : ""}`}>
-                      <span className="workspace-line">
-                        <span className="workspace-name project-name">기타</span>
-                        {otherCollapsed && (
-                          <span className="workspace-fold-count" aria-hidden="true">
-                            +{split.rest.length}
-                          </span>
-                        )}
-                      </span>
-                      {twoLine && <span className="workspace-place">pane {split.rest.length}</span>}
-                    </span>
-                    <span className="sidebar-pane-meta">
-                      <StatusBadge compact status={undefined} />
-                    </span>
+                    <GroupCopy name="기타" folded={otherCollapsed ? split.rest.length : 0} />
+                    <StateMeta mark={otherCollapsed ? worstMark(split.rest.map((p) => (p.connection === "connected" ? paneMark(p) : null))) : null} />
                   </div>
                 </div>
               </li>
@@ -753,12 +675,11 @@ function AgentCounts({ pane }: { pane: PaneView | undefined }) {
   );
 }
 
-/** 상태 칸: 경고 하나(중단·유실·harness 오류)가 상태보다 먼저(참고: restore_error면 RestoreErrorBadge) */
-function PaneState({ pane, online, testid }: { pane: PaneView | undefined; online: boolean; testid?: string }) {
-  const problem = pane && online ? paneProblem(pane) : null;
+/** 상태 칸: 점 하나(threadMark.ts). 끊긴 머신은 지금 상태를 모르니 비운다 */
+function StateMeta({ mark, testid }: { mark: StateMark | null; testid?: string }) {
   return (
     <span className="sidebar-pane-meta">
-      {problem ? <ProblemBadge reason={problem} testid={testid} /> : <StatusBadge compact status={online && pane ? paneAgentStatus(pane) : undefined} testid={testid} />}
+      <StateDot mark={mark} testid={testid} />
     </span>
   );
 }
@@ -906,7 +827,7 @@ function PaneRow({ pane: p, online, machine, twoLine, move, ...props }: SidebarP
             </span>
           )}
           <span className="visually-hidden">{agent ?? "셸"}</span>
-          <PaneState pane={p} online={online} testid={p.agent ? `agent-${p.name || p.id}` : undefined} />
+          <StateMeta mark={online ? paneMark(p) : null} testid={p.agent ? `agent-${p.name || p.id}` : undefined} />
         </div>
         <RowMenuButton title={title} open={rows.menuKey === menuKey} onToggle={(anchor) => toggleMenu(anchor)} />
       </div>
@@ -918,24 +839,16 @@ function PaneRow({ pane: p, online, machine, twoLine, move, ...props }: SidebarP
 type TreeProps = SidebarProps & { project: string; folders: WorkFolder[]; coordinators: PaneView[]; machineOf: (t: ThreadView) => MachineView | undefined; twoLine: boolean };
 
 /** 묶음 머리의 이름·접힌 수(+n)·둘째 줄 셈(확인 필요가 있으면 빨강) */
-function GroupCopy({ name, folded, line, need, twoLine }: { name: string; folded: number; line: string; need: boolean; twoLine: boolean }) {
-  const count = folded > 0 && (
-    <span className="workspace-fold-count" aria-hidden="true">
-      +{folded}
-    </span>
-  );
-  return twoLine ? (
-    <span className="workspace-copy is-two-line">
-      <span className="workspace-line">
-        <span className="workspace-name project-name">{name}</span>
-        {count}
-      </span>
-      <span className={`workspace-place project-place${need ? " is-need" : ""}`}>{line}</span>
-    </span>
-  ) : (
+/** 폴더 머리의 이름. 개수는 접었을 때만 「+3」이다(펼치면 줄이 다 보인다, t-3294) */
+function GroupCopy({ name, folded }: { name: string; folded: number }) {
+  return (
     <span className="workspace-copy">
       <span className="workspace-name project-name">{name}</span>
-      {count}
+      {folded > 0 && (
+        <span className="workspace-fold-count" aria-hidden="true">
+          +{folded}
+        </span>
+      )}
     </span>
   );
 }
@@ -958,13 +871,13 @@ function WorkTree({ project, folders, coordinators, machineOf, twoLine, ...props
             {/* coordinator와 그 아래 thread를 나누는 머리줄(사용자 결정 10-19 m2, plan §8.258) */}
             {coordinators.length > 0 && f.threads.length > 0 && (
               <li className="project-thread-head" aria-hidden="true" data-testid={`project-thread-head-${project}`}>
-                thread {f.threads.length}
+                thread
               </li>
             )}
             {f.threads.map(threadRow)}
           </Fragment>
         ) : (
-          <WorkFolderGroup key={`${f.project}/${f.name}`} name={f.name} threads={f.threads} panes={props.panes} selected={props.selected} machineOf={machineOf} twoLine={twoLine} threadRow={threadRow} />
+          <WorkFolderGroup key={`${f.project}/${f.name}`} name={f.name} threads={f.threads} selected={props.selected} threadRow={threadRow} />
         ),
       )}
     </>
@@ -975,15 +888,13 @@ function WorkTree({ project, folders, coordinators, machineOf, twoLine, ...props
  * 작업 공간 폴더 하나(plan §8.260·§8.280): 프로젝트 묶음 머리와 같은 모양·class라 자식 줄 들여쓰기(8px)·접힘 표시(+n, 대표 상태 점)가 같은
  * 규칙을 탄다. 접힌 폴더도 고른 줄은 보인다. 접힘은 기기마다 `aaa:workspace-collapsed:<이름>`(예전 에이전트 패널의 같은 폴더 접힘을 이어받는다).
  */
-function WorkFolderGroup({ name, threads, panes, selected, machineOf, twoLine, threadRow }: { name: string; threads: ThreadView[]; panes: PaneView[]; selected: string | null; machineOf: (t: ThreadView) => MachineView | undefined; twoLine: boolean; threadRow: (t: ThreadView) => ReactNode }) {
+function WorkFolderGroup({ name, threads, selected, threadRow }: { name: string; threads: ThreadView[]; selected: string | null; threadRow: (t: ThreadView) => ReactNode }) {
   const [collapsed, toggle] = useFold(`aaa:workspace-collapsed:${name}`, false, `aaa:agent-folder-collapsed:${name}`);
   const contentsId = `${useId()}-threads`;
   const isSel = (t: ThreadView) => selected === `thread:${threadKey(t)}` || (t.pane != null && selected === `pane:${t.pane}`);
   const shown = collapsed ? threads.filter(isSel) : threads;
-  const paneOf = (id: string | null) => (id ? panes.find((p) => p.id === id) : undefined);
-  const status = rollupStatus(threads.map((t) => (machineOf(t)?.connection === "connected" && paneOf(t.pane) ? paneAgentStatus(paneOf(t.pane)!) : undefined)));
-  const need = threads.some((t) => needsYou(t.group));
-  const line = projectLine(threads.map((t) => t.group));
+  const states = useContext(ThreadStates);
+  const mark = worstMark(threads.map((t) => states.get(threadKey(t))?.mark ?? null));
   const label = collapsed ? `${name} 펼치기` : `${name} 접기`;
   const rows = useRows();
   const menuKey = `workspace-folder:${name}`;
@@ -994,7 +905,6 @@ function WorkFolderGroup({ name, threads, panes, selected, machineOf, twoLine, t
       point,
       previousFocus,
       title: name,
-      place: line,
       items: () => [{ id: "fold", label: collapsed ? "펼치기" : "접기", icon: collapsed ? ChevronRight : ChevronDown, run: toggle }],
     });
   return (
@@ -1004,11 +914,10 @@ function WorkFolderGroup({ name, threads, panes, selected, machineOf, twoLine, t
           <button type="button" className="sidebar-row-action workspace-toggle" aria-label={label} title={label} aria-expanded={!collapsed} aria-controls={contentsId} onClick={toggle}>
             {collapsed ? <Folder aria-hidden="true" /> : <FolderOpen aria-hidden="true" />}
           </button>
-          <div className="pane-select workspace-select project-select" role="button" tabIndex={0} title={`${name} · ${line}`} onClick={toggle} onKeyDown={(e) => onRowKey(e, toggle)}>
-            <GroupCopy name={name} folded={threads.length - shown.length} line={line} need={need} twoLine={twoLine} />
-            <span className="sidebar-pane-meta">
-              <StatusBadge compact status={collapsed ? status : undefined} testid={`workspace-folder-state-${name}`} />
-            </span>
+          <div className="pane-select workspace-select project-select" role="button" tabIndex={0} title={name} onClick={toggle} onKeyDown={(e) => onRowKey(e, toggle)}>
+            <GroupCopy name={name} folded={threads.length - shown.length} />
+            {/* 접으면 안의 가장 급한 색, 펼치면 사용자가 나설 일이 있을 때만 */}
+            <StateMeta mark={collapsed || mark?.tone === "need" ? mark : null} testid={`workspace-folder-state-${name}`} />
           </div>
           <RowMenuButton title={name} open={rows.menuKey === menuKey} onToggle={(anchor) => toggleMenu(anchor)} />
         </div>
@@ -1022,7 +931,7 @@ function WorkFolderGroup({ name, threads, panes, selected, machineOf, twoLine, t
   );
 }
 
-/** 지금 시각, 1분마다 다시 그린다(「n분 조용」이 화면에서 늘어나게. herdr-projects는 ticker가 줄을 다시 쓴다) */
+/** 지금 시각, 1분마다 다시 그린다(시작한 뒤 지난 시간이 화면에서 늘어나게) */
 export function useMinute(): number {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -1030,13 +939,6 @@ export function useMinute(): number {
     return () => window.clearInterval(id);
   }, []);
   return now;
-}
-
-/** 사용량 한도 표지(참고 Sidebar.tsx:1691 「Limited」 경고 색, UsageLimitRecoveryBanner 「Resets …」): 다시 차오르기까지 남은 때 */
-function UsageLimited({ untilMs, now }: { untilMs?: number; now: number }) {
-  const left = untilMs == null ? null : formatResetIn(new Date(untilMs).toISOString(), now);
-  if (untilMs == null) return <span className="usage-limited" data-testid="usage-limited">한도 · 재개 시각 미상</span>;
-  return <span className="usage-limited" data-testid="usage-limited">{left ? `한도 · ${left} 뒤 리셋` : "한도"}</span>;
 }
 
 /**
@@ -1082,13 +984,12 @@ function ThreadRow({ t, online, machine, twoLine, ...props }: SidebarProps & { t
   const question = asks(t) || (paneOpen && pane.agent?.activity === "question");
   // herdr-projects thread_display: 「id · 제목」
   const title = `${t.id} · ${t.title}`;
-  const line = stateLine(t, paneOpen, now);
-  const tone = stateTone(t, paneOpen ? pane : undefined, now);
-  // 사용량 한도(plan §8.267): 상태 말 뒤에 다시 차오르기까지 남은 때
-  const limited = tone === "limited" ? <UsageLimited untilMs={t.limited_until_ms} now={now} /> : null;
+  const line = factsLine(t, now);
+  // 상태는 오른쪽 점 하나다. 끊긴 머신은 지금 상태를 모르니 비운다(「이름 끊김」이 말한다)
+  const mark = useThreadState(threadKey(t))?.mark ?? null;
   // 머신은 트리 단계가 아니라 둘째 줄 오른쪽 글자로(plan §8.195), 끊겼으면 「이름 끊김」
   const machineName = machine?.name ?? t.machine;
-  const tooltip = [`${t.project}/${t.id}`, t.title, line, t.auto_mode ? "auto mode on" : "", `${t.profile}@${machineName}`, t.branch].filter(Boolean).join("\n");
+  const tooltip = [`${t.project}/${t.id}`, t.title, mark?.why, line, t.auto_mode ? "auto mode on" : "", `${t.profile}@${machineName}`, t.branch].filter(Boolean).join("\n");
   // 줄은 그 thread의 agent pane을 연다(herdr-projects: thread는 자기 agent 줄). pane이 없으면 보고서
   const open = () => (paneOpen && pane ? props.onPane(pane.id) : props.onThread(t));
   const rows = useRows();
@@ -1165,10 +1066,8 @@ function ThreadRow({ t, online, machine, twoLine, ...props }: SidebarProps & { t
               <span className="workspace-place thread-place">
                 {origin}
                 <ThreadChips t={t} running={online && paneOpen} />
-                <span className={`thread-state is-${t.group}`} data-tone={tone} data-testid={`thread-state-${t.project}-${t.id}`}>
-                  {line}
-                  <WorkingDuration startedMs={workingStartedAt(tone, paneOpen ? pane : undefined)} />
-                  {limited}
+                <span className="thread-state" data-testid={`thread-state-${t.project}-${t.id}`}>
+                  <ThreadProgress t={t} now={now} />
                 </span>
                 <span className={`thread-machine${online ? "" : " is-offline"}`} data-testid={`thread-machine-${t.project}-${t.id}`}>
                   {online ? machineName : `${machineName} 끊김`}
@@ -1181,15 +1080,13 @@ function ThreadRow({ t, online, machine, twoLine, ...props }: SidebarProps & { t
               {pinned && <Pin className="sidebar-pin-mark" aria-hidden="true" />}
               {online && paneOpen && <AgentCounts pane={pane} />}
               <ThreadChips t={t} running={online && paneOpen} />
-              <span className={`worktree-workspace-label thread-state is-${t.group}`} data-tone={tone} data-testid={`thread-state-${t.project}-${t.id}`}>
-                {t.status === "starting" ? "준비 중" : t.cleanup_pending ? "정리 중" : GROUP_WORD[t.group] ?? t.group}
-                <WorkingDuration startedMs={workingStartedAt(tone, paneOpen ? pane : undefined)} />
-                {limited}
+              <span className="worktree-workspace-label thread-state" data-testid={`thread-state-${t.project}-${t.id}`}>
+                <ThreadProgress t={t} now={now} bar={false} />
               </span>
             </span>
           )}
           <span className="visually-hidden">{agent === "agy" ? "Gemini · Antigravity CLI" : agent ?? "agent"}{question ? " · 질문 대기" : ""}</span>
-          <PaneState pane={paneOpen ? pane : undefined} online={online} testid={`thread-agent-${t.project}-${t.id}`} />
+          <StateMeta mark={mark} testid={`thread-agent-${t.project}-${t.id}`} />
         </div>
         <RowMenuButton title={title} open={rows.menuKey === menuKey} onToggle={(anchor) => toggleMenu(anchor)} />
       </div>

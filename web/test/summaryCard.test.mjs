@@ -1,8 +1,8 @@
-// thread 작업 요약 카드(src/summaryCard.ts, plan §8.259): 카드는 6줄 안팎(목표·지금 3줄·최근 바뀐 것·상태), 자리는 줄 오른쪽에서
+// thread 작업 요약 카드(src/summaryCard.ts, plan §8.259): 카드는 진행 중인 것과 다음 셋(누르면 전부), 자리는 줄 오른쪽에서
 // 모자라면 왼쪽·위로, 단추 점은 요약 뒤 지시가 있을 때.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { cardLines, decidedLines, hoverPlace, modelName, popoverPlace, speedWord, summaryActivity, summaryModel, summaryStale, summaryUpdates } from "../src/summaryCard.ts";
+import { cardLines, decidedLines, hoverPlace, modelName, popoverPlace, speedWord, stepGroups, summaryModel, summaryStale } from "../src/summaryCard.ts";
 
 const entry = (text, extra = {}) => ({ who: null, at: null, text, dropped: false, ...extra });
 const view = (over = {}) => ({
@@ -12,37 +12,31 @@ const view = (over = {}) => ({
 });
 
 describe("작업 요약 카드", () => {
-  it("시작 profile을 현재 모델로 추측하지 않고 관측한 모델과 effort만 함께 보인다", () => {
+  it("관측한 모델을 보이고, 관측이 없으면 시작 profile이며 풍선이 미확인을 말한다", () => {
     const t = { profile: "sol-high", agent: null };
-    assert.equal(summaryModel(t).text, "현재 모델 미확인 · 시작 profile: sol-high");
+    assert.deepEqual([summaryModel(t).text, /미확인/.test(summaryModel(t).title)], ["sol-high", true]);
     const observed = { model: "gpt-6-astra", effort: "high", at_ms: 1000 };
-    assert.equal(summaryModel({ ...t, agent: { model_observation: observed } }).text, "최근 확인 모델: astra high");
-    assert.equal(summaryModel({ ...t, agent: { model_observation: { ...observed, effort: null } } }).text, "최근 확인 모델: astra 생각 수준 미확인");
-    assert.equal(summaryModel({ profile: "astra-high", agent: {} }).text, "현재 모델 미확인 · 시작 profile: astra-high");
-    assert.equal(modelName("gpt-6.1-sol"), "sol");
-    assert.equal(modelName("gpt-6-sol"), "sol");
-    assert.equal(modelName("claude-opus-5-5"), "opus 5.5");
-    assert.equal(modelName("custom-model"), "custom-model");
+    assert.equal(summaryModel({ ...t, agent: { model_observation: observed } }).text, "astra high");
+    assert.equal(summaryModel({ ...t, agent: { model_observation: { ...observed, effort: null } } }).text, "astra");
+    assert.deepEqual(["gpt-6.1-sol", "claude-opus-5-5", "custom-model"].map(modelName), ["sol", "opus 5.5", "custom-model"]);
   });
   it("fast·ultrafast만 처리 속도로 보이고 표준·모르는 값·옛 agent(칸 없음)는 숨긴다", () => {
     const observed = { model: "claude-opus-5-5", effort: "high", at_ms: 1000 };
     const at = (speed) => summaryModel({ profile: "p", agent: { model_observation: speed === undefined ? observed : { ...observed, speed } } });
-    assert.equal(at("fast").speed, "fast");
-    assert.equal(at("ultrafast").speed, "ultrafast");
-    assert.match(at("fast").title, / · fast mode · /);
-    assert.equal(at(undefined).speed, null);
-    assert.equal(at("standard").speed, null);
-    assert.equal(at("fast").text, "최근 확인 모델: opus 5.5 high");
-    assert.equal(summaryModel({ profile: "p", agent: null }).speed, null);
+    assert.deepEqual(["fast", "ultrafast", undefined, "standard"].map((x) => at(x).speed), ["fast", "ultrafast", null, null]);
+    assert.match(at("fast").title, / · fast mode$/);
     assert.deepEqual([speedWord("fast"), speedWord("ultrafast"), speedWord(null), speedWord("priority")], ["fast mode", "ultrafast mode", null, null]);
   });
-  it("활동 글·진행률·시작 후 시간·활동 시간을 각각 표시하고 옛 host의 시작을 추측하지 않는다", () => {
-    const t = { status: "open", created_at_ms: 1000, updated_at_ms: 2000, agent: { activity: "working", progress: "코드 확인", percent: 25, progress_at_ms: 65000, progress_since_ms: 61000 } };
-    assert.deepEqual(summaryActivity(t, 126000), { activity: "지금 활동: 코드 확인 · ~25%", time: "시작 후 2분 · 활동 1분" });
-    assert.equal(summaryActivity({ ...t, agent: { ...t.agent, percent: null } }, 126000).activity, "지금 활동: 코드 확인 · 진행률 미정");
-    assert.equal(summaryActivity({ ...t, agent: { ...t.agent, progress_since_ms: undefined } }, 126000).time, "시작 후 2분 · 활동 시간 없음");
-    assert.deepEqual(summaryActivity({ ...t, agent: null }, 0), { activity: "지금 활동: 아직 보고 없음", time: "시작 후 0초 · 활동 시간 없음" });
-    assert.equal(summaryActivity({ ...t, status: "resolved", updated_at_ms: 126000 }, 999000).time, "시작 후 2분 · 활동 4초");
+  it("진행도는 끝난 개수 ÷ 전체 개수이고, 접힌 카드는 다음 셋과 숨긴 수를 말한다", () => {
+    const list = (done, working, rest) => [["done", done], ["working", working], ["pending", rest]].flatMap(([state, n]) => Array.from({ length: n }, (_, i) => ({ text: `${state}${i}`, state })));
+    const g = stepGroups(view({ progress: list(11, 1, 5), progress_start: 7, dropped: ["뺀 일"] }));
+    assert.deepEqual([g.done.length, g.working.length, g.rest.length, g.next.length, g.percent], [11, 1, 5, 3, 64]);
+    assert.equal(g.more, "남은 것 2개 더 · 끝난 것 11개 · 뺀 것 1개");
+    assert.equal(g.change, "처음 7개 → 지금 17개 · 더함 11 · 뺌 1");
+    assert.equal(stepGroups(view({ progress: list(199, 0, 1) })).percent, 99, "다 끝나기 전에는 100이 아니다");
+    const plain = stepGroups(view({ progress: list(0, 1, 3), progress_start: 4 }));
+    assert.deepEqual([plain.more, plain.change, plain.percent], [null, null, 0]);
+    assert.deepEqual([stepGroups(view()).percent, stepGroups(view()).more], [0, null], "옛 host·목록 없음");
   });
   it("지금은 3줄까지, 남은 수를 센다", () => {
     const c = cardLines(view(), "제목");
@@ -50,16 +44,6 @@ describe("작업 요약 카드", () => {
     assert.equal(c.moreNow, 1);
     assert.equal(c.goal, "웹 패널 다듬기");
     assert.equal(c.auto, false);
-  });
-
-  it("오래된 요약과 최신 진행 보고의 나이를 따로 보이고 없는 시각을 추측하지 않는다", () => {
-    const t = { agent: { progress_at_ms: 181000 } };
-    const v = view({ at_ms: 1000 });
-    assert.equal(summaryUpdates(t, v, 186000), "요약 갱신 3분 전 · 진행 보고 5초 전");
-    assert.equal(summaryUpdates(t, { ...v, at_ms: 185000 }, 186000), "요약 갱신 1초 전 · 진행 보고 5초 전");
-    assert.equal(summaryUpdates({ agent: null }, { ...v, at_ms: null }, 186000), "요약 갱신 없음 · 진행 보고 없음");
-    assert.equal(summaryUpdates(t, view({ at_ms: null }), 186000), "요약 갱신 없음 · 진행 보고 5초 전");
-    assert.equal(summaryUpdates(t, v, 0), "요약 갱신 0초 전 · 진행 보고 0초 전");
   });
 
   it("최근 바뀐 것은 맨 아래의 그어지지 않은 줄", () => {

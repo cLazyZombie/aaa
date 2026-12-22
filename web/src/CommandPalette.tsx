@@ -3,7 +3,7 @@
 // 앞에 선다. `>`는 동작만, 상태 칩(목록 밖에서 a·b·w·i·d 키)은 줄만 거른다. 설정 쪽은 찾을 때만 나온다. ←·→는 묶음을 건넌다.
 // 다른 곳: 참고의 묶음은 workspace, aaa는 머신 안 프로젝트와 pane 묶음이다(palette.ts). 참고의 탭·나누기·확대·사이드바·PC 추가·
 // 알림 켜기·파일·폴더 찾아보기·plugin 동작·worktree branch는 aaa에 그 화면이나 API가 없어 뺐다. plan §8.132.
-import { useLayoutEffect, useMemo, useRef, useState, type ComponentType, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
+import { useContext, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
 import { FileText, ListChecks, ListPlus, MessageSquarePlus, PanelLeft, Settings, SunMoon, SwitchCamera, TextSearch, X } from "lucide-react";
 import { TasksIcon } from "./activityIcons";
 
@@ -35,7 +35,9 @@ import {
 } from "./palette";
 import { useRecentHistory } from "./recentHistory.ts";
 import { PAGES } from "./SettingsDialog";
-import { StatusBadge } from "./Sidebar";
+import { StateDot, ThreadStates } from "./ThreadState";
+import { threadKey } from "./sidebarModel";
+import { paneMark } from "./threadMark";
 import { useShortcutOverrides, useSidebarShared } from "./settings";
 
 const RECENT_SHOWN = 3;
@@ -120,6 +122,7 @@ function ShortcutHint({ shortcutId }: { shortcutId?: ShortcutId }) {
 }
 
 export function CommandPalette({ open, onClose, machines, panes, threads, selected, agentOf, onOpen, actions }: CommandPaletteProps) {
+  const states = useContext(ThreadStates);
   const touch = useMediaQuery("(pointer: coarse)");
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<PaletteStatusFilter>("all");
@@ -424,7 +427,7 @@ export function CommandPalette({ open, onClose, machines, panes, threads, select
                   <button key={target.key} data-target={target.key} id={`palette-item-${index}`} type="button" role="option" className="menu-item palette-pane" aria-selected={activeIndex === index} aria-current={isSelected ? "true" : undefined} onFocus={() => select(index)} onMouseMove={() => select(index)} onClick={() => runTarget(target)}>
                     <span className="palette-mark"><AgentMark agent={agentOf(target.pane, target.thread) ?? "shell"} /></span>
                     <span className="menu-item-main"><span className="palette-row-title">{target.title}{isSelected && <span className="palette-selected">선택됨</span>}</span>{place && <span className="palette-row-subtitle">{place}</span>}</span>
-                    <StatusBadge status={target.status === "unknown" ? undefined : target.status} />
+                    <StateDot mark={target.thread ? states.get(threadKey(target.thread))?.mark : target.pane && target.machine.connection === "connected" ? paneMark(target.pane) : null} />
                   </button>
                 );
               })}

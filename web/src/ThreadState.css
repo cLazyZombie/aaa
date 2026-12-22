@@ -1,0 +1,19 @@
+/* 상태 점(t-3294): 빨강 멈춤·확인 필요, 파랑 진행, 초록 쉼. 자리는 상태가 없어도 남겨 줄이 흔들리지 않는다 */
+.state-cell { flex: none; display: inline-grid; place-items: center; width: 14px; height: 14px; }
+.state-cell[data-tone="need"] { color: var(--status-blocked); }
+.state-cell[data-tone="run"] { color: var(--status-working); }
+.state-cell[data-tone="rest"] { color: var(--status-done); }
+.state-dot { width: 9px; height: 9px; border-radius: 50%; background: currentColor; }
+.state-symbol { font-family: var(--font-mono); font-size: 15px; font-weight: 700; line-height: 1; }
+.state-cell[data-tone="run"] > * { animation: state-breathe var(--dur-breathe) steps(6) infinite; }
+@keyframes state-breathe { 0%, 60%, 100% { opacity: 1; } 80% { opacity: 0.45; } }
+@media (prefers-reduced-motion: reduce) { .state-cell[data-tone="run"] > * { animation: none; } }
+
+.thread-progress { display: inline-flex; align-items: center; gap: 7px; min-width: 0; color: var(--text-dim); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.step-bar { display: flex; flex: none; width: 52px; height: 4px; overflow: hidden; border-radius: 99px; background: color-mix(in srgb, var(--text-dim) 26%, transparent); }
+.step-bar > i { background: var(--status-done); }
+.step-bar > b { background: var(--status-working); }
+.step-count { color: var(--text); font-weight: 600; }
+.agent-chip, .head-progress { display: inline-flex; flex: none; align-items: center; gap: 7px; }
+/* 한 줄 목록: 좁으면 제목이 줄고 개수와 시간은 잘리지 않는다 */
+.worktree-workspace-label.thread-state { flex: 0 0 auto; }

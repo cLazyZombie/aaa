@@ -324,6 +324,7 @@ pub fn typescript_bindings() -> String {
         UnparkOption::decl(&cfg),
         UnparkPreview::decl(&cfg),
         SummaryMark::decl(&cfg),
+        StepCount::decl(&cfg),
         ThreadQuestions::decl(&cfg),
         ImplementationQuestion::decl(&cfg),
         ImplementationModel::decl(&cfg),

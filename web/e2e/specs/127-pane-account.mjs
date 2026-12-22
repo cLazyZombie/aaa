@@ -56,9 +56,10 @@ async function check(engine, width) {
     });
     if (width > 640) assert.deepEqual(fit, { whole: true, first: false, inside: true });
     else assert.deepEqual({ first: fit.first, inside: fit.inside }, { first: true, inside: true });
-    // 자동 병합이 있는 좁은 머리줄(t-1968 q-4124 1A)은 상태 표시를 진행률 숫자만 두어 제목 칸을 남긴다
-    const chip = await page.locator(`section.term[data-pane="${thread.pane}"] > .term-head .chip.agent`).innerText();
-    assert.deepEqual({ numberOnly: chip.trim() === "50%", pct: chip.trim().endsWith("50%") }, { numberOnly: width <= 700, pct: true }, chip);
+    // 자동 병합이 있는 좁은 머리줄(t-1968 q-4124 1A)은 막대를 빼고 끝난 개수와 점만 두어 제목 칸을 남긴다
+    const chip = page.locator(`section.term[data-pane="${thread.pane}"] > .term-head .agent-chip`);
+    assert.deepEqual({ text: (await chip.innerText()).trim(), bar: await chip.locator(".step-bar").isVisible(), dot: await chip.locator(".state-cell[data-tone]").isVisible() },
+      { text: "1/2", bar: width > 700, dot: true });
     const tight = width <= 520;
     await headFits(page, tight);
 
@@ -69,7 +70,8 @@ async function check(engine, width) {
     } else await page.locator(`section.term[data-pane="${thread.pane}"]`).getByTestId("summary-open").click();
     const summary = page.getByTestId("summary-account");
     await summary.waitFor();
-    assert.equal(await summary.textContent(), "계정 sample-claude");
+    // 카드 맨 아래 한 줄 「모델 · 계정」의 뒤쪽이다(t-3294)
+    assert.equal(await summary.textContent(), " · sample-claude");
     await shot(page, `pane-account-summary-${engine.browserType().name()}-${width}`);
     assert.deepEqual(errors, []);
   } finally { await page.context().close(); }
@@ -88,7 +90,9 @@ export default async function () {
       const v = aaa("thread", "show", t.id);
       return v.pane && v.account === "sample-claude" && v;
     });
-    // 머리줄 상태 표시의 진행률(실제 세션의 진행 보고)
+    // 머리줄의 끝난 개수는 보고의 진행 목록, 점은 실제 세션의 진행 보고에서 온다
+    fs.writeFileSync(`${thread.work_dir}/report.md`, "[진행 중] 계정 표시\n\n## 진행\n- [x] 하나\n- [ ] 둘\n");
+    await until("진행 목록", () => aaa("thread", "show", t.id).summary?.steps?.total === 2);
     fs.writeFileSync(`${root}/account-progress.sh`, `"${AA}" report --percent 50 --activity '계정 표시'\nprintf 'account-progress-done\\n'\n`);
     aaa("pane", "run", thread.pane, `post-probe ${root}/account-progress.sh`);
     await waitOutput(thread.pane, "account-progress-done");
@@ -113,7 +117,7 @@ export default async function () {
       try {
         const head = page.locator(`section.term[data-pane="${thread.pane}"] > .term-head`);
         await head.locator(".pane-auto-mode[data-narrow]").waitFor({ state: "attached" });
-        assert.equal((await head.locator(".chip.agent").innerText()).trim(), "50%");
+        assert.equal((await head.locator(".agent-chip").innerText()).trim(), "1/2");
         await headFits(page, tight);
         await shot(page, `pane-head-chromium-${width}`);
         assert.deepEqual(errors, []);

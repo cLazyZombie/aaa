@@ -37,7 +37,7 @@ fn checks_summary_files_and_reports_original_line_numbers() {
     let cases = [
         (valid, 0, "작업 요약 형식이 맞다"),
         (&padded, 0, "작업 요약 형식이 맞다"),
-        ("# 목표\n작업 요약 검사\n## 정함\n- 하나\n- 둘\n- 셋\n- 넷\n", 1, "7번 줄: 한 절은 3줄까지다"),
+        ("# 목표\n작업 요약 검사\n하나 더\n", 1, "3번 줄: 목표는 한 줄이다"),
         ("\r\n\r\n## 목표\r\n작업 요약 검사\r\n", 1, "3번 줄: 모르는 머리 `## 목표`"),
     ];
     let file = lab.0.join("요약.md");
@@ -55,6 +55,12 @@ fn checks_summary_files_and_reports_original_line_numbers() {
         }
         assert_eq!(fs::read(&file).unwrap(), text.as_bytes());
     }
+    // 한도를 넘으면 받아들이되 무엇이 줄어드는지 알린다
+    fs::write(&file, format!("# 목표\n작업 요약 검사\n## 정함\n{}", "- 하나\n".repeat(16))).unwrap();
+    let out = lab.command().args(["--check-file", "요약.md"]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("요약 한도: `## 정함`이 16줄이라 앞 15줄까지만"), "{stderr}");
     assert!(!lab.0.join("config").exists());
     assert!(!lab.0.join("state").exists());
 }

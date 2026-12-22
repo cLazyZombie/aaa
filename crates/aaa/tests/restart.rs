@@ -273,6 +273,8 @@ fn worker_exec_preserves_launcher_existing_pane_and_new_pane_responsibility() {
     command.current_dir(&probes.root);
     // kache도 보호 볼륨의 사용자 store를 열 수 있다. wrapper는 유지하고 이 fixture의 store만 격리한다.
     command.env("KACHE_CACHE_DIR", probes.root.join("kache"));
+    // kache 2.5는 빌드 때 데몬을 스스로 띄워 지우는 중인 fixture에 계속 쓴다. 이 시험은 새 빌드의 책임자만 보므로 캐시를 끈다.
+    command.env("KACHE_DISABLED", "1");
     for (k, v) in envs {
         if let Some(v) = v {
             command.env(k, v);

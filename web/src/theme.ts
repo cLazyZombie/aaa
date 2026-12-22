@@ -74,7 +74,7 @@ export function sanitizeAppearance(raw: unknown): Appearance {
     palette,
     paletteLight: pick(r.paletteLight, PALETTES, palette),
     paletteDark: pick(r.paletteDark, PALETTES, palette),
-    statusIndicators: pick(r.statusIndicators, ["classic", "dots", "symbols"] as const, DEFAULT.statusIndicators),
+    statusIndicators: pick(r.statusIndicators, ["classic", "symbols"] as const, DEFAULT.statusIndicators),
     sidebarRows: pick(r.sidebarRows, ["one", "two"] as const, DEFAULT.sidebarRows),
     agentOrder: pick(r.agentOrder, ["workspace", "activity"] as const, DEFAULT.agentOrder),
     density: pick(r.density, ["comfortable", "compact"] as const, DEFAULT.density),

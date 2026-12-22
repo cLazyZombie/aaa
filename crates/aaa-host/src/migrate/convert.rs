@@ -183,6 +183,7 @@ pub(crate) fn thread_rec(
         carried_answers: Vec::new(),
         question_warning: None,
         question_warning_sent: None,
+        progress_notes: Vec::new(),
         question_evidence: None,
         question_missing: Vec::new(),
         copy_failures: 0,

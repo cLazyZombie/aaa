@@ -3,7 +3,6 @@ import { diagnosticReason, ignoredFailure, logIgnoredFailure } from "./errorDiag
 import { MachineInfoPanel } from "./MachineInfoPanel";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type {
-  AgentActivity,
   DeviceRole,
   ImplementationModel,
   LibraryReport,
@@ -47,9 +46,11 @@ import { ProjectThreads } from "./ProjectThreads";
 import { ClipboardList, ListChecks, Menu, Settings } from "lucide-react";
 import { Icon } from "./icons";
 import { hasAgentMark } from "./herdr/AgentMark.tsx";
-import { Sidebar } from "./Sidebar";
+import { useMinute, Sidebar } from "./Sidebar";
 import type { RolloutSnapshot } from "./RolloutCard";
-import { chatOnly, inSidebar, paneAgentStatus, rosterRows, shortPath, threadKey } from "./sidebarModel";
+import { StateDot, ThreadProgress, ThreadStates, useThreadState } from "./ThreadState";
+import { paneMark, threadMark } from "./threadMark";
+import { chatOnly, inSidebar, machineOfThread, paneAgentStatus, rosterRows, shortPath, threadKey } from "./sidebarModel";
 import { useShortcuts } from "./herdr/shortcuts.ts";
 import type { AppActions, PaneControls } from "./actions";
 import { UsageMeters } from "./UsageMeters";
@@ -160,33 +161,17 @@ function Unreachable({ reason, onRetry }: { reason: string; onRetry: () => void 
   );
 }
 
-const ACTIVITY_LABEL: Record<AgentActivity, string> = {
-  started: "시작",
-  working: "작업 중",
-  idle: "입력 대기",
-  question: "질문",
-  error: "오류",
-  exited: "끝남",
-};
-
-/** harness 상태(hook 사건으로만 바뀐다). 진행률을 보고했으면 함께 보인다. 색과 글을 함께 쓴다. */
-export function AgentChip({ p, testid }: { p: PaneView; testid?: boolean }) {
+/** 머리의 상태: thread면 막대와 끝난 개수, 그리고 상태 점. 뜻은 점의 풍선·낭독기에만 있다(t-3294) */
+export function AgentChip({ p, t }: { p: PaneView; t?: ThreadView }) {
+  const state = useThreadState(t ? threadKey(t) : "");
   const a = p.agent;
   if (!a || p.state !== "running") return null;
-  // 대화 정리 중(plan §8.309)도 작업 중이다: 같은 색·숨쉬는 점에 말만 「정리 중」
+  // 대화 정리 중(plan §8.309)도 작업 중이다: 보낸 글이 늦게 읽히는 까닭이라 풍선에 남긴다
   const compacting = a.activity === "working" && a.compacting;
-  const title = [a.harness, compacting ? "대화 정리 중: 끝나면 보낸 글을 읽습니다" : null, a.progress, a.message].filter(Boolean).join(" · ");
-  const quiet = a.activity === "idle" || a.activity === "started" || a.activity === "exited";
   return (
-    <span
-      className={`chip agent ${a.activity} ${quiet ? "plain" : ""}${a.percent != null ? " has-pct" : ""}`}
-      title={title}
-      data-testid={testid ? `agent-${p.name || p.id}` : "agent-chip"}
-      data-compacting={compacting || undefined}
-    >
-      {a.activity === "working" && <span className="dot working" aria-hidden />}
-      <span className="agent-word">{compacting ? "정리 중" : ACTIVITY_LABEL[a.activity]}</span>
-      {a.percent != null && <span className="pct"> {a.percent}%</span>}
+    <span className="agent-chip" data-testid="agent-chip" data-activity={a.activity} data-compacting={compacting || undefined}>
+      {t && <ThreadProgress t={t} />}
+      <StateDot mark={t ? state?.mark : paneMark(p)} />
     </span>
   );
 }
@@ -1350,6 +1335,16 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
       setSel(next);
     } else goSel(next);
   };
+  // 카드·머리·할 일이 함께 쓰는 thread 점과 개수. 끊긴 머신은 지금 상태를 모르니 점이 없다
+  const minute = useMinute();
+  const threadStates = useMemo(() => {
+    const byId = new Map(panes.map((p) => [p.id, p]));
+    return new Map(allThreads.flatMap((t) => {
+      const online = machineOfThread(t, machines, (id) => byId.get(id))?.connection === "connected";
+      const state = { mark: online ? threadMark(t, t.pane ? byId.get(t.pane) : undefined, Math.max(minute, Date.now())) : null, steps: t.summary?.steps };
+      return [[t.id, state], [threadKey(t), state]] as const;
+    }));
+  }, [threads, panes, machines, minute]); // eslint-disable-line react-hooks/exhaustive-deps
   // 할 일 화면의 thread 칩(묶음)과 「task 없는 열린 thread」: 열린 thread 모음이 바뀌면 board를 다시 읽는다
   const threadGroups = useMemo(() => new Map(allThreads.map((t) => [t.id, t.group])), [threads]); // eslint-disable-line react-hooks/exhaustive-deps
   const openThreadIds = allThreads.filter((t) => t.group !== "resolved").map((t) => `${t.id}:${t.stage ?? ""}${t.group === "parked" ? ":parked" : ""}`).sort().join(" ");
@@ -1659,6 +1654,7 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
     <DrawerContext.Provider value={drawer}>
     <HeadContext.Provider value={{ more: <MoreMenu onThreads={chooseThreads} />, note: headNote }}>
     <AppRefContext.Provider value={appRefs}>
+    <ThreadStates.Provider value={threadStates}>
     <DrawerDiagnostics />
     <div
       className={`app${collapsed ? " sidebar-collapsed" : ""}`}
@@ -1925,7 +1921,7 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
               <>
                 {/* thread auto mode: thread pane 머리줄의 상태 표시 왼쪽. 보고 화면에는 두지 않는다 */}
                 {threadOfPane.get(p.id) && <PaneAutoMode t={threadOfPane.get(p.id)!} role={role} toggleRequest={headAsk.autoMode} />}
-                <AgentChip p={p} />
+                <AgentChip p={p} t={threadOfPane.get(p.id)} />
                 {/* thread pane이면 그 보고서로(목록의 thread 줄은 pane을 연다, 차이 목록 L4) */}
                 {threadOfPane.get(p.id) && (
                   <button className="ghost small" data-testid="open-report" aria-label="보고" onClick={() => chooseThread(threadOfPane.get(p.id)!)}>
@@ -2121,6 +2117,7 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
         }}
       />
     </div>
+    </ThreadStates.Provider>
     </AppRefContext.Provider>
     </HeadContext.Provider>
     </DrawerContext.Provider>

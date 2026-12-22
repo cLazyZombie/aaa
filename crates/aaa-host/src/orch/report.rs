@@ -215,6 +215,7 @@ impl Host {
         }
         let (Some(work), Ok(conn)) = (rec.work_dir.as_ref(), self.live_conn(&rec.machine_id)) else { return };
         self.warn_question_format(&rec).await;
+        self.warn_progress(&rec).await;
         Box::pin(self.deliver_withdrawal_notices(&rec, work, &conn)).await;
         let probe = self.current_report_hash(&rec, &conn).await;
         let source = match &probe {
@@ -687,7 +688,7 @@ impl Host {
                 self.library_link(project, id, None, "host")?;
                 // 같은 원본 판의 재수집도 저장 사본을 복구한다. 옛 host의 가린 본문에는 별도 hash가 없을 수 있다.
                 write_atomic(&dir.join("threads").join(format!("{id}.md")), &report).map_err(internal)?;
-                self.summary_report_received(project, id, &text, &hash, summary_seen)?;
+                let progress_notes = self.summary_report_received(project, id, &text, &hash, summary_seen)?;
                 self.complete_thread_report(project, id, &text, &hash)?;
                 // 마지막 사본인데 보고가 그대로면 library만 새로 받은 것이다: 보고 사건·평가 수집은 다시 하지 않고,
                 // library가 앞 사본과 달라졌을 때만 알린다
@@ -849,6 +850,7 @@ impl Host {
                     r.question_evidence = question_evidence;
                     r.question_missing = question_missing;
                     r.question_warning_sent = None;
+                    r.progress_notes = progress_notes;
                     r.question_answer = answer;
                     r.copy = Some(copy.clone());
                     if failures.is_empty() {
@@ -863,6 +865,7 @@ impl Host {
                     self.warn_answered_questions(&rec, &repeated_ids).await;
                 }
                 self.warn_question_format(&rec).await;
+                self.warn_progress(&rec).await;
                 if let Some(closed) = closed {
                     self.record_question_closed(&closed, previous_report_id);
                 }

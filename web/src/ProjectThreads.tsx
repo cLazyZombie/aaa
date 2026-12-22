@@ -10,7 +10,9 @@ import { useEffect, useState, type ReactNode } from "react";
 import { ArrowLeft, ChevronRight, Search } from "lucide-react";
 import { call } from "./api";
 import type { ProjectView, ThreadView } from "./gen/proto";
-import { GROUP_WORD, groupRank, projectLine, stateLine, threadKey } from "./sidebarModel";
+import { GROUP_WORD, groupRank, threadKey } from "./sidebarModel";
+import { StateDot, useThreadState } from "./ThreadState";
+import { factsLine } from "./threadMark";
 import "./ProjectThreads.css";
 import { DrawerToggle, HeadMore } from "./drawer";
 import { CoordinatorOpen } from "./CoordinatorOpen";
@@ -18,10 +20,10 @@ import { CoordinatorOpen } from "./CoordinatorOpen";
 /** popup `Group::DISPLAY_ORDER` */
 const DISPLAY_ORDER = ["waiting_on_you", "ready_for_review", "landing", "working", "idle", "parked", "resolved"];
 
-/** popup `thread_line`: 상태 줄, 머신, agent(profile), 남은 Next 수. 자동화가 띄운 thread는 앞에 「자동화 thread」(plan t-0475 A1) */
+/** popup `thread_line`: 끝난 개수와 시작 후 시간(상태는 줄 앞 점), 머신, agent(profile), 남은 Next 수. 자동화가 띄운 thread는 앞에 「자동화 thread」(plan t-0475 A1) */
 function threadFacts(t: ThreadView, now: number): string {
   const ended = t.group === "resolved" || t.group === "parked";
-  const parts = [ended ? GROUP_WORD[t.group] : stateLine(t, true, now)];
+  const parts = [factsLine(t, now)];
   if (t.automation) parts.unshift("자동화 thread");
   if (t.machine) parts.push(t.machine);
   if (t.profile) parts.push(t.profile);
@@ -95,10 +97,7 @@ export function ProjectThreads({ loading = false, loadError = null,
   const other = mine.filter((t) => !known.has(t.group)).sort((a, b) => groupRank(a.group) - groupRank(b.group));
   return (
     <ProjectBody
-      line={projectLine(
-        threads.filter((t) => t.group !== "resolved" && t.group !== "parked").map((t) => t.group),
-        threads.some((t) => t.project_status === "paused") || instance?.status === "paused",
-      )}
+      line={threads.some((t) => t.project_status === "paused") || instance?.status === "paused" ? "멈춤" : null}
       groups={other.length > 0 ? [...groups, { g: "other", rows: other }] : groups}
       empty={threads.length === 0 ? "thread 없음" : mine.length === 0 ? "맞는 thread 없음" : null}
       filter={<Filter value={filter} onChange={setFilter} label="thread 거르기" automationOnly={automationOnly} onAutomationOnly={setAutomationOnly} />}
@@ -111,6 +110,8 @@ export function ProjectThreads({ loading = false, loadError = null,
     />
   );
 }
+
+const RowDot = ({ t }: { t: ThreadView }) => <StateDot mark={useThreadState(threadKey(t))?.mark} />;
 
 function ProjectBody({
   loading,
@@ -125,7 +126,7 @@ function ProjectBody({
   error,
 }: {
   loading: boolean;
-  line: string;
+  line: string | null;
   groups: { g: string; rows: ThreadView[] }[];
   empty: string | null;
   filter: ReactNode;
@@ -144,7 +145,7 @@ function ProjectBody({
         </button>
         <span className="project-threads-heading">
           <h2 className="project-threads-title">모든 thread</h2>
-          <span className="project-threads-facts">{line}</span>
+          {line && <span className="project-threads-facts">{line}</span>}
         </span>
         {coordinator}
         <HeadMore />
@@ -170,6 +171,7 @@ function ProjectBody({
             {rows.map((t) => (
               <li key={threadKey(t)}>
                 <button type="button" className={`project-threads-row is-${t.group}`} data-testid={`project-thread-${t.id}`} onClick={() => onThread(t)}>
+                  <RowDot t={t} />
                   <span className="project-threads-copy">
                     <span className="project-threads-name">
                       <ResponsibilityBadge value={t.responsibility} /><ThreadStageBadge stage={t.stage} /><ThreadAutoModeBadge on={t.auto_mode} />{t.id} · {t.title}

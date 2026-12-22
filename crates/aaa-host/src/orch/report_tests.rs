@@ -476,21 +476,14 @@ async fn reports_update_progress_preserve_goal_and_keep_later_instructions_acros
     assert_eq!(v.pending, 1);
     assert_eq!(v.pending_lines[0].text, "전송 중 지시");
     assert!(v.progress.iter().all(|s| s.state == aaa_proto::SummaryStepState::Done));
-    h.summary_report_received(
-        "p",
-        "t-0001",
-        "## 진행\n- [ ] 하나\n- [ ] 둘\n- [ ] 셋\n- [ ] 넷\n- [ ] 다섯\n- [ ] 여섯\n- [ ] 일곱",
-        "too-many",
-        3,
-    )
-    .unwrap();
+    // 줄어든 목록에서 사라진 넷은 뺀 것으로 남고, 처음 수와 thread 줄의 개수가 이어진다
+    assert_eq!((v.progress_start, v.dropped.len()), (Some(6), 4));
     assert_eq!(
-        h.thread_summary("p", "t-0001").unwrap().progress,
-        v.progress,
-        "7개 항목 보고는 마지막 정상 목록을 보존한다"
+        h.summary_mark("p", "t-0001").unwrap().steps,
+        Some(aaa_proto::StepCount { done: 2, working: 0, total: 2 })
     );
-    assert_eq!(h.summary_mark("p", "t-0001").unwrap().pending, 1);
-    h.summary_report_received("p", "t-0001", "## 진행\n- 잘못된 목록", "invalid", 3).unwrap();
+    let told = h.summary_report_received("p", "t-0001", "## 진행\n- 잘못된 목록", "invalid", 3).unwrap();
+    assert!(told[0].contains("앞서 받은 목록이 그대로"), "읽지 못한 까닭을 쓴 쪽에 돌려준다: {told:?}");
     assert_eq!(h.thread_summary("p", "t-0001").unwrap().progress, v.progress);
     assert_eq!(h.summary_mark("p", "t-0001").unwrap().pending, 1);
     h.thread_summary_set("p", "t-0001", "# 목표\n바뀐 목표\n## 진행\n- [ ] 새 뼈대", "test").unwrap();
@@ -644,6 +637,51 @@ async fn evidence_warning_waits_for_brief_confirmation_then_reaches_the_pane_onc
     assert_eq!(warnings.len(), 1);
     assert!(!warnings[0].body.contains("pane 알림 전달 실패"), "{}", warnings[0].body);
     assert_eq!(final_copies, copies, "안내를 보내려고 같은 보고를 다시 수집하지 않는다");
+}
+
+/// 읽지 못한 `## 진행`은 옛 목록이 말없이 남지 않게 그 thread에 알리되, 같은 보고를 다시 회수해도 한 번이다.
+#[tokio::test(start_paused = true)]
+async fn unreadable_progress_reaches_the_pane_once_per_report() {
+    let gate = Arc::new(BriefGate::default());
+    gate.has_enter.store(true, Ordering::SeqCst);
+    let lab = Lab::with_brief_gate(0, b"", "unused", b"", "[진행 중] 확인\n## 진행\n- 상태 없음\n", Some(gate.clone()));
+    let h = &lab.h;
+    h.on_session(
+        "m",
+        aaa_proto::SessionInfo {
+            responsibility: None,
+            id: "s".into(),
+            name: "fake".into(),
+            argv: vec!["fake".into()],
+            cwd: None,
+            pid: None,
+            started_at_ms: 0,
+            boot_id: "b".into(),
+            cols: 80,
+            rows: 24,
+            state: aaa_proto::SessionState::Running,
+            role: None,
+            label: None,
+            harness: None,
+        },
+        false,
+    );
+    h.update_rec("p", "t-0001", |r| {
+        r.pane = Some("s".into());
+        r.brief = BriefState::Pending;
+    })
+    .unwrap();
+    // brief 확정 전에 받은 보고의 까닭은 버리지 않고 두었다가 확정 뒤에 보낸다
+    h.collect_if_changed("p", "t-0001").await;
+    assert_eq!(h.load("p", "t-0001").unwrap().progress_notes.len(), 1);
+    h.update_rec("p", "t-0001", |r| r.brief = BriefState::Delivered).unwrap();
+    h.collect_if_changed("p", "t-0001").await;
+    h.collect("p", "t-0001", true).await.unwrap();
+    h.collect_if_changed("p", "t-0001").await;
+    let inputs = String::from_utf8(gate.inputs.lock().unwrap().clone()).unwrap();
+    lab.close().await;
+    assert_eq!(inputs.matches("[aaa 진행 목록 확인]").count(), 1, "{inputs}");
+    assert!(inputs.contains("앞서 받은 목록이 그대로"), "{inputs}");
 }
 
 /// 질문이 그 판 host 사본에 없는 library 파일을 가리키면(이전 판 파일 등) 카드에 빠진 경로를 보이고 thread에 한 번 알린다.

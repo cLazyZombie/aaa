@@ -26,67 +26,6 @@ export const GROUP_WORD: Record<string, string> = {
   resolved: "끝남",
 };
 
-/** herdr-projects `sidebar::needs_you`: 프로젝트 줄과 탭 줄이 세는 묶음 */
-export const needsYou = (g: ThreadGroup | string) => g === "waiting_on_you" || g === "ready_for_review";
-
-/** 5분 넘게 진행 보고가 없으면 작업 중 줄이 「n분 조용」(herdr-projects `QUIET_SECS`) */
-export const QUIET_MS = 300_000;
-
-/**
- * thread 줄 상태 말: 묶음 말과 사실 하나(herdr-projects `state_line`). 진행률은 100 미만만 「~n%」.
- * 검토는 보고로 판단한다.
- */
-export function stateLine(t: ThreadView, paneOpen: boolean, now: number): string {
-  if (t.status === "starting") return "준비 중";
-  if (t.cleanup_pending) return t.group === "waiting_on_you" ? "정리 확인 필요" : "정리 중";
-  const a = t.agent ?? null;
-  const pct = a?.percent != null && a.percent < 100 ? `~${a.percent}%` : null;
-  let fact: string | null = null;
-  switch (t.group) {
-    case "waiting_on_you":
-      if (!paneOpen) fact = "pane 닫힘";
-      else if (t.status === "failed") fact = "실패";
-      else if (a?.activity === "question") fact = "확인창";
-      else fact = pct;
-      break;
-    case "ready_for_review": {
-      fact = "보고";
-      break;
-    }
-    case "working": {
-      const reportedAt = a?.progress_at_ms ?? null;
-      const fresh = reportedAt != null && now - reportedAt < QUIET_MS;
-      if (pct && fresh) fact = pct;
-      else {
-        const since = now - (reportedAt ?? t.updated_at_ms);
-        if (since >= QUIET_MS) fact = `${Math.floor(since / 60_000)}분 조용`;
-      }
-      break;
-    }
-  }
-  const word = GROUP_WORD[t.group] ?? t.group;
-  return fact ? `${word} · ${fact}` : word;
-}
-
-/**
- * herdr-projects `project_line`(「2 need you · 3 working」): 「확인 필요 1 · 검토 대기 1 · 작업 중 3」, 없으면 「쉼」.
- * 참고의 「need you」 한 수(needsYou: 확인 필요·검토)는 thread 줄 글과 같은 말로 나눠 보인다(QA t-0362 O1, plan §8.203). 0인 쪽은 뺀다
- */
-export function projectLine(groups: readonly string[], paused = false): string {
-  // 멈춘 프로젝트는 묶음 대신 「멈춤」(herdr-projects sidebar.rs `project_line` 「paused」)
-  if (paused) return "멈춤";
-  const parts: string[] = [];
-  for (const [g, label] of [
-    ["waiting_on_you", GROUP_WORD.waiting_on_you],
-    ["ready_for_review", GROUP_WORD.ready_for_review],
-    ["working", "작업 중"],
-  ] as const) {
-    const n = groups.filter((x) => x === g).length;
-    if (n > 0) parts.push(`${label} ${n}`);
-  }
-  return parts.length ? parts.join(" · ") : "쉼";
-}
-
 /** 목록 순서: 묶음 rank, 같은 rank 안은 최근 바뀐 것 먼저(차이 목록 L2 계획) */
 export function sortThreads(threads: readonly ThreadView[]): ThreadView[] {
   return [...threads].sort((a, b) => groupRank(a.group) - groupRank(b.group) || b.updated_at_ms - a.updated_at_ms);
@@ -236,43 +175,4 @@ export function rosterRows(machines: readonly MachineView[], panes: readonly Pan
   }
   for (const p of r.panes) if (online(p.machine_id)) rows.push({ open: { pane: p.id }, keys: [`pane:${p.id}`] });
   return rows;
-}
-
-/**
- * thread 줄 상태 말의 색(data-tone, plan §8.266). t3code(MIT) `apps/web/src/components/Sidebar.logic.ts:1098`
- * `resolveThreadStatusPill`(1451e7cb2)의 차례를 aaa 상태로 옮겼다: 승인·입력 대기 → 작업 중 → 배경 대기 → 실패(안 봄) → 끝남(안 봄).
- * 다른 곳(aaa에만 있는 상태): 참고의 「Plan Ready」(사람이 할 일) 자리에 확인 필요·검토 대기·병합 중을 둔다. 승인과 입력 대기는 화면
- * 감지(PTY)로는 같은 확인창이라 하나(question)다. 「연결 중」은 aaa 상태에 없다. 묶음 말(herdr-projects)은 그대로 두고 색만 정한다.
- * 사용량 한도(plan §8.267, 참고 `Sidebar.logic.ts:939` 「limited」는 실패 자리)는 실패 다음이다: host가 말한 풀리는 때(`limited_until_ms`)가
- * `now` 뒤일 때만이라 다시 차오르면 host가 다시 알리기 전에도 걷힌다.
- */
-export type StateTone = "question" | "working" | "background" | "failed" | "limited" | "attention" | "review" | "unseen" | "idle";
-export function stateTone(t: ThreadView, pane: PaneView | undefined, now = Date.now()): StateTone {
-  const status = pane ? paneAgentStatus(pane) : undefined;
-  if (status === "blocked") return "question";
-  if (status === "working") return "working";
-  if (status === "waiting") return "background";
-  if (t.status === "failed") return "failed";
-  if (t.limited_until_ms != null ? t.limited_until_ms > now : t.limited === true) return "limited";
-  if (t.group === "waiting_on_you") return "attention";
-  if (t.group === "ready_for_review") return "review";
-  if (status === "done") return "unseen";
-  return "idle";
-}
-
-/**
- * 작업 시간의 시작(참고 Sidebar.tsx:2360~2367): 작업 중이면 그 턴이 시작된 때, 배경 대기면 턴이 끝난 때. 참고는 run 시작·끝 시각을
- * 쓰고, aaa는 화면 감지가 상태를 바꾼 시각(`AgentStatus.since_ms`)이다
- */
-export function workingStartedAt(tone: StateTone, pane: PaneView | undefined): number | null {
-  return (tone === "working" || tone === "background") && pane?.agent ? pane.agent.since_ms : null;
-}
-
-/** 참고 `formatWorkingDurationLabel`(Sidebar.logic.ts:1090): 60초 밑은 초, 60분 밑은 분, 그 위는 시간과 분 */
-export function formatWorkingDuration(elapsedMs: number): string {
-  const seconds = Number.isFinite(elapsedMs) ? Math.max(0, Math.floor(elapsedMs / 1000)) : 0;
-  if (seconds < 60) return `${seconds}초`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}분`;
-  return `${Math.floor(minutes / 60)}시간 ${minutes % 60}분`;
 }

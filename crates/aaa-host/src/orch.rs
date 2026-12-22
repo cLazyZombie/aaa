@@ -196,6 +196,9 @@ pub(crate) struct ThreadRec {
     /// 같은 보고의 경고 전달 기록. 재기동 뒤에도 중복 경고를 만들지 않는다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question_warning_sent: Option<String>,
+    /// 이 보고의 `## 진행`을 다 받지 못한 까닭. thread에 보내면 비운다(brief 확정 전에는 보낼 때까지 남는다).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub progress_notes: Vec<String>,
     /// 근거(그림·영상·보고서 링크)가 질문 칸 밖에만 있다는 진단. 형식 경고와 달리 답 연결·닫힘 판단에 쓰지 않는다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question_evidence: Option<aaa_proto::QuestionEvidenceGap>,
@@ -389,6 +392,7 @@ impl ThreadRec {
             carried_answers: Vec::new(),
             question_warning: None,
             question_warning_sent: None,
+            progress_notes: Vec::new(),
             question_evidence: None,
             question_missing: Vec::new(),
             copy: None,
