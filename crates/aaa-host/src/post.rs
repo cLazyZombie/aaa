@@ -343,7 +343,7 @@ impl Host {
                         && !input.needs_user
                         && matches!(input.topic.as_str(), "task-complete" | "report"))));
         if !allowed {
-            result = Some(refused("이 역할은 이 목적지로 post할 수 없거나 열린 임무가 없다"));
+            result = Some(refused("이 역할은 이 목적지로 post할 수 없다"));
         } else if input.needs_user && input.post_type != PostType::Request {
             result = Some(refused("needs_user는 request에만 쓴다"));
         } else if input.body.len() > 65536
