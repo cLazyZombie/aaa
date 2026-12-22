@@ -22,6 +22,10 @@ describe("thread 상태 점", () => {
       ["검수할 보고", thread("ready_for_review", { report_attention: "needs_user", report_hash: "b", acked_hash: "a" }), idle],
       ["한도 중에도 답할 질문", thread("ready_for_review", { ...asking, limited: true, limited_until_ms: 9e15 }), idle],
       ["정리 미완료", thread("waiting_on_you", { cleanup_pending: true }), idle],
+      ["보고 없이 답 기다림", thread("waiting_on_you", { brief: "delivered" }), idle],
+      ["brief를 받지 못함", thread("waiting_on_you", { brief: "unknown", report_hash: "a" }), idle],
+      ["보고하고 닫힌 채 묶음이 확인 필요", thread("waiting_on_you", { brief: "delivered", report_hash: "a" }), undefined],
+      ["카드 없는 확인 필요 보고를 coordinator만 확인", thread("waiting_on_you", { brief: "delivered", report_attention: "needs_user", report_hash: "a", acked_hash: "a" }), idle],
       ["풀리는 때를 모르는 한도", thread("idle", { limited: true }), idle],
     ]) assert.equal(tone(t, p), "need", name);
   });
@@ -42,6 +46,8 @@ describe("thread 상태 점", () => {
       ["coordinator 확인 대기", thread("ready_for_review"), idle],
       ["답한 질문", thread("ready_for_review", { questions: { answer: {} }, report_attention: "needs_user", report_hash: "b", acked_hash: "a" }), idle],
       ["확인한 보고", thread("idle", { report_attention: "needs_user", report_hash: "a", acked_hash: "a" }), idle],
+      ["답한 뒤 남은 「Waiting for you」", thread("waiting_on_you", { brief: "delivered", report_hash: "a", questions: { answer: {} } }), idle],
+      ["사용자 몫이 없는 보고의 「Waiting for you」", thread("waiting_on_you", { brief: "delivered", report_hash: "a" }), idle],
       ["보고를 남기고 pane 닫힘", thread("ready_for_review"), undefined],
     ]) assert.equal(tone(t, p), "rest", name);
   });
@@ -58,9 +64,16 @@ describe("thread 상태 점", () => {
 
 describe("pane 점과 접은 묶음", () => {
   it("셸·끝난 pane은 점이 없고 agent는 같은 세 색이다", () => {
-    assert.deepEqual([pane(null), pane(agent("working"), { state: "exited" })].map(paneMark), [null, null]);
-    assert.deepEqual([agent("question"), agent("working"), agent("idle"), agent("idle", { progress: "Waiting for you" })].map((a) => paneMark(pane(a)).tone),
+    assert.deepEqual([pane(null), pane(agent("working"), { state: "exited" })].map((p) => paneMark(p, true)), [null, null]);
+    assert.deepEqual([agent("question"), agent("working"), agent("idle"), agent("idle", { progress: "Waiting for you" })].map((a) => paneMark(pane(a), true).tone),
       ["need", "run", "rest", "need"]);
+  });
+  it("coordinator는 사용자에게 올린 요청이 열려 있을 때만 답 기다림이다(t-3299)", () => {
+    const mark = (a, asked) => paneMark(pane(a, { coordinator_project: "demo" }), asked).tone;
+    const waiting = agent("idle", { progress: "Waiting for you" });
+    assert.deepEqual([mark(waiting, false), mark(waiting, true), mark(agent("idle"), true)], ["rest", "need", "need"]);
+    assert.deepEqual([mark(agent("idle", { background_wait: true }), true), mark(agent("working"), true)], ["need", "run"]);
+    assert.deepEqual([mark(agent("question"), false), mark(agent("error"), false)], ["need", "need"]);
   });
   it("접은 묶음은 가장 급한 색", () => {
     const [need, run, rest] = ["need", "run", "rest"].map((t) => ({ tone: t, why: "" }));

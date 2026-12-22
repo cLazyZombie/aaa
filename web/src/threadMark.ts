@@ -13,23 +13,33 @@ const need = (why: string): StateMark => ({ tone: "need", why: `확인 필요 ·
 const run = (why?: string): StateMark => ({ tone: "run", why: why ? `진행 중 · ${why}` : "진행 중" });
 const rest = (why?: string): StateMark => ({ tone: "rest", why: why ? `쉬는 중 · ${why}` : "쉬는 중" });
 
-/** `aaa report --activity 'Waiting for you'`: agent가 사용자 답을 기다리며 멈췄다(host orch.rs `WAITING`과 같은 말) */
+/** `aaa report --activity 'Waiting for you'`: agent가 사용자 답을 기다리며 멈췄다는 말(host orch.rs `WAITING`과 같다). host에 열린 질문이
+ * 남는 coordinator와 보고한 thread에는 쓰지 않는다: 물을 것이 없어도 턴 끝에 보고하고, 답한 뒤에도 남는다(t-3299) */
 const WAITING = "Waiting for you";
 
-/** agent가 도는 pane 하나(coordinator·기타 pane). 셸과 끝난 pane은 상태가 없다 */
-export function paneMark(p: PaneView): StateMark | null {
+/** agent가 도는 pane 하나(coordinator·기타 pane). 셸과 끝난 pane은 상태가 없다. `asked`: coordinator가 사용자에게 올린 요청이 열려 있다 */
+export function paneMark(p: PaneView, asked: boolean): StateMark | null {
   const problem = paneProblem(p);
   const status = paneAgentStatus(p);
   if (status === "blocked") return need("확인창");
   if (status === "working") return run(p.agent?.compacting ? "대화 정리" : undefined);
   if (problem) return need(problem);
-  if (status === "waiting") return rest("배경 작업 대기");
   if (status === undefined) return null;
-  return p.agent?.progress === WAITING ? need("답 기다림") : rest();
+  if (p.coordinator_project && asked) return need("답 기다림");
+  if (status === "waiting") return rest("배경 작업 대기");
+  // 기타 pane은 질문을 host에 남길 길이 없어 agent의 말이 하나뿐인 근거다. 사용자가 입력하면 host가 지운다
+  return !p.coordinator_project && p.agent?.progress === WAITING ? need("답 기다림") : rest();
 }
 
 /** 사용자가 답하거나 검수할 보고가 열려 있다. host app_badge.rs의 조건에서 이미 답한 보고만 뺀다(답한 뒤는 agent 차례다) */
 const asksUser = (t: ThreadView): boolean => (t.questions ? t.questions.answer === null : t.report_attention === "needs_user" && t.report_hash !== t.acked_hash);
+
+/**
+ * host 묶음 「확인 필요」를 사용자 차례로 볼까. pane이 돌고 brief도 받았으면 남는 까닭은 「Waiting for you」 하나다. 보고가 있으면 보고와
+ * 질문 카드가 정본이라 이 말만으로는 빨강이 아니다. 아직 보고가 없거나, 카드 없는 확인 필요 보고를 coordinator만 확인했으면 이 말을 따른다.
+ */
+const stuck = (t: ThreadView, pane: PaneView | undefined): boolean =>
+  t.group === "waiting_on_you" && (pane?.state !== "running" || t.brief !== "delivered" || !t.report_hash || (t.report_attention === "needs_user" && !t.questions));
 
 /** thread 줄의 점. 도는 agent가 먼저고(질문이 열려 있어도 일하는 중이면 파랑), 멈췄으면 사용자가 나설 까닭을 찾는다 */
 export function threadMark(t: ThreadView, pane: PaneView | undefined, now = Date.now()): StateMark | null {
@@ -47,7 +57,7 @@ export function threadMark(t: ThreadView, pane: PaneView | undefined, now = Date
   if (t.limited_until_ms != null) {
     if (t.limited_until_ms > now) return rest(`사용량 한도 ${elapsedText(t.limited_until_ms - now)} 뒤 풀림`);
   } else if (t.limited) return need("사용량 한도");
-  if (t.group === "waiting_on_you") return need(pane?.state === "running" ? "답 기다림" : "pane 닫힘");
+  if (stuck(t, pane)) return need(pane?.state === "running" ? "답 기다림" : "pane 닫힘");
   if (status === "waiting") return rest("배경 작업 대기");
   // 화면·hook을 읽지 못하는 agent(`started`)는 host가 진행 보고로 정한 묶음을 따른다
   if (t.group === "working" && (status === undefined || pane?.agent?.activity === "started")) return run();

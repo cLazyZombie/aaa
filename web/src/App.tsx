@@ -48,8 +48,8 @@ import { Icon } from "./icons";
 import { hasAgentMark } from "./herdr/AgentMark.tsx";
 import { useMinute, Sidebar } from "./Sidebar";
 import type { RolloutSnapshot } from "./RolloutCard";
-import { StateDot, ThreadProgress, ThreadStates, useThreadState } from "./ThreadState";
-import { paneMark, threadMark } from "./threadMark";
+import { CoordinatorAsked, StateDot, ThreadProgress, ThreadStates, usePaneMark, useThreadState } from "./ThreadState";
+import { threadMark } from "./threadMark";
 import { chatOnly, inSidebar, machineOfThread, paneAgentStatus, rosterRows, shortPath, threadKey } from "./sidebarModel";
 import { useShortcuts } from "./herdr/shortcuts.ts";
 import type { AppActions, PaneControls } from "./actions";
@@ -164,6 +164,7 @@ function Unreachable({ reason, onRetry }: { reason: string; onRetry: () => void 
 /** 머리의 상태: thread면 막대와 끝난 개수, 그리고 상태 점. 뜻은 점의 풍선·낭독기에만 있다(t-3294) */
 export function AgentChip({ p, t }: { p: PaneView; t?: ThreadView }) {
   const state = useThreadState(t ? threadKey(t) : "");
+  const paneMark = usePaneMark();
   const a = p.agent;
   if (!a || p.state !== "running") return null;
   // 대화 정리 중(plan §8.309)도 작업 중이다: 보낸 글이 늦게 읽히는 까닭이라 풍선에 남긴다
@@ -1655,6 +1656,7 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
     <HeadContext.Provider value={{ more: <MoreMenu onThreads={chooseThreads} />, note: headNote }}>
     <AppRefContext.Provider value={appRefs}>
     <ThreadStates.Provider value={threadStates}>
+    <CoordinatorAsked.Provider value={askList.some((a) => a.kind === "request")}>
     <DrawerDiagnostics />
     <div
       className={`app${collapsed ? " sidebar-collapsed" : ""}`}
@@ -2117,6 +2119,7 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
         }}
       />
     </div>
+    </CoordinatorAsked.Provider>
     </ThreadStates.Provider>
     </AppRefContext.Provider>
     </HeadContext.Provider>

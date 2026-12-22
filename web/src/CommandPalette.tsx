@@ -35,9 +35,8 @@ import {
 } from "./palette";
 import { useRecentHistory } from "./recentHistory.ts";
 import { PAGES } from "./SettingsDialog";
-import { StateDot, ThreadStates } from "./ThreadState";
+import { StateDot, ThreadStates, usePaneMark } from "./ThreadState";
 import { threadKey } from "./sidebarModel";
-import { paneMark } from "./threadMark";
 import { useShortcutOverrides, useSidebarShared } from "./settings";
 
 const RECENT_SHOWN = 3;
@@ -123,6 +122,7 @@ function ShortcutHint({ shortcutId }: { shortcutId?: ShortcutId }) {
 
 export function CommandPalette({ open, onClose, machines, panes, threads, selected, agentOf, onOpen, actions }: CommandPaletteProps) {
   const states = useContext(ThreadStates);
+  const paneMark = usePaneMark();
   const touch = useMediaQuery("(pointer: coarse)");
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<PaletteStatusFilter>("all");
