@@ -193,6 +193,7 @@ pub fn aaa_group(f: &Facts, now_s: i64) -> ThreadGroup {
         carried_answers: Vec::new(),
         question_warning: None,
         question_warning_sent: None,
+        progress_notes: Vec::new(),
         question_evidence: None,
         question_missing: Vec::new(),
         copy_failures: 0,

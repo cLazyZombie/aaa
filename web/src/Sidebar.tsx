@@ -44,8 +44,8 @@ import { watchTouchReorder } from "./herdr/touchReorder.ts";
 import { placeBlock } from "./herdr/workspaceOrder.ts";
 import { paneEnded, roster, shortPath, threadKey, type WorkFolder } from "./sidebarModel";
 import { SummaryOverlay, useSummaryHover } from "./ThreadSummary";
-import { StateDot, ThreadProgress } from "./ThreadState";
-import { factsLine, paneMark, threadMark, worstMark, type StateMark } from "./threadMark";
+import { StateDot, ThreadProgress, ThreadStates, useThreadState } from "./ThreadState";
+import { factsLine, paneMark, worstMark, type StateMark } from "./threadMark";
 import "./herdr/primitives.css";
 import "./herdr/Sidebar.css";
 import "./herdr/Machines.css";
@@ -877,7 +877,7 @@ function WorkTree({ project, folders, coordinators, machineOf, twoLine, ...props
             {f.threads.map(threadRow)}
           </Fragment>
         ) : (
-          <WorkFolderGroup key={`${f.project}/${f.name}`} name={f.name} threads={f.threads} panes={props.panes} selected={props.selected} machineOf={machineOf} threadRow={threadRow} />
+          <WorkFolderGroup key={`${f.project}/${f.name}`} name={f.name} threads={f.threads} selected={props.selected} threadRow={threadRow} />
         ),
       )}
     </>
@@ -888,13 +888,13 @@ function WorkTree({ project, folders, coordinators, machineOf, twoLine, ...props
  * 작업 공간 폴더 하나(plan §8.260·§8.280): 프로젝트 묶음 머리와 같은 모양·class라 자식 줄 들여쓰기(8px)·접힘 표시(+n, 대표 상태 점)가 같은
  * 규칙을 탄다. 접힌 폴더도 고른 줄은 보인다. 접힘은 기기마다 `aaa:workspace-collapsed:<이름>`(예전 에이전트 패널의 같은 폴더 접힘을 이어받는다).
  */
-function WorkFolderGroup({ name, threads, panes, selected, machineOf, threadRow }: { name: string; threads: ThreadView[]; panes: PaneView[]; selected: string | null; machineOf: (t: ThreadView) => MachineView | undefined; threadRow: (t: ThreadView) => ReactNode }) {
+function WorkFolderGroup({ name, threads, selected, threadRow }: { name: string; threads: ThreadView[]; selected: string | null; threadRow: (t: ThreadView) => ReactNode }) {
   const [collapsed, toggle] = useFold(`aaa:workspace-collapsed:${name}`, false, `aaa:agent-folder-collapsed:${name}`);
   const contentsId = `${useId()}-threads`;
   const isSel = (t: ThreadView) => selected === `thread:${threadKey(t)}` || (t.pane != null && selected === `pane:${t.pane}`);
   const shown = collapsed ? threads.filter(isSel) : threads;
-  const paneOf = (id: string | null) => (id ? panes.find((p) => p.id === id) : undefined);
-  const mark = worstMark(threads.map((t) => (machineOf(t)?.connection === "connected" ? threadMark(t, paneOf(t.pane)) : null)));
+  const states = useContext(ThreadStates);
+  const mark = worstMark(threads.map((t) => states.get(threadKey(t))?.mark ?? null));
   const label = collapsed ? `${name} 펼치기` : `${name} 접기`;
   const rows = useRows();
   const menuKey = `workspace-folder:${name}`;
@@ -986,7 +986,7 @@ function ThreadRow({ t, online, machine, twoLine, ...props }: SidebarProps & { t
   const title = `${t.id} · ${t.title}`;
   const line = factsLine(t, now);
   // 상태는 오른쪽 점 하나다. 끊긴 머신은 지금 상태를 모르니 비운다(「이름 끊김」이 말한다)
-  const mark = online ? threadMark(t, pane, now) : null;
+  const mark = useThreadState(threadKey(t))?.mark ?? null;
   // 머신은 트리 단계가 아니라 둘째 줄 오른쪽 글자로(plan §8.195), 끊겼으면 「이름 끊김」
   const machineName = machine?.name ?? t.machine;
   const tooltip = [`${t.project}/${t.id}`, t.title, mark?.why, line, t.auto_mode ? "auto mode on" : "", `${t.profile}@${machineName}`, t.branch].filter(Boolean).join("\n");

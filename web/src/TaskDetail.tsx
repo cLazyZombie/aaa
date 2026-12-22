@@ -714,7 +714,7 @@ function TaskForm(props: DetailProps & { queue: Queue }) {
         )}
         {!t && draft.thread && (
           <div className="task-detail-chips" data-testid="task-new-thread">
-            <span className="task-chip task-thread is-working">이을 thread · {draft.thread}</span>
+            <span className="task-chip task-thread">이을 thread · {draft.thread}</span>
           </div>
         )}
         {s && (

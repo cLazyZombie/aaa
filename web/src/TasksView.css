@@ -80,6 +80,7 @@ button.task-chip { cursor: pointer; }
 button.task-chip:disabled { cursor: default; color: var(--text-dim); }
 .tasks-filter.is-on { border-color: var(--accent); background: var(--accent-tint); color: var(--text-strong); }
 .task-problem { border-color: var(--status-blocked); color: var(--status-blocked); }
+.task-thread > .state-cell + .task-thread-steps { margin-left: 3px; }
 .task-thread.is-parked { border-style: dashed; color: var(--text-dim); }
 @media (hover: hover) { button.task-chip:not(:disabled):hover { background: var(--bg-hover); } }
 

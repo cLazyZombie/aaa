@@ -215,6 +215,7 @@ impl Host {
         }
         let (Some(work), Ok(conn)) = (rec.work_dir.as_ref(), self.live_conn(&rec.machine_id)) else { return };
         self.warn_question_format(&rec).await;
+        self.warn_progress(&rec).await;
         Box::pin(self.deliver_withdrawal_notices(&rec, work, &conn)).await;
         let probe = self.current_report_hash(&rec, &conn).await;
         let source = match &probe {
@@ -849,6 +850,7 @@ impl Host {
                     r.question_evidence = question_evidence;
                     r.question_missing = question_missing;
                     r.question_warning_sent = None;
+                    r.progress_notes = progress_notes;
                     r.question_answer = answer;
                     r.copy = Some(copy.clone());
                     if failures.is_empty() {
@@ -863,7 +865,7 @@ impl Host {
                     self.warn_answered_questions(&rec, &repeated_ids).await;
                 }
                 self.warn_question_format(&rec).await;
-                self.warn_progress(&rec, &progress_notes).await;
+                self.warn_progress(&rec).await;
                 if let Some(closed) = closed {
                     self.record_question_closed(&closed, previous_report_id);
                 }

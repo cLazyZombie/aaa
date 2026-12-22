@@ -21,7 +21,7 @@ import { ChangedFilesCard } from "./ChangedFiles";
 import { useDiffPanel } from "./useDiffPanel";
 import { useMediaQuery } from "./herdr/useMediaQuery";
 import { useNowSecond } from "./nowClock";
-import { GROUP_WORD } from "./sidebarModel";
+import { GROUP_WORD, threadKey } from "./sidebarModel";
 import { StateDot, ThreadProgress, useThreadState } from "./ThreadState";
 import { ReviewNotesCard, useReportReveal, useReviewNotes } from "./ReviewNotes";
 import { requestReveal, subscribeHandoff, takeReveal, type QuoteReveal } from "./quoteHandoff.ts";
@@ -72,7 +72,7 @@ export function ThreadPanel({
   /** 다른 보고 판을 보고서 화면에서 연다(의견의 「위치」) */
   onOpenReport?: (project: string, report: string) => void;
 }) {
-  const state = useThreadState(t.id);
+  const state = useThreadState(threadKey(t));
   const now = useNowSecond();
   // 끝남·보류는 점이 없다: 그때만 말로 적는다
   const closed = !t.cleanup_pending && (t.group === "resolved" || t.group === "parked") ? GROUP_WORD[t.group] : null;

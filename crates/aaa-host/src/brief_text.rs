@@ -435,7 +435,8 @@ mod tests {
         assert!(brief.contains("`aaa verify -- <기존 명령>`"));
         assert!(
             brief.contains("`## 진행` 절(필수")
-                && brief.contains("host가 이 목록으로 웹 작업 요약 카드의 진행을 고친다")
+                && brief.contains("웹은 끝난 개수 ÷ 전체 개수를 진행도로 보인다")
+                && brief.contains("지우지 말고 `- [-] 이름`으로 둔다")
         );
         // 보고는 결론 먼저(사용자 10-29): 첫 줄 바로 아래 원인 → 수리 → 결과, 진행 기록은 library 문서로
         assert!(pos("- 첫 단락(첫 줄 바로 아래") < pos("`## 진행` 절(필수"));

@@ -28,7 +28,7 @@ export function paneMark(p: PaneView): StateMark | null {
   return p.agent?.progress === WAITING ? need("답 기다림") : rest();
 }
 
-/** 사용자가 답하거나 검수할 보고가 열려 있다(host app_badge.rs와 같은 뜻). 답한 질문은 세지 않는다 */
+/** 사용자가 답하거나 검수할 보고가 열려 있다. host app_badge.rs의 조건에서 이미 답한 보고만 뺀다(답한 뒤는 agent 차례다) */
 const asksUser = (t: ThreadView): boolean => (t.questions ? t.questions.answer === null : t.report_attention === "needs_user" && t.report_hash !== t.acked_hash);
 
 /** thread 줄의 점. 도는 agent가 먼저고(질문이 열려 있어도 일하는 중이면 파랑), 멈췄으면 사용자가 나설 까닭을 찾는다 */
@@ -42,11 +42,12 @@ export function threadMark(t: ThreadView, pane: PaneView | undefined, now = Date
   if (t.status === "failed") return need("실패");
   const problem = pane && paneProblem(pane);
   if (problem) return need(problem);
+  // 한도가 풀리길 기다리는 중이어도 답할 것이 있으면 사용자 차례다
+  if (asksUser(t)) return need(t.questions ? "답할 질문" : "검수할 보고");
   if (t.limited_until_ms != null) {
     if (t.limited_until_ms > now) return rest(`사용량 한도 ${elapsedText(t.limited_until_ms - now)} 뒤 풀림`);
   } else if (t.limited) return need("사용량 한도");
   if (t.group === "waiting_on_you") return need(pane?.state === "running" ? "답 기다림" : "pane 닫힘");
-  if (asksUser(t)) return need(t.questions ? "답할 질문" : "검수할 보고");
   if (status === "waiting") return rest("배경 작업 대기");
   // 화면·hook을 읽지 못하는 agent(`started`)는 host가 진행 보고로 정한 묶음을 따른다
   if (t.group === "working" && (status === undefined || pane?.agent?.activity === "started")) return run();

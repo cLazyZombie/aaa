@@ -67,6 +67,7 @@ fn open_thread() -> ThreadRec {
         carried_answers: Vec::new(),
         question_warning: None,
         question_warning_sent: None,
+        progress_notes: Vec::new(),
         question_evidence: None,
         question_missing: Vec::new(),
         copy: None,

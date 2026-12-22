@@ -14,6 +14,7 @@ import { useMediaQuery } from "./herdr/useMediaQuery.ts";
 import { SHEET_QUERY, useSheetSwipe } from "./herdr/sheets.ts";
 import { useSheetHistory } from "./herdr/sheetHistory.ts";
 import { cardLines, decidedLines, hoverPlace, popoverPlace, stepGroups, summaryModel, summaryStale, whoWord } from "./summaryCard";
+import { threadKey } from "./sidebarModel";
 import { StateDot, useThreadState } from "./ThreadState";
 import { elapsedMs, elapsedText } from "./threadMark";
 import { useNowSecond } from "./nowClock";
@@ -92,7 +93,7 @@ const RING = 2 * Math.PI * 23;
 /** 작업 전체와 진행도. hover 카드·팝오버·휴대폰 시트가 같은 것을 쓴다 */
 function Work({ t, v, detail = false }: { t: ThreadView; v: ThreadSummaryView; detail?: boolean }) {
   const now = useNowSecond();
-  const state = useThreadState(t.id);
+  const state = useThreadState(threadKey(t));
   const [open, setOpen] = useState(false);
   const c = cardLines(v, t.title);
   const g = stepGroups(v);
@@ -400,7 +401,7 @@ export function SummaryOverlay({ t, anchor, onClose }: { t: ThreadView; anchor: 
   return sheet ? <SummarySheet t={t} onClose={onClose} /> : <SummaryPopover t={t} anchor={anchor} onClose={onClose} />;
 }
 
-const HeadDot = ({ id }: { id: string }) => <StateDot mark={useThreadState(id)?.mark} />;
+const HeadDot = ({ t }: { t: ThreadView }) => <StateDot mark={useThreadState(threadKey(t))?.mark} />;
 
 function Body({ t }: { t: ThreadView }) {
   const { view, error } = useSummary(t, true);
@@ -438,7 +439,7 @@ function SummaryPopover({ t, anchor, onClose }: { t: ThreadView; anchor: HTMLEle
     <div ref={ref} className="summary-pop" role="dialog" aria-label={`${t.id} 작업 요약`} style={place ?? { visibility: "hidden", top: 0, left: 0 }} data-testid="summary-pop">
       <div className="summary-pop-head">
         <span className="summary-pop-title">{t.title}</span>
-        <HeadDot id={t.id} />
+        <HeadDot t={t} />
       </div>
       <Body t={t} />
     </div>,
@@ -464,7 +465,7 @@ function SummarySheet({ t, onClose }: { t: ThreadView; onClose: () => void }) {
         <span className="row-sheet-grip" aria-hidden="true" />
         <div className="summary-sheet-head">
           <span className="row-sheet-title">{t.title}</span>
-          <HeadDot id={t.id} />
+          <HeadDot t={t} />
           <button type="button" className="ghost icon small" aria-label="닫기" onClick={onClose}>
             <X aria-hidden="true" />
           </button>

@@ -1262,10 +1262,11 @@ function TaskRow({ t, row, compact, stage, depth, state, selected, groups, canEd
 function UnlinkedState({ id }: { id: string }) {
   const state = useThreadState(id);
   const steps = stepsText(state?.steps);
+  if (!state?.mark && !steps) return null;
   return (
     <span className="task-chip task-thread">
-      <StateDot mark={state?.mark} />
-      {steps}
+      {state?.mark && <StateDot mark={state.mark} />}
+      {steps && <span className="task-thread-steps">{steps}</span>}
     </span>
   );
 }

@@ -111,7 +111,7 @@ export function ProjectThreads({ loading = false, loadError = null,
   );
 }
 
-const RowDot = ({ id }: { id: string }) => <StateDot mark={useThreadState(id)?.mark} testid={`thread-dot-${id}`} />;
+const RowDot = ({ t }: { t: ThreadView }) => <StateDot mark={useThreadState(threadKey(t))?.mark} />;
 
 function ProjectBody({
   loading,
@@ -171,7 +171,7 @@ function ProjectBody({
             {rows.map((t) => (
               <li key={threadKey(t)}>
                 <button type="button" className={`project-threads-row is-${t.group}`} data-testid={`project-thread-${t.id}`} onClick={() => onThread(t)}>
-                  <RowDot id={t.id} />
+                  <RowDot t={t} />
                   <span className="project-threads-copy">
                     <span className="project-threads-name">
                       <ResponsibilityBadge value={t.responsibility} /><ThreadStageBadge stage={t.stage} /><ThreadAutoModeBadge on={t.auto_mode} />{t.id} · {t.title}

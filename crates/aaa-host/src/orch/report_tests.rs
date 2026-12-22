@@ -668,9 +668,13 @@ async fn unreadable_progress_reaches_the_pane_once_per_report() {
     );
     h.update_rec("p", "t-0001", |r| {
         r.pane = Some("s".into());
-        r.brief = BriefState::Delivered;
+        r.brief = BriefState::Pending;
     })
     .unwrap();
+    // brief 확정 전에 받은 보고의 까닭은 버리지 않고 두었다가 확정 뒤에 보낸다
+    h.collect_if_changed("p", "t-0001").await;
+    assert_eq!(h.load("p", "t-0001").unwrap().progress_notes.len(), 1);
+    h.update_rec("p", "t-0001", |r| r.brief = BriefState::Delivered).unwrap();
     h.collect_if_changed("p", "t-0001").await;
     h.collect("p", "t-0001", true).await.unwrap();
     h.collect_if_changed("p", "t-0001").await;

@@ -20,6 +20,7 @@ describe("thread 상태 점", () => {
       ["보고 없이 pane 닫힘", thread("waiting_on_you"), undefined],
       ["답할 질문", thread("ready_for_review", asking), idle],
       ["검수할 보고", thread("ready_for_review", { report_attention: "needs_user", report_hash: "b", acked_hash: "a" }), idle],
+      ["한도 중에도 답할 질문", thread("ready_for_review", { ...asking, limited: true, limited_until_ms: 9e15 }), idle],
       ["정리 미완료", thread("waiting_on_you", { cleanup_pending: true }), idle],
       ["풀리는 때를 모르는 한도", thread("idle", { limited: true }), idle],
     ]) assert.equal(tone(t, p), "need", name);

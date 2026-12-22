@@ -5,7 +5,7 @@ import { useAppearance } from "./theme";
 import { elapsedMs, elapsedText, stepsText, type StateMark, type StateTone } from "./threadMark";
 import "./ThreadState.css";
 
-/** thread ID → 점과 개수(App이 채운다). 목록 밖 화면(카드·머리·할 일)이 pane·머신을 몰라도 같은 점을 그린다 */
+/** 점과 개수는 App이 한 번만 셈하고 모든 화면이 읽는다. 열쇠는 `프로젝트/ID`(threadKey)이고, ID만 아는 할 일 화면을 위해 ID로도 찾는다 */
 export const ThreadStates = createContext<ReadonlyMap<string, { mark: StateMark | null; steps?: StepCount }>>(new Map());
 export const useThreadState = (id: string) => useContext(ThreadStates).get(id);
 
