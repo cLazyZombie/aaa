@@ -981,7 +981,7 @@ fn runs_with_an_unreadable_report_keep_their_source() {
     big_archive(&l, old + 1, &commit, "pt", &[("pt-tests", 0)], 0);
     big_archive(&l, old, &commit, "pt", &[("pt-tests", 0)], 0);
     let report = l.0.join(".git/aaa-workspace-runs").join(big_id(old)).join("verification/pt-tests/report.json");
-    fs::set_permissions(&report, fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(&report, fs::Permissions::from_mode(0o000)).unwrap();
     let got = collect_saved(&state, &l, &[]);
     assert_eq!((passed(&got, old + 1), passed(&got, old)), (Some(1), None));
     collect_saved(&state, &l, &ids(&got));
