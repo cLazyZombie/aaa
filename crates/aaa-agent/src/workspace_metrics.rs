@@ -15,6 +15,8 @@ const MAX_INPUT: u64 = 8 * 1024 * 1024;
 thread_local! {
     static READ_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static BUDGET_EXHAUSTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// 있는 파일을 크기나 입출력 오류로 읽지 못했다. 전체 상한과 달리 나머지 수집은 이어 간다.
+    static UNREADABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -23,6 +25,9 @@ struct Cache {
     runs: BTreeMap<String, MetricRun>,
     #[serde(default)]
     errors: BTreeMap<String, String>,
+    /// 원본을 정리해도 되게 온전히 확정했는지(종료 원장만). 옛 agent의 캐시에는 없다.
+    #[serde(default)]
+    removable: BTreeMap<String, bool>,
 }
 struct CollectionLock(fs::File);
 impl Drop for CollectionLock {
@@ -37,9 +42,16 @@ impl Drop for CollectionLock {
         let _ = &self.0;
     }
 }
+/// 없는 파일은 원래 없는 결과이고, 그 밖의 오류는 다시 읽으면 얻을 수 있는 값이다.
+fn note_unreadable(error: &std::io::Error) {
+    if error.kind() != std::io::ErrorKind::NotFound {
+        UNREADABLE.with(|flag| flag.set(true));
+    }
+}
 fn read(path: &Path) -> Result<String> {
-    let m = fs::symlink_metadata(path)?;
+    let m = fs::symlink_metadata(path).inspect_err(note_unreadable)?;
     if !m.is_file() || m.len() > MAX_INPUT {
+        UNREADABLE.with(|flag| flag.set(true));
         bail!("자료 크기 상한 또는 일반 파일 아님");
     }
     READ_BYTES.with(|read| {
@@ -51,10 +63,11 @@ fn read(path: &Path) -> Result<String> {
         read.set(total);
         Ok(())
     })?;
-    fs::read_to_string(path).context("기존 지표 자료 읽기")
+    fs::read_to_string(path).inspect_err(note_unreadable).context("기존 지표 자료 읽기")
 }
 fn version(path: &Path) -> Option<(String, u64)> {
     let m = fs::symlink_metadata(path)
+        .inspect_err(note_unreadable)
         .inspect_err(|error| aaa_common::diagnostic::observe(error, "선택 자료를 읽지 못해 기존 fallback을 쓴다"))
         .ok()?;
     if !m.is_file() {
@@ -531,13 +544,15 @@ pub fn collect(
     cwd: &Path,
     _workspace_key: &str,
     known_code_commits: &[String],
+    saved_runs: Option<&[String]>,
 ) -> Result<WorkspaceCollected> {
-    collect_with_lines(state, cwd, known_code_commits, lines::collect_main)
+    collect_with_lines(state, cwd, known_code_commits, saved_runs, lines::collect_main)
 }
 fn collect_with_lines(
     state: &Path,
     cwd: &Path,
     known_code_commits: &[String],
+    saved_runs: Option<&[String]>,
     collect_lines: impl FnOnce(&Path, &Path, &[String]) -> Result<Option<aaa_proto::CodeLines>>,
 ) -> Result<WorkspaceCollected> {
     READ_BYTES.with(|read| read.set(0));
@@ -702,21 +717,24 @@ fn collect_with_lines(
     let bytes = serde_json::to_vec(&cache)?;
     aaa_common::util::write_private(&cache_path, &bytes)?;
     result.runs = cache.runs.into_values().collect();
-    match archive::collect(state, cwd, &remote, &commit) {
-        Ok((runs, notes)) => {
-            result.runs.extend(runs);
-            result.notes.extend(notes);
+    let mut unsaved = Default::default();
+    match archive::collect(state, cwd, &remote, &commit, saved_runs) {
+        Ok(archive) => {
+            result.runs.extend(archive.runs);
+            result.notes.extend(archive.notes);
+            unsaved = archive.unsaved;
         }
         Err(error) => {
             tracing::warn!(%error, "workspace CI 원장 회수 실패");
             result.notes.push(format!("CI 원장 회수 실패: {error}"));
         }
     }
-    result.runs.sort_by_key(|r| std::cmp::Reverse(r.observed_at_ms));
+    result.runs.sort_by_key(|r| (!unsaved.contains(&r.run_id), std::cmp::Reverse(r.observed_at_ms)));
     if result.runs.len() > 256 {
         result.runs.truncate(256);
         result.notes.push("이번 전송은 최근 256개 요약까지".into());
     }
+    result.runs.sort_by_key(|r| std::cmp::Reverse(r.observed_at_ms));
     for run in &mut result.runs {
         run.stages.truncate(32);
         for item in run.slow_tests.items.iter_mut().chain(run.slow_e2e.items.iter_mut()) {

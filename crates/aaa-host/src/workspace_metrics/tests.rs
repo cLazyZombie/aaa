@@ -308,17 +308,22 @@ async fn report_without_repo_collects_all_registrations_on_its_machine_and_conti
     let worker = tokio::spawn(async move {
         let mut rx = FrameRx::new(b, MAX_FRAME);
         while let Ok(LinkMsg::Req { id, body, .. }) = rx.control::<LinkMsg>().await {
-            let AgentRequest::WorkspaceMetrics { cwd, .. } = body else { panic!("지표 조회만 허용") };
+            let AgentRequest::WorkspaceMetrics { cwd, saved_runs, .. } = body else {
+                panic!("지표 조회만 허용")
+            };
             let response = if cwd == "/work/broken" {
                 Outcome::Err(err(ErrorCode::Internal, "fixture source error"))
             } else {
                 Outcome::Ok(AgentResponse::WorkspaceMetrics(WorkspaceCollected {
                     remote_id: Some("b".repeat(64)),
-                    runs: vec![run("main-check", 10, "ignored", "verify", 100, "succeeded")],
+                    runs: vec![
+                        run("run-10-check", 10, "ignored", "verify", 100, "succeeded"),
+                        run("legacy", 11, "ignored", "verify", 100, "succeeded"),
+                    ],
                     ..Default::default()
                 }))
             };
-            sent.send(cwd).unwrap();
+            sent.send((cwd, saved_runs)).unwrap();
             if let Some(tx) = pending.lock().unwrap().remove(&id) {
                 let _ = tx.send(response);
             }
@@ -359,14 +364,23 @@ async fn report_without_repo_collects_all_registrations_on_its_machine_and_conti
         h.collect_workspace_metrics("p", "t-0001"),
     );
     // 첫 회수와 진행 중 요청을 모은 후속 회수 두 차례다.
-    for _ in 0..2 {
-        assert_eq!(received.try_recv().unwrap(), "/work/broken");
-        assert_eq!(received.try_recv().unwrap(), "/work/engine");
+    // 저장소 신원을 모를 때는 저장 목록을 보내지 않고, 저장한 뒤에는 그 머신의 종료 원장 ID만 알린다.
+    let mut engine = Vec::new();
+    for _ in 0..4 {
+        let (cwd, saved) = received.try_recv().unwrap();
+        if cwd == "/work/engine" {
+            engine.push(saved);
+        } else {
+            assert_eq!((cwd.as_str(), saved), ("/work/broken", None));
+        }
     }
+    assert_eq!(engine, [None, Some(vec!["run-10-check".to_string()])]);
     assert!(received.try_recv().is_err());
     let rows = h.db.workspace_records("", &format!("ws-{}", "b".repeat(64)), 0).unwrap().0;
-    assert_eq!(rows.len(), 1);
+    assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].machine, "mac-a");
+    let id = format!("ws-{}", "b".repeat(64));
+    assert!(h.db.workspace_saved_runs("", &id, "mac").unwrap().is_empty());
     worker.abort();
     let _ = worker.await;
 }

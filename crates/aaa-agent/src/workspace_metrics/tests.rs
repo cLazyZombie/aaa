@@ -153,9 +153,20 @@ fn collect_lines_elapsed(
     assert!(pushed.status.success(), "{}", String::from_utf8_lossy(&pushed.stderr));
     lines::collect_main_with_elapsed(cwd, store, known, elapsed)
 }
+/// 저장 목록을 보내지 않는 옛 host의 회수. 원장을 정리하지 않는다.
+fn collect(state: &Path, cwd: &Path, key: &str, known: &[String]) -> Result<WorkspaceCollected> {
+    super::collect(state, cwd, key, known, None)
+}
+/// host가 `saved`를 저장했다고 알리는 회수.
+fn collect_saved(state: &Lab, l: &Lab, saved: &[String]) -> WorkspaceCollected {
+    super::collect(&state.0, &l.0, "ws", &[], Some(saved)).unwrap()
+}
+fn ids(collected: &WorkspaceCollected) -> Vec<String> {
+    collected.runs.iter().map(|r| r.run_id.clone()).collect()
+}
 fn collect_main_fixture(state: &Path, cwd: &Path) -> WorkspaceCollected {
     // main/push 계약도 실제 Git·캐시를 쓰고, 코드 집계의 경과 출처만 고정한다.
-    collect_with_lines(state, cwd, &[], |cwd, store, known| {
+    collect_with_lines(state, cwd, &[], None, |cwd, store, known| {
         lines::collect_main_with_elapsed(cwd, store, known, || Duration::ZERO)
     })
     .unwrap()
@@ -424,7 +435,7 @@ fn code_budget_exhaustion_keeps_confirmed_runs_without_inventing_code_or_rescann
     fixture(&l);
     main_repo(&l);
     let mut cause = String::new();
-    let result = collect_with_lines(&state.0, &l.0, &[], |cwd, store, known| {
+    let result = collect_with_lines(&state.0, &l.0, &[], None, |cwd, store, known| {
         let error = lines::collect_main_with_elapsed(cwd, store, known, || Duration::from_millis(750)).unwrap_err();
         cause = error.to_string();
         assert!(!store.join("lines.json").exists(), "실패를 성공 스냅샷으로 저장하지 않는다");
@@ -435,7 +446,7 @@ fn code_budget_exhaustion_keeps_confirmed_runs_without_inventing_code_or_rescann
     assert_eq!(result.runs.len(), 1);
     assert!(result.code_lines.is_none());
     assert!(result.notes.iter().any(|n| n.contains("코드 줄 수 수집 대기")));
-    let again = collect_with_lines(&state.0, &l.0, &[], |cwd, store, known| {
+    let again = collect_with_lines(&state.0, &l.0, &[], None, |cwd, store, known| {
         lines::collect_main_with_elapsed(cwd, store, known, || panic!("같은 커밋은 다시 스캔하지 않는다"))
     })
     .unwrap();
@@ -697,6 +708,7 @@ fn upgraded_archive_parser_revisits_old_errors_and_preserves_records_with_delete
         versions: BTreeMap::from([("run-typed".into(), format!("parser-2:{old_version}"))]),
         errors: BTreeMap::from([("run-typed".into(), "CI 실행 출처 불일치".into())]),
         runs: BTreeMap::from([("deleted-source".into(), cached)]),
+        ..Default::default()
     };
     fs::write(store.join("runs.json"), serde_json::to_vec(&cache).unwrap()).unwrap();
     let result = collect(&state.0, &l.0, "ws", &[]).unwrap();
@@ -752,6 +764,268 @@ fn archive_recollects_detail_changes_without_new_ids_or_losing_confirmed_results
     let conflict = collect(&state.0, &l.0, "ws", &[]).unwrap();
     assert_eq!(conflict.runs, complete);
     assert!(conflict.notes.iter().any(|note| note.contains("종료 시각 불일치")));
+}
+
+#[test]
+fn crowded_archive_still_reads_the_newest_run_first() {
+    let l = Lab::new();
+    let state = Lab::new();
+    main_repo(&l);
+    let commit = git(&l, &["rev-parse", "HEAD"]);
+    let store = l.0.join(".git/aaa-workspace-runs");
+    for i in 0..4097 {
+        fs::create_dir_all(store.join(format!("run-{}-crowd", 1_700_000_000_000u64 + i))).unwrap();
+    }
+    archive_fixture(&l, "1700000009999-newest", &commit, "succeeded");
+    let dirs = archive::run_dirs(&store).unwrap();
+    assert_eq!(dirs.len(), 4098);
+    assert_eq!(dirs[0], (Some(1_700_000_009_999), store.join("run-1700000009999-newest")));
+    assert_eq!(dirs[4097].0, Some(1_700_000_000_000));
+    let got = collect(&state.0, &l.0, "ws", &[]).unwrap();
+    assert_eq!(got.runs.iter().map(|r| r.run_id.as_str()).collect::<Vec<_>>(), ["run-1700000009999-newest"]);
+    assert!(got.notes.iter().any(|n| n.contains("최신 4096개만")));
+}
+
+#[test]
+fn only_settled_old_runs_are_removed_after_they_were_reported() {
+    let l = Lab::new();
+    let state = Lab::new();
+    main_repo(&l);
+    let main = git(&l, &["rev-parse", "HEAD"]);
+    git(&l, &["checkout", "-qb", "thread"]);
+    l.put("src/app.ts", "export const n = 9;\n");
+    git(&l, &["commit", "-qam", "not landed"]);
+    let pending = git(&l, &["rev-parse", "HEAD"]);
+    let now = aaa_common::util::now_ms();
+    let day = 86_400_000;
+    let name = |days: u64, label: &str| format!("{}-{label}", now - days * day);
+    let old = name(8, "old");
+    let recent = name(6, "recent");
+    let waiting = name(30, "waiting");
+    let broken = name(30, "broken");
+    archive_fixture(&l, &old, &main, "succeeded");
+    archive_fixture(&l, &recent, &main, "succeeded");
+    archive_fixture(&l, &waiting, &pending, "succeeded");
+    archive_fixture(&l, &broken, &main, "succeeded");
+    archive_fixture(&l, "unnamed", &main, "succeeded");
+    l.put(&format!(".git/aaa-workspace-runs/run-{broken}/workspace-summary.tsv"), "broken");
+    let staging = format!(".writing-run-{}", name(30, "staging"));
+    l.put(&format!(".git/aaa-workspace-runs/{staging}/metrics.json"), "{}");
+    let left = format!(".pruning-run-{}", name(30, "left"));
+    l.put(&format!(".git/aaa-workspace-runs/{left}/metrics.json"), "{}");
+    let exists = |name: &str| l.0.join(".git/aaa-workspace-runs").join(name).exists();
+
+    let first = collect_saved(&state, &l, &[]);
+    assert_eq!(first.runs.len(), 3);
+    assert!(!exists(&left), "중간에 멈춘 정리는 이어서 끝낸다");
+    collect(&state.0, &l.0, "ws", &[]).unwrap();
+    collect_saved(&state, &l, &[]);
+    assert!(exists(&format!("run-{old}")), "host가 저장했다고 하기 전에는 지우지 않는다");
+
+    let second = collect_saved(&state, &l, &ids(&first));
+    assert!(!exists(&format!("run-{old}")));
+    for name in [&recent, &waiting, &broken, "unnamed"] {
+        assert!(exists(&format!("run-{name}")), "{name}");
+    }
+    assert!(exists(&staging), "쓰고 있는 기록은 지우지 않는다");
+    assert_eq!(second.runs, first.runs, "원본을 지워도 집계는 그대로다");
+    let third = collect(&state.0, &l.0, "ws", &[]).unwrap();
+    assert_eq!(third.runs, first.runs);
+    // 오래 기다린 기록도 착지하면 집계된다.
+    git(&l, &["update-ref", "refs/remotes/origin/main", &pending]);
+    assert_eq!(collect(&state.0, &l.0, "ws", &[]).unwrap().runs.len(), 4);
+}
+
+#[test]
+fn late_landing_survives_a_lost_response_until_the_host_saved_it() {
+    let l = Lab::new();
+    let state = Lab::new();
+    main_repo(&l);
+    let commit = git(&l, &["rev-parse", "HEAD"]);
+    let remote = mainline::remote_id("https://example.com/team/app.git").unwrap();
+    let common = git(&l, &["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    // 종료 원장 캐시는 상한까지 찼고 구형 결과 캐시에도 더 새로운 실행이 있어 합이 전송 상한을 넘는다.
+    let mut saved = Vec::new();
+    for (key, count) in [(format!("{remote}:{common}:archive"), 256u64), (format!("{remote}:{}", l.0.display()), 8)] {
+        let store = state.0.join("workspace-metrics-v2").join(hex::encode(Sha256::digest(key.as_bytes())));
+        fs::create_dir_all(&store).unwrap();
+        let mut cache = Cache::default();
+        for i in 0..count {
+            let id = format!("run-newer-{count}-{i}");
+            let run = MetricRun { run_id: id.clone(), observed_at_ms: 1_700_000_000_000 + i, ..Default::default() };
+            cache.runs.insert(id.clone(), run);
+            saved.push(id);
+        }
+        fs::write(store.join("runs.json"), serde_json::to_vec(&cache).unwrap()).unwrap();
+    }
+    let late = "run-1000000000000-late".to_string();
+    let dir = l.0.join(".git/aaa-workspace-runs").join(&late);
+    archive_fixture(&l, "1000000000000-late", &commit, "succeeded");
+    let sent = collect_saved(&state, &l, &saved);
+    assert_eq!(sent.runs.len(), 256);
+    assert!(ids(&sent).contains(&late));
+    // 응답을 잃었고 그사이 새 실행이 캐시를 채워도 원본을 남기고 다시 보낸다.
+    archive_fixture(&l, "1000000000001-next", &commit, "succeeded");
+    for _ in 0..3 {
+        assert!(ids(&collect_saved(&state, &l, &saved)).contains(&late));
+        assert!(dir.exists());
+    }
+    saved.push(late.clone());
+    let done = collect_saved(&state, &l, &saved);
+    assert!(!dir.exists());
+    assert!(!ids(&done).contains(&late), "저장된 옛 실행은 전송 자리를 차지하지 않는다");
+}
+
+/// 상세 보고가 든 8일 전 종료 원장. 보고마다 공백으로 크기를 맞춘다. 파일 시각으로 최신순을 고정한다.
+fn big_archive(l: &Lab, at: u64, commit: &str, runner: &str, reports: &[(&str, usize)], provenance_padding: usize) {
+    let name = format!("{at}-big");
+    archive_fixture(l, &name, commit, "succeeded");
+    let dir = format!(".git/aaa-workspace-runs/run-{name}");
+    for (suite, bytes) in reports {
+        let body = r#"[{"target":"game","exit":0,"tests":[{"name":"unit","event":"ok","exec_time":0.25}],"suites":[{"passed":1,"failed":0,"ignored":0}]}]"#;
+        l.put(&format!("{dir}/verification/{suite}/report.json"), &format!("{body}{}", " ".repeat(*bytes)));
+    }
+    let path = l.0.join(&dir).join("provenance.json");
+    let mut source: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    source["format"] = 2.into();
+    source["runner"] = runner.into();
+    source["ended_at_ms"] = (aaa_common::util::now_ms() + 60_000).into();
+    fs::write(&path, format!("{source}{}", " ".repeat(provenance_padding))).unwrap();
+    let file = fs::File::options().write(true).open(&path).unwrap();
+    file.set_modified(UNIX_EPOCH + std::time::Duration::from_millis(at)).unwrap();
+}
+fn big_id(at: u64) -> String {
+    format!("run-{at}-big")
+}
+fn big_exists(l: &Lab, at: u64) -> bool {
+    l.0.join(".git/aaa-workspace-runs").join(big_id(at)).exists()
+}
+fn passed(collected: &WorkspaceCollected, at: u64) -> Option<u32> {
+    let run = collected.runs.iter().find(|run| run.run_id == big_id(at)).expect("실행이 전송되지 않음");
+    run.tests.as_ref().map(|tests| tests.passed)
+}
+const MIB: usize = 1 << 20;
+
+#[test]
+fn read_budget_spent_by_other_runs_never_leaves_a_run_incomplete() {
+    let l = Lab::new();
+    let state = Lab::new();
+    main_repo(&l);
+    let main = git(&l, &["rev-parse", "HEAD"]);
+    git(&l, &["checkout", "-qb", "thread"]);
+    l.put("src/app.ts", "export const n = 9;\n");
+    git(&l, &["commit", "-qam", "not landed"]);
+    let pending = git(&l, &["rev-parse", "HEAD"]);
+    let old = aaa_common::util::now_ms() - 8 * 86_400_000;
+    // 회수마다 다시 읽는 대기 원장이 상한 8 MiB 가운데 5 MiB를 먼저 쓴다.
+    big_archive(&l, old + 9, &pending, "pt", &[], 5 * MIB);
+    for i in 0..3 {
+        big_archive(&l, old + i, &main, "pt", &[("pt-tests", 5 * MIB)], 0);
+    }
+    let mut saved = Vec::new();
+    for count in 1..=3 {
+        let got = collect_saved(&state, &l, &saved);
+        assert_eq!(got.runs.len(), count, "회수마다 하나씩은 나아간다");
+        for i in 0..count as u64 {
+            assert_eq!(passed(&got, old + 2 - i), Some(1));
+        }
+        saved = ids(&got);
+    }
+    collect_saved(&state, &l, &saved);
+    assert!((0..3).all(|i| !big_exists(&l, old + i)));
+    assert!(big_exists(&l, old + 9), "착지하지 않은 원장은 남긴다");
+}
+
+#[test]
+fn runs_too_large_to_read_keep_their_source_and_do_not_block_older_runs() {
+    let l = Lab::new();
+    let state = Lab::new();
+    main_repo(&l);
+    let commit = git(&l, &["rev-parse", "HEAD"]);
+    let old = aaa_common::util::now_ms() - 8 * 86_400_000;
+    // 합이 넘는 두 보고, 혼자 넘는 보고 하나, 그보다 오래된 평범한 실행.
+    big_archive(&l, old + 2, &commit, "rc", &[("default-tests", 5 * MIB), ("workspace-tests", 5 * MIB)], 0);
+    big_archive(&l, old + 1, &commit, "pt", &[("pt-tests", 9 * MIB)], 0);
+    big_archive(&l, old, &commit, "pt", &[("pt-tests", 0)], 0);
+    let mut got = WorkspaceCollected::default();
+    for i in 0..3 {
+        // 새 실행이 계속 앞서 와도 뒤의 실행이 밀리지 않는다.
+        big_archive(&l, old + 10 + i, &commit, "pt", &[("pt-tests", 0)], 0);
+        got = collect_saved(&state, &l, &ids(&got));
+    }
+    assert_eq!((passed(&got, old + 2), passed(&got, old + 1), passed(&got, old)), (None, None, Some(1)));
+    assert!(got.runs.iter().any(|r| r.run_id == big_id(old + 1) && r.notes.iter().any(|n| n.contains("일부 미수집"))));
+    collect_saved(&state, &l, &ids(&got));
+    assert!(!big_exists(&l, old));
+    assert!(big_exists(&l, old + 1) && big_exists(&l, old + 2), "다 읽지 못한 원본은 남긴다");
+    // 전송을 잃고 캐시에서 밀려난 일부 실행도 다시 보낸다.
+    let remote = mainline::remote_id("https://example.com/team/app.git").unwrap();
+    let common = git(&l, &["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    let key = hex::encode(Sha256::digest(format!("{remote}:{common}:archive").as_bytes()));
+    let path = state.0.join("workspace-metrics-v2").join(key).join("runs.json");
+    let mut cache: Cache = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    cache.runs.clear();
+    fs::write(&path, serde_json::to_vec(&cache).unwrap()).unwrap();
+    assert_eq!(passed(&collect_saved(&state, &l, &[big_id(old + 2)]), old + 1), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn runs_with_an_unreadable_report_keep_their_source() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let l = Lab::new();
+    let state = Lab::new();
+    main_repo(&l);
+    let commit = git(&l, &["rev-parse", "HEAD"]);
+    let old = aaa_common::util::now_ms() - 8 * 86_400_000;
+    big_archive(&l, old + 1, &commit, "pt", &[("pt-tests", 0)], 0);
+    big_archive(&l, old, &commit, "pt", &[("pt-tests", 0)], 0);
+    let report = l.0.join(".git/aaa-workspace-runs").join(big_id(old)).join("verification/pt-tests/report.json");
+    fs::set_permissions(&report, fs::Permissions::from_mode(0o000)).unwrap();
+    let got = collect_saved(&state, &l, &[]);
+    assert_eq!((passed(&got, old + 1), passed(&got, old)), (Some(1), None));
+    collect_saved(&state, &l, &ids(&got));
+    assert!(!big_exists(&l, old + 1));
+    assert!(big_exists(&l, old), "읽지 못한 보고의 원본은 남긴다");
+}
+
+#[test]
+fn values_the_host_may_not_have_keep_their_source() {
+    let l = Lab::new();
+    let state = Lab::new();
+    main_repo(&l);
+    let commit = git(&l, &["rev-parse", "HEAD"]);
+    let old = aaa_common::util::now_ms() - 8 * 86_400_000;
+    for i in 0..3 {
+        big_archive(&l, old + i, &commit, "pt", &[("pt-tests", 0)], 0);
+    }
+    let common_run = l.0.join(".git/aaa-workspace-runs").join(big_id(old + 2));
+    let saved = ids(&collect_saved(&state, &l, &[]));
+    assert_eq!(saved.len(), 3);
+    // 옛 agent의 캐시에는 온전히 읽었다는 표시가 없다. 공통 원장은 일부만 읽고 확정할 수 없었다.
+    let remote = mainline::remote_id("https://example.com/team/app.git").unwrap();
+    let common = git(&l, &["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    let key = hex::encode(Sha256::digest(format!("{remote}:{common}:archive").as_bytes()));
+    let path = state.0.join("workspace-metrics-v2").join(key).join("runs.json");
+    let mut cache: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(cache["removable"].as_object().unwrap().len(), 3);
+    cache["removable"].as_object_mut().unwrap().remove(&big_id(old));
+    cache["removable"].as_object_mut().unwrap().remove(&big_id(old + 2));
+    fs::write(common_run.join("metrics.json"), "{}").unwrap();
+    let provenance = version(&common_run.join("provenance.json")).unwrap().0;
+    cache["versions"][big_id(old + 2)] = inputs::fingerprint(&common_run, &provenance).unwrap().into();
+    fs::write(&path, cache.to_string()).unwrap();
+    // 이미 저장된 실행을 보강한 값은 ID 목록만으로 저장을 확인할 수 없다.
+    l.put(
+        &format!(".git/aaa-workspace-runs/{}/e2e.json", big_id(old + 1)),
+        r#"{"status":"passed","reports":[{"scenario":"smoke","duration_ms":30,"status":"passed"}]}"#,
+    );
+    for _ in 0..2 {
+        collect_saved(&state, &l, &saved);
+    }
+    assert!(big_exists(&l, old), "옛 agent가 확정한 상세 보고는 남긴다");
+    assert!(big_exists(&l, old + 1), "보강한 값의 원본은 남긴다");
+    assert!(!big_exists(&l, old + 2));
 }
 
 #[cfg(unix)]
@@ -870,6 +1144,21 @@ fn common_verify_reuses_a_native_writer_without_a_duplicate_run() {
     let command = ["bash", "-c", "exit 0"].map(Into::into);
     assert!(run_common_verify(&l.0, &command).success());
     assert_eq!(collect(&state.0, &l.0, "ws", &[]).unwrap().runs.len(), 2);
+    // 쌓인 기록이 4,096개를 넘어도 새 기록을 남기고 native 원장과 겹치지 않는다.
+    let crowd = l.0.join(".git/aaa-workspace-runs");
+    for i in 0..4097 {
+        fs::create_dir(crowd.join(format!("run-{}-crowd", 1_700_000_000_000u64 + i))).unwrap();
+    }
+    let count = || archive::run_dirs(&crowd).unwrap().len();
+    assert_eq!(count(), 4099);
+    assert!(run_common_verify(&l.0, &command).success());
+    assert_eq!(count(), 4100, "공통 원장 하나를 더 남긴다");
+    assert_eq!(run_common_verify(&l.0, &[]).code(), Some(7));
+    assert_eq!(count(), 4101, "native 원장이 있으면 공통 원장을 더하지 않는다");
+    assert_eq!(collect(&state.0, &l.0, "ws", &[]).unwrap().runs.len(), 4);
+    for i in 0..4097 {
+        fs::remove_dir(crowd.join(format!("run-{}-crowd", 1_700_000_000_000u64 + i))).unwrap();
+    }
     // writer가 종료 폴더만 만들고 요약을 망가뜨렸으면 공통 수집으로 보완한다.
     let command = [
         "bash",
@@ -878,6 +1167,6 @@ fn common_verify_reuses_a_native_writer_without_a_duplicate_run() {
     ].map(Into::into);
     assert_eq!(run_common_verify(&l.0, &command).code(), Some(7));
     let got = collect(&state.0, &l.0, "ws", &[]).unwrap();
-    assert_eq!(got.runs.len(), 3);
+    assert_eq!(got.runs.len(), 5);
     assert!(got.runs.iter().any(|r| r.source.starts_with("aaa-verify ") && r.outcome == "failed"));
 }
