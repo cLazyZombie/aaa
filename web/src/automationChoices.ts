@@ -141,7 +141,7 @@ export function flowOf(form: Form): Flow | null {
       if (str(a.title)) what.notes.push(`「${a.title}」`);
       what.notes.push(a.reuse === "open" ? "열린 thread에 이어 보냄" : "사건마다 새 thread");
       if (a.reuse === "open" && a.memory === true) what.notes.push("규칙 기억 씀");
-      if (a.reuse === "open" && str(a.close_idle)) what.notes.push(`조용하면 ${span(a.close_idle)} 뒤 끝냄`);
+      if (str(a.close_idle)) what.notes.push(`조용하면 ${span(a.close_idle)} 뒤 끝냄`);
       if (a.reports === true) what.notes.push("사건 thread 보고 붙임");
       where.rows.push({ label: "모델", chips: list(a.profiles), kind: "profile", empty: a.project_profile ? "자동" : "없음" });
       where.rows.push({ label: "머신", chips: list(a.machines), kind: "machine", empty: "자동" });

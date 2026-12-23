@@ -465,3 +465,116 @@ fn automation_spread_starts_one_thread_per_design_repo() {
     repos.sort();
     assert_eq!(repos, ["repo", "tool"], "{runs}");
 }
+
+/// 저장소를 펼친 자동화의 thread가 끝나면 저마다 저절로 닫힌다. 실제 worktree에 남은 파일과 main에 없는 커밋은 잃지 않고,
+/// 동시 상한에 걸린 다음 차례는 앞 thread가 닫힌 저장소에서 이어 뜬다. 판정 시계만 움직이고 자지 않는다.
+#[test]
+fn automation_close_idle_closes_each_spread_thread_and_keeps_unmerged_work() {
+    let (w, env) = world_files("", Some(BRIEF_SETTLE_MS), true, |_| Vec::new());
+    // 저장소 이름대로 흔적을 남기고 완료 보고를 쓴 뒤, 시험이 깨우지 않아도 입력 상자로 돌아가 쉬는 Claude 화면
+    let trust = CLAUDE_AGENT.lines().find(|l| l.starts_with("menu ' Quick safety check")).unwrap();
+    let brief = CLAUDE_AGENT.split_once("    *brief.md*)\n").unwrap().1.split_once(" ;;\n").unwrap().0;
+    let work = r#"      dir=$(dirname "$(printf '%s' "$line" | sed 's/를 읽고.*//')")
+      spin
+      case "$PWD" in
+        */commit/*) echo change > change.txt && git add change.txt && git -c user.name=t -c user.email=t@example.com commit -qm change ;;
+        */dirty/*) echo dirty > dirty.txt ;;
+      esac
+      case "$PWD" in
+        */noreport/*) ;;
+        *) printf '[완료] 특별한 일 없음\n\n## Next\n' > "$dir/report.md.tmp" && mv "$dir/report.md.tmp" "$dir/report.md" ;;
+      esac
+      unspin; prompt; continue"#;
+    let script = CLAUDE_AGENT.replace(trust, "pick='Yes, I trust this folder'").replace(brief, work);
+    std::fs::write(w.scripts.join("claude.sh"), script).unwrap();
+    let w = world_start(w, env);
+    w.h.in_terminal(&["safety", "set", "start_threads", "auto"], &[("[y/N]", "y")], T);
+    let names = ["clean", "commit", "dirty", "noreport"];
+    for name in names {
+        let clone = w.lab.root.join(name);
+        git(&w.lab.root, &["clone", "-q", path_str(&w.lab.root.join("origin.git")), path_str(&clone)]);
+        git(&clone, &["config", "protocol.https.allow", "never"]);
+        w.h.ok(&["project", "set", "demo", "repos.add", &format!("{}@labA", path_str(&clone))]);
+    }
+    let file = w.projects.join("demo/project.toml");
+    let text = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("machine = \"labA\"\n", "machine = \"labA\"\ndesign = \"docs\"\n");
+    assert_eq!(text.matches("design = ").count(), names.len(), "{text}");
+    std::fs::write(&file, text).unwrap();
+    let dir = w.projects.join("demo/automations");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("check.toml"),
+        "schema = 2\ntitle = \"점검\"\n[trigger]\nkind = \"schedule\"\ndaily = \"05:00\"\n[action]\nkind = \"thread\"\ntitle = \"{repo}\"\nrepos = \"design\"\nprofiles = [\"claude\"]\nmachines = [\"labA\"]\ntext = \"{repo} 마무리\"\nclose_idle = \"10m\"\n",
+    )
+    .unwrap();
+    let rule = wait_for("자동화 승인 범위", T, || {
+        w.h.ok(&["routine", "list", "demo"])["routines"]
+            .as_array()?
+            .iter()
+            .find(|r| r["name"] == "check" && r["start_approval_sha256"].is_string())
+            .cloned()
+    });
+    w.h.in_terminal(&["automation", "approve", "check", rule["start_approval_sha256"].as_str().unwrap()], &[], T);
+    w.h.ok(&["automation", "run", "check"]);
+    let events = wait_for("저장소마다 시작", T, || {
+        w.h.ticks(1);
+        let events = automatic(&w);
+        (events.len() == names.len()).then_some(events)
+    });
+    let first: std::collections::BTreeMap<String, Value> = events
+        .iter()
+        .map(|e| {
+            let shown = w.wait_show("끝난 턴", e["thread"].as_str().unwrap(), |v| {
+                v["agent"]["activity"] == "idle" && (v["title"] == "noreport" || v["report_hash"].is_string())
+            });
+            (shown["title"].as_str().unwrap().to_string(), shown)
+        })
+        .collect();
+    assert_eq!(first.keys().map(String::as_str).collect::<Vec<_>>(), names);
+    let id = |name: &str| first[name]["id"].as_str().unwrap().to_string();
+    let cwd = |name: &str| PathBuf::from(first[name]["cwd"].as_str().unwrap());
+    let branch = |name: &str| first[name]["branch"].as_str().unwrap().to_string();
+    let head = git(&cwd("commit"), &["rev-parse", "HEAD"]);
+
+    // 다음 차례는 저장소마다 앞 thread를 기다린다. 쉬는 시간이 지나기 전에는 아무것도 닫지 않는다.
+    w.h.ok(&["automation", "run", "check"]);
+    w.h.ticks(2);
+    assert_eq!(automatic(&w).len(), names.len());
+    for name in names {
+        assert_eq!(w.show(&id(name))["status"], "open", "{name}");
+    }
+    std::fs::write(w.h.cfg.join("automation-clock"), (lab::now_ms() + 600_000).to_string()).unwrap();
+    w.h.ticks(1);
+    for name in ["clean", "commit", "dirty"] {
+        w.wait_show(name, &id(name), |v| v["status"] == "resolved");
+    }
+    let next = wait_for("닫힌 저장소의 다음 차례", T, || {
+        w.h.ticks(1);
+        let events = automatic(&w);
+        (events.len() == names.len() + 3).then_some(events)
+    });
+    let mut again: Vec<_> = next
+        .iter()
+        .filter_map(|e| e["thread"].as_str())
+        .filter(|t| !names.iter().any(|name| id(name) == *t))
+        .map(|t| w.show(t)["title"].as_str().unwrap().to_string())
+        .collect();
+    again.sort();
+    assert_eq!(again, ["clean", "commit", "dirty"]);
+    assert_eq!(w.show(&id("noreport"))["status"], "open", "보고가 없으면 열어 둔다");
+
+    // resolve의 보존 규칙 그대로다.
+    let kept = |name: &str| {
+        let refs = git(
+            &w.lab.root.join(name),
+            &["for-each-ref", "--format=%(objectname)", &format!("refs/heads/{}", branch(name))],
+        );
+        (cwd(name).exists(), refs)
+    };
+    assert_eq!(kept("clean"), (false, String::new()), "남길 것이 없으면 정리한다");
+    assert_eq!(kept("commit"), (false, head), "main에 없는 커밋은 branch로 남는다");
+    assert_eq!(std::fs::read_to_string(cwd("dirty").join("dirty.txt")).unwrap(), "dirty\n");
+    assert!(!kept("dirty").1.is_empty());
+}

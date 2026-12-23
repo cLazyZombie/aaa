@@ -47,7 +47,8 @@ describe("설정 보기 흐름 카드", () => {
     assert.deepEqual(f.limits, ["5시간 창 5% 아래면 쉼", "주간 10% 아래면 쉼", "동시 1", "하루 1번"]);
   });
   it("기획 저장소 펼치기는 저장소 칸에 「기획 폴더가 있는 저장소마다」, 동시 상한은 저장소마다로 보인다", () => {
-    const f = flowOf({ on: { schedule: { daily: "05:00" } }, do: { start: { title: "{repo} 기획", profiles: ["opus-high"], repos: "design" } }, limits: {} });
+    const f = flowOf({ on: { schedule: { daily: "05:00" } }, do: { start: { title: "{repo} 기획", profiles: ["opus-high"], repos: "design", close_idle: "10m" } }, limits: {} });
+    assert.deepEqual(f.what.notes, ["「{repo} 기획」", "사건마다 새 thread", "조용하면 10분 뒤 끝냄"]);
     assert.deepEqual(f.where.rows.at(-1).chips, ["기획 폴더가 있는 저장소마다"]);
     assert.ok(f.limits.includes("저장소마다 동시 1"), f.limits.join(","));
   });

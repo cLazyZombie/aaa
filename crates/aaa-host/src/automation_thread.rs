@@ -37,6 +37,8 @@ pub(crate) struct Run {
     pub trigger: Option<String>,
     pub memory: bool,
     pub close_idle_ms: Option<u64>,
+    /// 차례마다 새로 띄운 thread다(`reuse = "new"`). 규칙에 쌓인 다음 입력은 이 thread로 오지 않는다. 옛 기록은 false다.
+    pub fresh: bool,
     pub last_input_ms: u64,
     pub report_at_input: Option<String>,
     pub first_input: Option<(String, String)>,
@@ -59,6 +61,7 @@ impl Run {
                     })
                     .ok()
             }),
+            fresh: a.reuse == crate::automation::Reuse::New,
             last_input_ms: now,
             inbox_pending: true,
             ..Self::default()
@@ -186,7 +189,8 @@ pub(crate) fn close_at(
     let (a, since) = activity?;
     if r.status != ThreadStatus::Open
         || run.inbox_pending
-        || !crate::report_mark::done(marker)
+        // `[알림]`도 끝난 보고지만 새 결함을 사람이 볼 때까지 열어 둔다
+        || marker != Some("[완료]")
         || a != AgentActivity::Idle
         || pending
     {
@@ -493,14 +497,37 @@ impl Host {
         Ok(())
     }
     pub(crate) fn automation_close_at(&self, r: &ThreadRec) -> Option<u64> {
-        let a = r.pane.as_deref().and_then(|p| self.pane_agent(p));
-        close_at(
-            r,
-            self.report_marker(r),
-            a.map(|a| (a.activity, a.since_ms)),
-            self.automation_message_pending(&r.project, &r.id)
-                || r.automation.as_deref().is_some_and(|name| self.automation_rule_pending(&r.project, name)),
-        )
+        let run = r.automation_run.as_ref().filter(|run| run.close_idle_ms.is_some())?;
+        let report = self.verified_report(r)?;
+        let a = r.pane.as_deref().and_then(|p| self.pane_agent(p)).map(|a| (a.activity, a.since_ms));
+        let marker = crate::report_mark::marker(&report);
+        // 값싼 판정을 먼저 한다. 큐·질문은 닫을 수 있는 thread에서만 읽는다.
+        close_at(r, marker, a, false)?;
+        // 새 thread 규칙의 다음 입력은 다른 thread를 띄운다. 그것을 기다리면 동시 상한에 걸린 다음 차례와 서로 막는다.
+        let pending = self.automation_message_pending(&r.project, &r.id)
+            || !run.fresh && r.automation.as_deref().is_some_and(|name| self.automation_rule_pending(&r.project, name))
+            || self.automation_unsettled(r, &report);
+        close_at(r, marker, a, pending)
+    }
+    /// 답하지 않은 질문·요청이나 아직 처리하지 않은 말이 있나. 읽지 못하면 있는 것으로 보고 열어 둔다.
+    fn automation_unsettled(&self, r: &ThreadRec, report: &str) -> bool {
+        // 회수를 마치지 못했거나 거부한 새 판이 있으면 지금 `[완료]`는 마지막 말이 아니다
+        if r.pending_report_hash.is_some() || r.rejected_question_report_hash.is_some() || r.report_source_missing {
+            return true;
+        }
+        if crate::report_mark::notable(report)
+            || r.question_warning.is_some()
+            || !r.questions.is_empty() && r.question_answer.is_none()
+            || r.pane.as_deref().is_some_and(|pane| self.open_question_of(pane).is_some())
+        {
+            return true;
+        }
+        let since = r.report_changed_ms.unwrap_or_default();
+        self.db
+            .thread_input_unsettled(&r.project, &r.id, since)
+            .and_then(|input| Ok(input || self.db.thread_request_open(&r.project, &r.id)?))
+            .inspect_err(|error| aaa_common::diagnostic::observe(error, "질문·입력을 읽지 못해 자동으로 끝내지 않는다"))
+            .unwrap_or(true)
     }
     pub(crate) async fn automation_close_pass(self: &Arc<Self>, p: &str) {
         for rec in self.open_threads(p) {
@@ -660,7 +687,7 @@ mod tests {
                                     ..Default::default()
                                 });
                                 let due = close_at(&r, Some(marker), Some((activity, 110)), pending);
-                                let expected = matches!(marker, "[완료]" | "[알림]")
+                                let expected = marker == "[완료]"
                                     && report > 100
                                     && activity == AgentActivity::Idle
                                     && !pending

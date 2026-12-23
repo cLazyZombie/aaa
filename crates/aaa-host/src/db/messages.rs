@@ -109,6 +109,28 @@ impl Db {
         Ok(rows)
     }
 
+    /// 이 thread에 보낸 말 가운데 전달하지 못했거나 `since_ms`(마지막 보고) 뒤에 보낸 것이 있나. 철회한 말은 세지 않는다.
+    pub(crate) fn thread_input_unsettled(&self, project: &str, thread: &str, since_ms: u64) -> Result<bool> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE project=?1 AND thread=?2 AND state<>'message_withdrawn'
+               AND (state NOT IN ('accepted','unknown') OR created_at>=?3))",
+            params![project, thread, since_ms],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// 이 thread가 coordinator에게 보낸 요청 post 가운데 아직 끝내지 않은 것이 있나
+    pub(crate) fn thread_request_open(&self, project: &str, thread: &str) -> Result<bool> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM inbox WHERE project=?1 AND done=0 AND kind='post' AND subject=?2
+               AND event IN ('post request','post request for user'))",
+            params![project, thread],
+            |r| r.get(0),
+        )?)
+    }
+
     #[cfg(test)]
     pub(crate) fn pending_answers(&self, project: &str) -> Result<Vec<String>> {
         let c = self.conn.lock().unwrap();

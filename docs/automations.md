@@ -230,7 +230,7 @@ brief_file = "automations/design-refresh.brief.md"
 ```
 
 - 머신: `machines`가 있으면 그 목록에서 그 저장소를 등록한 머신만 후보로 삼아 `machine_pick`으로 고른다. 저장소가 없는 머신은 오류가 아니라 그 저장소의 후보가 아닐 뿐이다. 비우면 그 저장소 workspace 자동 배정을 허용한 머신에서 고른다.
-- `repo`·`reuse = "open"`(그래서 memory·close_idle)과 함께 쓰지 않는다.
+- `repo`·`reuse = "open"`(그래서 memory)과 함께 쓰지 않는다. `close_idle`은 쓸 수 있고 저장소마다 자기 thread만 따로 끝낸다.
 - 저장소마다 따로: 입력 id는 `<차례>#<저장소>`이고 시작 key·영수증·실행 기록(`aaa automation runs`의 저장소 칸, 웹 실행 원장)·기다림 까닭이 저장소마다 갈린다. `max_running`은 저장소마다 센다(기본 1이면 저장소마다 하나). 일정 차례 합치기도 저장소마다 한다. 한 저장소가 머신·상한·승인을 기다려도 다른 저장소는 먼저 띄운다.
 - 규칙 전체로 세는 것: `max_per_day`·`min_gap`·`batch`·사용량 문턱·`max_auto_threads`. 펼친 thread 하나가 하루 횟수 하나다.
 - 기획 저장소가 없으면 thread를 띄우지 않고 그 차례를 「기획 폴더가 있는 저장소 없음」 건너뜀으로 적는다. 「지금 실행」은 거부한다.
@@ -260,7 +260,7 @@ PR 사건 조회와 자동화는 폐지됐다. 기존 PR 규칙은 목록·실�
 ## 열린 thread에 이어 보내기·기억·짧은 끝내기(A2)
 
 `do.start.reuse = "open"`이면 같은 규칙이 만든 가장 최근 Starting/Open thread로 입력을 모은다. 기본 `new`는 사건마다 새 thread다.
-`memory = true`, `close_idle = "30m"`, `reports = true`를 선택할 수 있다. memory·close_idle는 open에서만 받으며 reports는 승인 범위 hash를 바꾸지 않는다.
+`memory = true`, `close_idle = "30m"`, `reports = true`를 선택할 수 있다. memory는 open에서만 받고 close_idle은 new·open·저장소 펼치기(`repos`) 모두 받는다. 네 설정(reuse·memory·close_idle·reports)은 승인 범위 hash를 바꾸지 않아 고쳐도 다시 승인하지 않는다.
 Claude·Codex profile 모두 open을 지원한다. `memory=true` 자동화에만 공통 `SessionStart` hook이 작업 폴더의
 `brief.md`와 `memory/memory.md`를 지금 파일에서 다시 읽도록 안내한다. 압축(`source=compact`)·재개(`resume`)와
 새 시작에도 같은 기억 규칙(4KiB 요약·history·processed.txt)을 돌려준다. 기억 본문은 hook에 복사하지 않으므로
@@ -292,8 +292,16 @@ propose는 새 thread 만들기만 제안으로 바꾸며, 열린 thread에 이�
 보고 사본과 resolve 전 마지막 사본 때 되가져온다. processed.txt도 보존한다. 이동은 기존 상태 전송의 8MiB·1000개 한도와 hash·symlink 검사를 쓴다.
 memory.md가 64KiB를 넘거나 끝내기까지 바뀌지 않으면 inbox에 한 번 알린다. 웹 상세의 「기억」은 읽기만 한다.
 
-close_idle는 마지막 입력 뒤 새로 쓴 `[완료]`, agent의 Idle, 빈 내구 큐, 빈 미처리 inbox를 모두 확인한다.
-보고 묶음이 검토/쉼인지는 판정에 쓰지 않는다. 입력 전 보고 hash도 대조하여 늦게 회수한 옛 완료로 끝내지 않는다.
+close_idle은 아래를 모두 만족한 채 적은 시간이 지나면 resolve와 같은 길로 끝낸다.
+
+- 첫 줄이 마지막 입력 뒤 새로 쓴 `[완료]`다. `[알림]`·`[결정 필요]`·`[병합 준비됨]` 같은 다른 표지와 시작 실패는 열어 둔다. 입력 전 보고 hash도 대조하여 늦게 회수한 옛 완료로 끝내지 않는다.
+- agent가 Idle이다. 보고 묶음이 검토/쉼인지는 판정에 쓰지 않는다.
+- 답하지 않은 질문 카드·확인창·보고의 `## Questions`와, coordinator에게 보낸 끝나지 않은 요청 post가 없다.
+- 전달을 기다리거나 보류한 말, 보고 뒤에 보낸 말, 미처리 inbox 파일, 이 thread로 갈 자동화 입력이 없다.
+  `reuse = "open"`은 규칙의 내구 큐가 비어야 한다. 매번 새 thread인 규칙의 다음 차례는 새 thread로 가므로 기다리지 않는다(기다리면 동시 상한에 걸린 다음 차례와 서로 막는다).
+
+마지막 사본을 받은 뒤 같은 조건을 한 번 더 보고, 그사이 새 보고나 입력이 왔으면 끝내지 않는다. 커밋하지 않은 파일이 있는 worktree와 main에 없는 커밋이 있는 branch는 손으로 끝낼 때처럼 남긴다.
+`close_idle`은 thread를 띄울 때 기록한다. 설정을 더하기 전에 연 thread에는 적용하지 않는다.
 자동화 `[완료]`는 저절로 확인하고 inbox 한 줄만 남긴다. 웹/푸시 완료 알림을 내지 않으며, 확인 필요 보고는 기존 알림을 유지한다.
 「열림」 칩 옆 끝남 예정은 보고·활동·처리 상태 사건에 따라 바뀐다.
 

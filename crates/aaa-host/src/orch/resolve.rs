@@ -89,6 +89,13 @@ impl Host {
         if matches!(why, ResolveWhy::Manual) {
             crate::followups::check_cli_resolve(&rec, actor)?;
         }
+        // 마지막 사본을 받는 사이 새 보고·질문·입력이 왔으면 자동화의 짧은 끝내기를 거둔다. 다음 셈이 다시 본다.
+        if matches!(why, ResolveWhy::Auto { days: None })
+            && rec.status != ThreadStatus::Resolved
+            && self.automation_close_at(&rec).is_none_or(|at| crate::automation_thread::now_ms() < at)
+        {
+            return Err(err(ErrorCode::Conflict, "마지막 사본을 받는 사이 새 보고나 입력이 와 끝내지 않는다"));
+        }
         let artifact_scan = self.machine_feature(&rec.machine_id, aaa_proto::ARTIFACT_FEATURE);
         let rec = self.update_rec(project, id, |r| {
             if collect_last && r.pending_report_hash.is_some() {

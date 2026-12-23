@@ -193,12 +193,16 @@ impl Lab {
                         }
                         AgentResponse::Relaunch(launch)
                     }
-                    AgentRequest::ReportCollect { .. } => AgentResponse::Report(ReportSnapshot {
-                        hash: sha(""),
-                        report: B64(vec![]),
-                        files: vec![],
-                        skipped: vec![],
-                    }),
+                    AgentRequest::ReportCollect { work_dir, .. } => {
+                        let report = std::fs::read_to_string(std::path::Path::new(&work_dir).join("report.md"))
+                            .unwrap_or_default();
+                        AgentResponse::Report(ReportSnapshot {
+                            hash: sha(&report),
+                            report: B64(report.into_bytes()),
+                            files: vec![],
+                            skipped: vec![],
+                        })
+                    }
                     AgentRequest::RunCommand { .. } => AgentResponse::CommandRan(CommandRan {
                         exit_code: Some(0),
                         timed_out: false,
@@ -1744,4 +1748,125 @@ async fn spread_start_failure_does_not_block_other_repos() {
     sql.execute_batch("DROP TRIGGER reject_app").unwrap();
     l.h.automation_drain_at("demo", &r, util::now_ms()).await.unwrap();
     assert!(started("schedule:1#app").is_some(), "실패한 저장소도 입력을 보존해 다시 띄운다");
+}
+
+/// 짧은 끝내기의 실제 근거(보고 사본·질문·보낸 말·요청 post·규칙 큐)를 하나씩 넣고 뺀다. 판정표는 `close_at`의 유닛 시험에 있다.
+/// 결함 되심기: 새 thread 규칙에서도 규칙 큐를 보면 「다음 차례」 단언이, 보낸 말·요청을 보지 않으면 각 단언이 실패한다.
+#[tokio::test]
+async fn close_idle_waits_for_people_and_input_but_not_for_the_next_occurrence() {
+    let l = auto_lab();
+    let _agent = l.fake(vec!["work_files.v1".into()]).await;
+    let _other = l.fake_on("b", "mac-b", vec![]).await;
+    // 짧은 끝내기를 더하거나 바꿔도 사람이 승인한 시작 범위는 그대로다.
+    for extra in ["", "repos='design'"] {
+        let before = rule(&l, extra);
+        approve(&l, &before);
+        let after = rule(&l, &format!("{extra}\nclose_idle='10m'"));
+        let approval = l.h.automation_start_approval("demo", &after).unwrap();
+        assert_eq!(approval, l.h.automation_start_approval("demo", &before).unwrap(), "{extra}");
+        assert!(approval.unwrap().1, "다시 승인하지 않는다: {extra}");
+    }
+    let r = rule(&l, "close_idle='10m'");
+    approve(&l, &r);
+    let Action::Start(a) = &r.action else { panic!() };
+    let id = seed(&l, "m", &[]).id;
+    let work = l.root.join("work/.aaa/demo-close");
+    std::fs::create_dir_all(&work).unwrap();
+    l.h.on_session("m", info("s1"), false);
+    l.h.update_rec("demo", &id, |t| {
+        t.automation = Some("check".into());
+        t.pane = Some("s1".into());
+        t.work_dir = Some(work.to_string_lossy().into());
+        t.automation_run =
+            Some(crate::automation_thread::Run { inbox_pending: false, ..crate::automation_thread::Run::new(a, 1) });
+    })
+    .unwrap();
+    let harness = |kind: &str| {
+        let event = serde_json::json!({"session":"s1","harness":"claude","kind":kind,"at_ms":util::now_ms()});
+        l.h.on_harness("m", serde_json::from_value(event).unwrap());
+    };
+    harness("idle");
+    let closing = || l.h.automation_close_at(&l.h.load("demo", &id).unwrap()).is_some();
+    let report = async |text: &str| {
+        std::fs::write(work.join("report.md"), text).unwrap();
+        l.h.collect("demo", &id, true).await.unwrap();
+    };
+    for open in ["[알림] 새 결함\n", "[병합 준비됨] 착지 대기\n", "[진행 중] 확인 중\n"] {
+        report(open).await;
+        assert!(!closing(), "{open}");
+    }
+    report("[완료] 정상\n\n## Questions\n### 1. 고르기\n- A 하나\n- B 둘\n").await;
+    assert!(!closing(), "완료 표지여도 질문이 있으면 열어 둔다");
+    // 미답 카드가 있는 동안에는, 카드를 빠뜨린 완료 보고도 거부되어 닫히지 않는다. 카드를 거둔 완료 보고는 닫는다.
+    report("[결정 필요] 질문 1개\n\n## Questions\n### 1. 고르기\n- A 하나\n- B 둘\n").await;
+    assert!(!closing(), "미답 카드");
+    std::fs::write(work.join("report.md"), "[완료] 카드 누락\n").unwrap();
+    assert_eq!(l.h.collect("demo", &id, true).await.unwrap_err().code, ErrorCode::Conflict);
+    assert!(!closing(), "거부한 완료 보고");
+    let question = l.h.load("demo", &id).unwrap().questions[0].id.clone().unwrap();
+    // 거부를 알리는 말이 agent를 깨웠다. 고쳐 쓴 보고 뒤에 다시 쉰다.
+    report(&format!("[완료] 정상\n\n## 질문 철회\n- {question}\n")).await;
+    harness("idle");
+    assert!(closing());
+
+    // 전달하지 못한 말과 보고 뒤에 보낸 말은 처리할 입력이다. 보고 앞에 전달한 말·철회한 말은 아니다.
+    let put = |state: &str, at: u64| {
+        let message = MessageView {
+            id: format!("m-{state}-{at}"),
+            project: "demo".into(),
+            thread: id.clone(),
+            mode: MessageMode::Queue,
+            state: DeliveryState::Queued,
+            input: None,
+            text: "더 볼 것".into(),
+            created_at_ms: at,
+        };
+        l.h.db.insert_queued_message(&message, false).unwrap();
+        let mark = |state: &str| {
+            l.h.db
+                .rec_put("messages", &message.id, state, &serde_json::to_string(&message).unwrap(), ("demo", &id))
+                .unwrap()
+        };
+        mark(state);
+        let closing = closing();
+        mark("message_withdrawn");
+        closing
+    };
+    for state in ["queued", "message_waiting", "message_held", "answer_waiting", "answer_restart", "answer_held"] {
+        assert!(!put(state, 1), "{state}");
+    }
+    assert!(put("accepted", 1));
+    assert!(!put("accepted", util::now_ms() + 1), "보고 뒤에 보낸 말");
+    assert!(put("message_withdrawn", util::now_ms() + 1));
+
+    // coordinator에게 보낸 요청은 끝낼 때까지 답을 기다린다. 알림 post는 기다리지 않는다.
+    for (event, waits) in [("post request", true), ("post request for user", true), ("post notice", false)] {
+        l.h.inbox_add("demo", "post", &id, event, "확인 요청");
+        assert_eq!(closing(), !waits, "{event}");
+        l.h.inbox_finish_where("demo", |i| i.subject == id);
+        assert!(closing(), "{event} 처리 뒤");
+    }
+    harness("working");
+    assert!(!closing());
+    harness("idle");
+    assert!(closing());
+
+    // 다음 차례는 이 thread가 끝나야 뜬다. 서로 기다리지 않는다. 옛 기록(표지 없음)은 예전처럼 규칙 큐를 본다.
+    l.h.automation_submit("demo", &r, "next", String::new(), None).unwrap();
+    l.h.automation_drain_at("demo", &r, util::now_ms()).await.unwrap();
+    assert!(l.h.automation_rule_pending("demo", "check"));
+    assert!(closing(), "다음 차례");
+    let fresh = |on: bool| l.h.update_rec("demo", &id, |t| t.automation_run.as_mut().unwrap().fresh = on).unwrap();
+    fresh(false);
+    assert!(!closing());
+    fresh(true);
+
+    // 마지막 사본에서 처음 본 보고가 결정을 요구하면 끝내지 않는다.
+    l.h.update_rec("demo", &id, |t| t.automation_run.as_mut().unwrap().close_idle_ms = Some(0)).unwrap();
+    std::fs::write(work.join("report.md"), "[알림] 새 결함\n").unwrap();
+    assert!(closing(), "아직 회수하지 않은 보고");
+    l.h.automation_close_pass("demo").await;
+    let kept = l.h.load("demo", &id).unwrap();
+    assert_eq!((kept.status, kept.resolve_pending.is_none()), (ThreadStatus::Open, true));
+    assert_eq!(kept.report_hash.as_deref(), Some(sha("[알림] 새 결함\n").as_str()));
 }

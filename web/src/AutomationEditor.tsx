@@ -121,11 +121,9 @@ function ActionFields({ form, update, choices }: { form: Form; update: (f: Form)
     case "message": return <Text label="받는 thread" value={a.thread} onChange={(v) => set("thread", v)} placeholder="owner 또는 t-0123" testid="automation-form-thread" />;
     case "start": return <>
       <Text label="thread 제목" value={a.title} onChange={(v) => set("title", v)} hint="{date}·{machine}·{repo}·{repo_path}를 채운다" testid="automation-form-start-title" />
-      {a.repos !== "design" && <Field label="열린 thread"><select className="input" value={a.reuse === "open" ? "open" : "new"} onChange={(e) => update(e.target.value === "open" ? setField(form, "do", "reuse", "open") : setField(setField(setField(form, "do", "reuse", "new"), "do", "memory", null), "do", "close_idle", null))}><option value="new">사건마다 새 thread</option><option value="open">같은 규칙의 열린 thread에 이어 보낸다</option></select></Field>}
-      {a.reuse === "open" && <>
-        <Toggle label="규칙 기억(memory) 쓰기" value={a.memory} onChange={(v) => set("memory", v)} />
-        <Text label="조용하면 끝내기" value={a.close_idle} onChange={(v) => set("close_idle", v)} placeholder="예: 30m" />
-      </>}
+      {a.repos !== "design" && <Field label="열린 thread"><select className="input" value={a.reuse === "open" ? "open" : "new"} onChange={(e) => update(e.target.value === "open" ? setField(form, "do", "reuse", "open") : setField(setField(form, "do", "reuse", "new"), "do", "memory", null))}><option value="new">사건마다 새 thread</option><option value="open">같은 규칙의 열린 thread에 이어 보낸다</option></select></Field>}
+      {a.reuse === "open" && <Toggle label="규칙 기억(memory) 쓰기" value={a.memory} onChange={(v) => set("memory", v)} />}
+      <Text label="조용하면 끝내기" value={a.close_idle} onChange={(v) => set("close_idle", v)} placeholder="예: 30m" testid="automation-form-close-idle" />
       <Toggle label="사건 thread의 보고를 붙인다" value={a.reports} onChange={(v) => set("reports", v)} />
     </>;
     case "deploy": return null;
