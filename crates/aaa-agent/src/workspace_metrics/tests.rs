@@ -754,6 +754,98 @@ fn archive_recollects_detail_changes_without_new_ids_or_losing_confirmed_results
     assert!(conflict.notes.iter().any(|note| note.contains("종료 시각 불일치")));
 }
 
+#[test]
+fn crowded_archive_still_reads_the_newest_run_first() {
+    let l = Lab::new();
+    let state = Lab::new();
+    main_repo(&l);
+    let commit = git(&l, &["rev-parse", "HEAD"]);
+    let store = l.0.join(".git/aaa-workspace-runs");
+    for i in 0..4097 {
+        fs::create_dir_all(store.join(format!("run-{}-crowd", 1_700_000_000_000u64 + i))).unwrap();
+    }
+    archive_fixture(&l, "1700000009999-newest", &commit, "succeeded");
+    let dirs = archive::run_dirs(&store).unwrap();
+    assert_eq!(dirs.len(), 4098);
+    assert_eq!(dirs[0], (Some(1_700_000_009_999), store.join("run-1700000009999-newest")));
+    assert_eq!(dirs[4097].0, Some(1_700_000_000_000));
+    let got = collect(&state.0, &l.0, "ws", &[]).unwrap();
+    assert_eq!(got.runs.iter().map(|r| r.run_id.as_str()).collect::<Vec<_>>(), ["run-1700000009999-newest"]);
+    assert!(got.notes.iter().any(|n| n.contains("최신 4096개만")));
+}
+
+#[test]
+fn only_settled_old_runs_are_removed_after_they_were_reported() {
+    let l = Lab::new();
+    let state = Lab::new();
+    main_repo(&l);
+    let main = git(&l, &["rev-parse", "HEAD"]);
+    git(&l, &["checkout", "-qb", "thread"]);
+    l.put("src/app.ts", "export const n = 9;\n");
+    git(&l, &["commit", "-qam", "not landed"]);
+    let pending = git(&l, &["rev-parse", "HEAD"]);
+    let now = aaa_common::util::now_ms();
+    let day = 86_400_000;
+    let name = |days: u64, label: &str| format!("{}-{label}", now - days * day);
+    let old = name(8, "old");
+    let recent = name(6, "recent");
+    let waiting = name(30, "waiting");
+    let broken = name(30, "broken");
+    archive_fixture(&l, &old, &main, "succeeded");
+    archive_fixture(&l, &recent, &main, "succeeded");
+    archive_fixture(&l, &waiting, &pending, "succeeded");
+    archive_fixture(&l, &broken, &main, "succeeded");
+    archive_fixture(&l, "unnamed", &main, "succeeded");
+    l.put(&format!(".git/aaa-workspace-runs/run-{broken}/workspace-summary.tsv"), "broken");
+    let staging = format!(".writing-run-{}", name(30, "staging"));
+    l.put(&format!(".git/aaa-workspace-runs/{staging}/metrics.json"), "{}");
+    let left = format!(".pruning-run-{}", name(30, "left"));
+    l.put(&format!(".git/aaa-workspace-runs/{left}/metrics.json"), "{}");
+    let exists = |name: &str| l.0.join(".git/aaa-workspace-runs").join(name).exists();
+
+    let first = collect(&state.0, &l.0, "ws", &[]).unwrap();
+    assert_eq!(first.runs.len(), 3);
+    assert!(exists(&format!("run-{old}")), "처음 확정한 회수에서는 아직 지우지 않는다");
+    assert!(!exists(&left), "중간에 멈춘 정리는 이어서 끝낸다");
+
+    let second = collect(&state.0, &l.0, "ws", &[]).unwrap();
+    assert!(!exists(&format!("run-{old}")));
+    for name in [&recent, &waiting, &broken, "unnamed"] {
+        assert!(exists(&format!("run-{name}")), "{name}");
+    }
+    assert!(exists(&staging), "쓰고 있는 기록은 지우지 않는다");
+    assert_eq!(second.runs, first.runs, "원본을 지워도 집계는 그대로다");
+    let third = collect(&state.0, &l.0, "ws", &[]).unwrap();
+    assert_eq!(third.runs, first.runs);
+    // 오래 기다린 기록도 착지하면 집계된다.
+    git(&l, &["update-ref", "refs/remotes/origin/main", &pending]);
+    assert_eq!(collect(&state.0, &l.0, "ws", &[]).unwrap().runs.len(), 4);
+}
+
+#[test]
+fn late_landing_is_sent_even_when_newer_runs_fill_the_limit() {
+    let l = Lab::new();
+    let state = Lab::new();
+    main_repo(&l);
+    let commit = git(&l, &["rev-parse", "HEAD"]);
+    let remote = mainline::remote_id("https://example.com/team/app.git").unwrap();
+    let common = git(&l, &["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    let key = hex::encode(Sha256::digest(format!("{remote}:{common}:archive").as_bytes()));
+    let store = state.0.join("workspace-metrics-v2").join(key);
+    fs::create_dir_all(&store).unwrap();
+    let mut cache = Cache::default();
+    for i in 0..256u64 {
+        let id = format!("newer-{i}");
+        let run = MetricRun { run_id: id.clone(), observed_at_ms: 1_700_000_000_000 + i, ..Default::default() };
+        cache.runs.insert(id, run);
+    }
+    fs::write(store.join("runs.json"), serde_json::to_vec(&cache).unwrap()).unwrap();
+    archive_fixture(&l, "1000000000000-late", &commit, "succeeded");
+    let got = collect(&state.0, &l.0, "ws", &[]).unwrap();
+    assert_eq!(got.runs.len(), 256);
+    assert!(got.runs.iter().any(|r| r.run_id == "run-1000000000000-late"));
+}
+
 #[cfg(unix)]
 fn run_common_verify(cwd: &Path, args: &[std::ffi::OsString]) -> std::process::ExitStatus {
     // 중첩 libtest 출력이 바깥 검증 runner의 테스트 수를 오염시키지 않게 한다.
@@ -870,6 +962,21 @@ fn common_verify_reuses_a_native_writer_without_a_duplicate_run() {
     let command = ["bash", "-c", "exit 0"].map(Into::into);
     assert!(run_common_verify(&l.0, &command).success());
     assert_eq!(collect(&state.0, &l.0, "ws", &[]).unwrap().runs.len(), 2);
+    // 쌓인 기록이 4,096개를 넘어도 새 기록을 남기고 native 원장과 겹치지 않는다.
+    let crowd = l.0.join(".git/aaa-workspace-runs");
+    for i in 0..4097 {
+        fs::create_dir(crowd.join(format!("run-{}-crowd", 1_700_000_000_000u64 + i))).unwrap();
+    }
+    let count = || archive::run_dirs(&crowd).unwrap().len();
+    assert_eq!(count(), 4099);
+    assert!(run_common_verify(&l.0, &command).success());
+    assert_eq!(count(), 4100, "공통 원장 하나를 더 남긴다");
+    assert_eq!(run_common_verify(&l.0, &[]).code(), Some(7));
+    assert_eq!(count(), 4101, "native 원장이 있으면 공통 원장을 더하지 않는다");
+    assert_eq!(collect(&state.0, &l.0, "ws", &[]).unwrap().runs.len(), 4);
+    for i in 0..4097 {
+        fs::remove_dir(crowd.join(format!("run-{}-crowd", 1_700_000_000_000u64 + i))).unwrap();
+    }
     // writer가 종료 폴더만 만들고 요약을 망가뜨렸으면 공통 수집으로 보완한다.
     let command = [
         "bash",
@@ -878,6 +985,6 @@ fn common_verify_reuses_a_native_writer_without_a_duplicate_run() {
     ].map(Into::into);
     assert_eq!(run_common_verify(&l.0, &command).code(), Some(7));
     let got = collect(&state.0, &l.0, "ws", &[]).unwrap();
-    assert_eq!(got.runs.len(), 3);
+    assert_eq!(got.runs.len(), 5);
     assert!(got.runs.iter().any(|r| r.source.starts_with("aaa-verify ") && r.outcome == "failed"));
 }

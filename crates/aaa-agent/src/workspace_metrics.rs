@@ -702,21 +702,24 @@ fn collect_with_lines(
     let bytes = serde_json::to_vec(&cache)?;
     aaa_common::util::write_private(&cache_path, &bytes)?;
     result.runs = cache.runs.into_values().collect();
+    let mut fresh = Default::default();
     match archive::collect(state, cwd, &remote, &commit) {
-        Ok((runs, notes)) => {
-            result.runs.extend(runs);
-            result.notes.extend(notes);
+        Ok(archive) => {
+            result.runs.extend(archive.runs);
+            result.notes.extend(archive.notes);
+            fresh = archive.fresh;
         }
         Err(error) => {
             tracing::warn!(%error, "workspace CI 원장 회수 실패");
             result.notes.push(format!("CI 원장 회수 실패: {error}"));
         }
     }
-    result.runs.sort_by_key(|r| std::cmp::Reverse(r.observed_at_ms));
+    result.runs.sort_by_key(|r| (!fresh.contains(&r.run_id), std::cmp::Reverse(r.observed_at_ms)));
     if result.runs.len() > 256 {
         result.runs.truncate(256);
         result.notes.push("이번 전송은 최근 256개 요약까지".into());
     }
+    result.runs.sort_by_key(|r| std::cmp::Reverse(r.observed_at_ms));
     for run in &mut result.runs {
         run.stages.truncate(32);
         for item in run.slow_tests.items.iter_mut().chain(run.slow_e2e.items.iter_mut()) {

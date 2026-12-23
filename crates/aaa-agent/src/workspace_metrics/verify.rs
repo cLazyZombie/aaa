@@ -216,24 +216,9 @@ fn details(cwd: &Path, start: u64, end: u64, run: &mut MetricRun) {
     }
 }
 
-fn archive_dirs(store: &Path) -> Result<BTreeSet<PathBuf>> {
-    if !store.exists() {
-        return Ok(BTreeSet::new());
-    }
-    let mut dirs = BTreeSet::new();
-    for entry in fs::read_dir(store)?.take(4097) {
-        let entry = entry?;
-        if entry.file_type()?.is_dir() && entry.file_name().to_string_lossy().starts_with("run-") {
-            dirs.insert(entry.path());
-        }
-    }
-    anyhow::ensure!(dirs.len() <= 4096, "검증 원장 개수 상한");
-    Ok(dirs)
-}
-
 // 기존 writer가 같은 checkout에서 이번 구간에 시작·종료한 원장을 남겼으면 그것을 사용한다.
 // 다른 worktree의 원장은 로컬 시작 표지가 없으므로 공통 실행을 대신하지 못한다.
-fn native_recorded(cwd: &Path, store: &Path, old: &BTreeSet<PathBuf>, source: &Snapshot, start: u64, end: u64) -> bool {
+fn native_recorded(cwd: &Path, store: &Path, source: &Snapshot, start: u64, end: u64) -> bool {
     let mut markers = vec![cwd.join("target/verification/workspace-source.json")];
     if let Ok(dirs) = fs::read_dir(cwd.join("target/ci-local")) {
         markers.extend(dirs.take(512).flatten().map(|d| d.path().join("workspace-source.json")));
@@ -241,8 +226,9 @@ fn native_recorded(cwd: &Path, store: &Path, old: &BTreeSet<PathBuf>, source: &S
     if !markers.iter().any(|p| version(p).is_some_and(|(_, at)| start <= at && at <= end)) {
         return false;
     }
-    let Ok(dirs) = archive_dirs(store) else { return false };
-    dirs.difference(old).any(|dir| {
+    let Ok(dirs) = archive::run_dirs(store) else { return false };
+    // 이름의 시각이 writer의 시작 시각이다. 이번 구간 것만 열어 쌓인 기록 수와 무관하게 판정한다.
+    dirs.iter().filter(|(at, _)| at.is_some_and(|at| start <= at && at <= end)).any(|(_, dir)| {
         let Ok(text) = read(&dir.join("provenance.json")) else { return false };
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { return false };
         matches!(v["format"].as_u64(), Some(1 | 2))
@@ -304,7 +290,6 @@ pub(super) fn run_with_output(
     let common = PathBuf::from(lines::text(&root, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?);
     let store = common.join("aaa-workspace-runs");
     let source = Snapshot::read(&root);
-    let old = archive_dirs(&store);
     let start = aaa_common::util::now_ms();
     let clock = Instant::now();
     let (status, output) = execute(&root, &args, stdout, stderr)?;
@@ -315,7 +300,7 @@ pub(super) fn run_with_output(
         let after = Snapshot::read(&root)?;
         anyhow::ensure!(source.clean && source == after, "미커밋 변경 또는 실행 중 출처 변경으로 원장 미수집");
         anyhow::ensure!(start <= end, "검증 중 시스템 시각 역행으로 원장 미수집");
-        if native_recorded(&root, &store, &old?, &source, start, end) {
+        if native_recorded(&root, &store, &source, start, end) {
             eprintln!("aaa verify: 기존 검증 원장을 사용함");
             return Ok(());
         }

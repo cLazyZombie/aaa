@@ -1,5 +1,81 @@
 //! 종료 원장을 push된 main에 귀속한다. 같은 tree의 두 부모 병합은 검증한 둘째 부모도 인정한다.
 use super::*;
+use std::{
+    collections::{BTreeSet, HashSet},
+    path::PathBuf,
+};
+
+/// 한 차례에 입력 판을 확인하는 원장 수. 넘으면 최신 것만 본다.
+const SCAN_LIMIT: usize = 4096;
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+/// 이미 거둔 원장은 7일, 최신 1024개까지 둔다. 개수를 넘어도 하루가 안 된 것은 두고, 한 차례에 256개까지만 지운다.
+const KEEP_MS: u64 = 7 * DAY_MS;
+const KEEP_RUNS: usize = 1024;
+const KEEP_MIN_MS: u64 = DAY_MS;
+const PRUNE_BATCH: usize = 256;
+const PRUNING: &str = ".pruning-";
+
+/// 완성된 원장 폴더를 최신순으로 돌려준다. 시각은 writer가 이름에 넣은 시작 ms이며, 다른 꼴의 이름은 맨 뒤다.
+pub(super) fn run_dirs(store: &Path) -> Result<Vec<(Option<u64>, PathBuf)>> {
+    let mut dirs = Vec::new();
+    let entries = match fs::read_dir(store) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(dirs),
+        Err(e) => return Err(e.into()),
+    };
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_type()?.is_dir()
+            && let Some(rest) = entry.file_name().to_string_lossy().strip_prefix("run-")
+        {
+            let at = rest.split_once('-').and_then(|(at, _)| at.parse().ok());
+            dirs.push((at, entry.path()));
+        }
+    }
+    dirs.sort_by(|a, b| b.cmp(a));
+    Ok(dirs)
+}
+
+/// 거둔 원장(최신순) 가운데 지울 것을 오래된 것부터 고른다. 시작 시각을 모르는 이름은 고르지 않는다.
+fn expired(collected: &[(Option<u64>, PathBuf)], now: u64) -> Vec<&Path> {
+    let old = |index: usize, at: Option<u64>| {
+        at.is_some_and(|at| {
+            let age = now.saturating_sub(at);
+            age > KEEP_MS || (index >= KEEP_RUNS && age > KEEP_MIN_MS)
+        })
+    };
+    let runs = collected.iter().enumerate().rev();
+    runs.filter(|(index, (at, _))| old(*index, *at)).map(|(_, (_, dir))| dir.as_path()).take(PRUNE_BATCH).collect()
+}
+
+/// 이름을 먼저 바꿔 다른 독자가 반쯤 지워진 원장을 읽지 않게 한다. 실패해도 회수 결과는 그대로다.
+fn prune(root: &Path, collected: &[(Option<u64>, PathBuf)], now: u64) {
+    let remove = |dir: &Path| match fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            tracing::warn!(error=%e, "거둔 검증 원장 정리 실패");
+            false
+        }
+        _ => true,
+    };
+    // 지난 정리가 중간에 멈췄으면 이어서 지운다.
+    for entry in fs::read_dir(root).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().starts_with(PRUNING) && entry.file_type().is_ok_and(|t| t.is_dir()) {
+            remove(&entry.path());
+        }
+    }
+    let mut removed = 0;
+    for dir in expired(collected, now) {
+        let Some(name) = dir.file_name() else { continue };
+        let moved = root.join(format!("{PRUNING}{}", name.to_string_lossy()));
+        match fs::rename(dir, &moved) {
+            Ok(()) => removed += usize::from(remove(&moved)),
+            Err(e) => tracing::warn!(error=%e, "거둔 검증 원장 정리 실패"),
+        }
+    }
+    if removed > 0 {
+        tracing::info!(removed, "거둔 지 오래된 검증 원장 정리");
+    }
+}
 
 struct MainHistory {
     direct: BTreeMap<String, String>,
@@ -52,11 +128,19 @@ struct Provenance {
     profile: Option<String>,
 }
 
-pub(super) fn collect(state: &Path, cwd: &Path, remote: &str, commit: &str) -> Result<(Vec<MetricRun>, Vec<String>)> {
+#[derive(Default)]
+pub(super) struct Collected {
+    pub runs: Vec<MetricRun>,
+    /// 이번에 처음 확정한 실행 ID. 다음 회수부터 원본을 정리할 수 있으므로 전송 상한에서 먼저 싣는다.
+    pub fresh: BTreeSet<String>,
+    pub notes: Vec<String>,
+}
+
+pub(super) fn collect(state: &Path, cwd: &Path, remote: &str, commit: &str) -> Result<Collected> {
     let common = lines::text(cwd, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
     let root = Path::new(&common).join("aaa-workspace-runs");
     if !root.exists() {
-        return Ok((vec![], vec![]));
+        return Ok(Collected::default());
     }
     let key = hex::encode(Sha256::digest(format!("{remote}:{common}:archive").as_bytes()));
     let store = state.join("workspace-metrics-v2").join(key);
@@ -69,21 +153,27 @@ pub(super) fn collect(state: &Path, cwd: &Path, remote: &str, commit: &str) -> R
         Err(e) => return Err(e.into()),
     };
     let history = MainHistory::read(cwd, commit)?;
-    let mut dirs = Vec::new();
-    for entry in fs::read_dir(root)?.take(4096) {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() || !entry.file_name().to_string_lossy().starts_with("run-") {
-            continue;
-        }
-        if let Some((v, at)) = version(&entry.path().join("provenance.json")) {
-            dirs.push((entry.path(), v, at));
-        }
-    }
+    let all = run_dirs(&root)?;
+    // 원본이 사라진 원장의 입력 판·오류는 더 비교할 일이 없다. 확정한 runs는 남긴다.
+    let present: HashSet<_> = all.iter().filter_map(|(_, dir)| dir.file_name()?.to_str()).collect();
+    cache.versions.retain(|id, _| present.contains(id.as_str()));
+    cache.errors.retain(|id, _| present.contains(id.as_str()));
+    let mut dirs: Vec<_> = all
+        .iter()
+        .take(SCAN_LIMIT)
+        .filter_map(|run| version(&run.1.join("provenance.json")).map(|(v, at)| (run, v, at)))
+        .collect();
     dirs.sort_by_key(|(_, _, at)| std::cmp::Reverse(*at));
     let mut notes = Vec::new();
+    if all.len() > SCAN_LIMIT {
+        notes.push(format!("검증 원장 {}개 가운데 최신 {SCAN_LIMIT}개만 확인함", all.len()));
+    }
     let mut pending = 0;
     let mut collected = 0;
-    for (dir, v, _) in &dirs {
+    let mut fresh = BTreeSet::new();
+    let mut settled = Vec::new();
+    for (run, v, _) in &dirs {
+        let dir = &run.1;
         // 구형 parser가 새 runner를 CI로 오인했거나 format 2를 거부한 캐시도 재해석한다.
         // runs는 그대로 두어 이미 원본이 지워진 확정 기록을 잃지 않는다.
         let v = match inputs::fingerprint(dir, v) {
@@ -99,6 +189,10 @@ pub(super) fn collect(state: &Path, cwd: &Path, remote: &str, commit: &str) -> R
         }
         let id = dir.file_name().unwrap().to_string_lossy().into_owned();
         if cache.versions.get(&id) == Some(&v) {
+            // 앞선 회수에서 확정해 host에 이미 보낸 것만 정리 후보다. 대기·오류 원장은 남긴다.
+            if !cache.errors.contains_key(&id) {
+                settled.push((*run).clone());
+            }
             continue;
         }
         if collected == 32 {
@@ -196,6 +290,7 @@ pub(super) fn collect(state: &Path, cwd: &Path, remote: &str, commit: &str) -> R
                 } else {
                     run
                 };
+                fresh.insert(id.clone());
                 cache.runs.insert(id.clone(), run);
                 cache.versions.insert(id.clone(), v.clone());
                 cache.errors.remove(&id);
@@ -222,10 +317,39 @@ pub(super) fn collect(state: &Path, cwd: &Path, remote: &str, commit: &str) -> R
     }
     notes.extend(cache.errors.values().cloned());
     while cache.runs.len() > 256 {
-        let Some(id) = cache.runs.values().min_by_key(|r| r.observed_at_ms).map(|r| r.run_id.clone()) else { break };
+        // 늦게 착지한 옛 실행도 한 번은 host에 보낸 뒤 캐시에서 뺀다.
+        let old = cache.runs.iter().filter(|(id, _)| !fresh.contains(*id)).min_by_key(|(_, r)| r.observed_at_ms);
+        let Some(id) = old.map(|(id, _)| id.clone()) else { break };
         cache.runs.remove(&id);
     }
     anyhow::ensure!(mainline::pushed(cwd)? == (remote.to_string(), commit.to_string()), "CI 수집 중 main 변경");
     aaa_common::util::write_private(&path, &serde_json::to_vec(&cache)?)?;
-    Ok((cache.runs.into_values().collect(), notes))
+    settled.sort_by(|a, b| b.cmp(a));
+    prune(&root, &settled, aaa_common::util::now_ms());
+    Ok(Collected { runs: cache.runs.into_values().collect(), fresh, notes })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expiry_uses_seven_days_then_the_newest_1024_but_never_the_last_day() {
+        const HOUR: u64 = 3_600_000;
+        let now = 1_700_000_000_000u64;
+        let run = |hours: u64| (Some(now - hours * HOUR), PathBuf::from(format!("run-{hours}")));
+        let runs = [run(1), run(167), run(169), (None, PathBuf::from("run-unknown"))];
+        assert_eq!(expired(&runs, now), [Path::new("run-169")]);
+        // 1시간 안에 몰린 1,024개 뒤에서는 하루가 지난 것만 고른다.
+        let mut runs: Vec<_> = (0..1024).map(|_| run(1)).collect();
+        runs.extend([run(23), run(25), run(26)]);
+        assert_eq!(expired(&runs, now), [Path::new("run-26"), Path::new("run-25")]);
+        assert!(expired(&runs[3..], now).is_empty());
+        // 한 차례에 256개, 오래된 것부터.
+        let runs: Vec<_> = (0..300).map(|i| run(200 + i)).collect();
+        let picked = expired(&runs, now);
+        assert_eq!((picked.len(), picked[0], picked[255]), (256, Path::new("run-499"), Path::new("run-244")));
+        // 시계가 뒤로 가도 지우지 않는다.
+        assert!(expired(&[run(0)], now - HOUR).is_empty());
+    }
 }
