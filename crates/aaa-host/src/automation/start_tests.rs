@@ -1755,7 +1755,7 @@ async fn spread_start_failure_does_not_block_other_repos() {
 #[tokio::test]
 async fn close_idle_waits_for_people_and_input_but_not_for_the_next_occurrence() {
     let l = auto_lab();
-    let _agent = l.fake(vec!["work_files.v1".into()]).await;
+    let agent = l.fake(vec!["work_files.v1".into()]).await;
     let _other = l.fake_on("b", "mac-b", vec![]).await;
     // 짧은 끝내기를 더하거나 바꿔도 사람이 승인한 시작 범위는 그대로다.
     for extra in ["", "repos='design'"] {
@@ -1861,8 +1861,29 @@ async fn close_idle_waits_for_people_and_input_but_not_for_the_next_occurrence()
     assert!(!closing());
     fresh(true);
 
+    // 입력창에 쓰던 글이 있으면 끝내기를 시작하지 않는다.
+    let set_screen = |name: &str| {
+        let file = format!("{}/tests/fixtures/prompt_box/{name}", env!("CARGO_MANIFEST_DIR"));
+        *agent._screen.lock().unwrap() = std::fs::read_to_string(file).unwrap();
+    };
+    l.h.update_rec("demo", &id, |t| {
+        t.automation_run.as_mut().unwrap().close_idle_ms = Some(0);
+        t.launch = Some(Launch {
+            profile: "claude".into(),
+            harness: "claude".into(),
+            argv: vec![],
+            env: vec![],
+            resume_argv: vec![],
+            session_key: None,
+        });
+    })
+    .unwrap();
+    set_screen("claude-draft.ansi");
+    l.h.automation_close_pass("demo").await;
+    assert_eq!(l.h.load("demo", &id).unwrap().status, ThreadStatus::Open, "쓰던 글");
+    set_screen("claude-empty.ansi");
+
     // 마지막 사본에서 처음 본 보고가 결정을 요구하면 끝내지 않는다.
-    l.h.update_rec("demo", &id, |t| t.automation_run.as_mut().unwrap().close_idle_ms = Some(0)).unwrap();
     std::fs::write(work.join("report.md"), "[알림] 새 결함\n").unwrap();
     assert!(closing(), "아직 회수하지 않은 보고");
     l.h.automation_close_pass("demo").await;

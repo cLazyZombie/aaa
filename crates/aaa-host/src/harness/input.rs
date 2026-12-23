@@ -1185,12 +1185,7 @@ impl Host {
                     ),
                 ));
             }
-            let typed = if kind == "agy" {
-                crate::prompt_box::AgyDraft::read(&screen).is_some_and(|d| !d.empty())
-            } else {
-                crate::prompt_box::check(kind, &screen.ansi) == crate::prompt_box::Draft::Typed
-            };
-            if typed {
+            if crate::prompt_box::has_draft(kind, &screen) {
                 return Err(err(
                     ErrorCode::BadRequest,
                     format!(
