@@ -71,6 +71,7 @@
               ]
             },
             "close_idle": {
+              "description": "새 `[완료]` 보고 뒤 이만큼 쉬면 thread를 저절로 끝낸다. `reuse`의 new·open과 저장소 펼치기 모두 쓴다",
               "type": [
                 "string",
                 "null"

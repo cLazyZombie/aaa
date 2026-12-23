@@ -71,6 +71,7 @@ export default async function () {
           await next.waitFor();
           await id("form-action").selectOption("start");
           await id("form-start-title").fill("정기 점검 {date}");
+          await id("form-close-idle").fill("10m");
           await id("form-body").fill("최근 변경을 확인하고 결과를 보고한다.");
           assert.equal(await id("field-profile").inputValue(), "");
           assert.equal(await id("field-machine").inputValue(), "");
@@ -93,6 +94,8 @@ export default async function () {
           assert.match(file, /^schema\s*=\s*2/m);
           assert.match(file, /^every\s*=\s*["']10m["']/m);
           assert.match(file, /^project_profile\s*=\s*true/m);
+          assert.match(file, /^close_idle\s*=\s*["']10m["']/m);
+          await id("detail").getByText(/조용하면 10분 뒤 끝냄/).first().waitFor();
           assert.match(file, /^review_profile\s*=\s*["']review-claude["']/m);
           await page.getByRole("button", { name: "실행 기록", exact: true }).click();
           await id("executions").waitFor();

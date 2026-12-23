@@ -539,6 +539,15 @@ fn kind_lines(kind: &str, screen: &str) -> Vec<Line> {
     parse(screen)
 }
 
+/// 입력창에 누가 쓰던 글이 있나. 읽을 수 없는 입력창(모르는 harness)은 없는 것으로 본다.
+pub(crate) fn has_draft(kind: &str, screen: &aaa_proto::ScreenText) -> bool {
+    if kind == "agy" {
+        AgyDraft::read(screen).is_some_and(|d| !d.empty())
+    } else {
+        check(kind, &screen.ansi) == Draft::Typed
+    }
+}
+
 /// Reads the input box of an agent of `kind` from its screen, as `agent read
 /// --source visible --format ansi` prints it.
 pub fn check(kind: &str, screen: &str) -> Draft {

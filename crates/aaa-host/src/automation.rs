@@ -219,6 +219,7 @@ pub(crate) struct Start {
     pub memory: bool,
     #[serde(default)]
     pub reports: bool,
+    /// 새 `[완료]` 보고 뒤 이만큼 쉬면 저절로 끝낸다. new·open·저장소 펼치기 모두 쓴다. 답할 질문·처리할 입력이 있으면 열어 둔다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close_idle: Option<String>,
     pub title: String,
@@ -470,8 +471,8 @@ pub(crate) fn parse_with(
     .to_string();
     spec.action.set_text(prompt.clone());
     if let Action::Start(a) = &spec.action {
-        if a.reuse != Reuse::Open && (a.memory || a.close_idle.is_some()) {
-            return Err(bad("do.start.reuse", "memory·close_idle는 reuse = open에서만 쓴다"));
+        if a.reuse != Reuse::Open && a.memory {
+            return Err(bad("do.start.reuse", "memory는 reuse = open에서만 쓴다"));
         }
         if let Some(value) = &a.close_idle {
             duration_ms(value).map_err(|e| bad("do.start.close_idle", &e))?;

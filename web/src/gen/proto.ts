@@ -3086,7 +3086,11 @@ review_profile?: string, profiles: Array<string>,
 /**
  * 비우거나 생략하면 자동 머신(workspace 허용·독점 예약·착지 중·비중으로 host가 고른다)
  */
-machines?: Array<string>, reuse: AutomationReuse, memory: boolean, reports: boolean, close_idle?: string | null, profile_pick: AutomationProfilePick, machine_pick: AutomationMachinePick, wait: Array<string>, wait_max?: string | null, text?: string | null, text_file?: string | null, brief_file?: string | null, };
+machines?: Array<string>, reuse: AutomationReuse, memory: boolean, reports: boolean,
+/**
+ * 새 `[완료]` 보고 뒤 이만큼 쉬면 thread를 저절로 끝낸다. `reuse`의 new·open과 저장소 펼치기 모두 쓴다
+ */
+close_idle?: string | null, profile_pick: AutomationProfilePick, machine_pick: AutomationMachinePick, wait: Array<string>, wait_max?: string | null, text?: string | null, text_file?: string | null, brief_file?: string | null, };
 
 export type AutomationRepos = "design";
 

@@ -32,7 +32,7 @@ text_file = "automations/nightly-coverage.brief.md"
 
 thread 동작의 `repos = "design"`은 project.toml에 design 폴더가 있는 저장소마다 thread 하나를 띄운다. 상한·기다림·실행 기록은 저장소마다 따로이고 저장소 추가는 그 저장소만 재승인한다([자동화 보기](automations.md)의 「저장소마다 펼치기」).
 
-정책은 policy.batch/min_gap/max_per_day/max_running/usage_session_below/usage_week_below다. `min_gap=0`, `max_per_day=0`은 무제한이며 thread 동시 상한의 기본은 1이다. 기억·재사용·close_idle·기다릴 조건은 thread action에 둔다. 조회 명령의 종료 실패도 출력 변화에 포함해 기존 오류 안내를 보존한다.
+정책은 policy.batch/min_gap/max_per_day/max_running/usage_session_below/usage_week_below다. `min_gap=0`, `max_per_day=0`은 무제한이며 thread 동시 상한의 기본은 1이다. 기억·재사용·close_idle·기다릴 조건은 thread action에 둔다. memory는 `reuse = "open"`에서만, close_idle은 new·open·저장소 펼치기 모두에서 쓴다. 조회 명령의 종료 실패도 출력 변화에 포함해 기존 오류 안내를 보존한다.
 
 ```sh
 aaa automation list
@@ -70,7 +70,7 @@ aaa automation approve --capability thread ci-watch <시작-범위-hash>
 aaa automation approve --capability command check <명령-hash>
 ```
 
-Reader·worker·coordinator는 사람 전용 승인·safety 변경을 할 수 없다. 이관은 grant를 만들지 않고, 배포는 proposal만 지원한다. 일반 merge/push/deploy/resolve 동작을 추가하지 않는다. idle-audit의 웹 읽기 전용 보호와 기존 close_idle 수명 조건을 유지한다.
+Reader·worker·coordinator는 사람 전용 승인·safety 변경을 할 수 없다. 이관은 grant를 만들지 않고, 배포는 proposal만 지원한다. 일반 merge/push/deploy/resolve 동작을 추가하지 않는다. idle-audit의 웹 읽기 전용 보호와 close_idle 수명 조건([자동화 보기](automations.md)의 「짧은 끝내기」)을 유지한다.
 
 기억은 기존 `.memory` 경로와 processed.txt를 유지한다. SessionStart(compact/resume)은 t-0941의 harness 공통 재독 안내를 쓴다. processed.txt는 입력 ACK이며 작업 성공 증거가 아니다. 새 입력 JSON의 execution_ids에 대해 현재 thread가 같은 처리 결과를 묶어 남길 수 있다.
 

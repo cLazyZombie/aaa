@@ -946,13 +946,25 @@ fn automation_title_reads_rule_title_and_falls_back_to_name() {
 fn start_reuse_memory_and_close_idle_are_validated_in_public_toml() {
     let p = Project::new();
     let base = "[on.thread]\nevents=['thread_failed']\n[do.start]\ntitle='점검'\ntext='분류'\nprofiles=['fake']\nmachines=['mac-a']\n";
-    for invalid in ["memory=true", "close_idle='30m'", "reuse='other'", "reuse='open'\nclose_idle='bad'"] {
+    for invalid in [
+        "memory=true",
+        "memory=true\nclose_idle='30m'",
+        "reuse='other'",
+        "close_idle='bad'",
+        "reuse='open'\nclose_idle='bad'",
+    ] {
         assert!(parse(&p.0, "check", &format!("{base}{invalid}\n")).is_err(), "{invalid}");
     }
     let r =
         parse(&p.0, "check", &format!("{base}reuse='open'\nmemory=true\nreports=true\nclose_idle='30m'\n")).unwrap();
     let Action::Start(a) = r.action else { panic!() };
     assert!(a.memory && a.reports && a.reuse == Reuse::Open);
+    // 차례마다 새 thread인 규칙과 저장소 펼치기도 짧은 끝내기를 받는다. 기억은 여전히 open 전용이다.
+    for fresh in ["close_idle='10m'", "reuse='new'\nclose_idle='10m'", "repos='design'\nclose_idle='10m'"] {
+        let r = parse(&p.0, "check", &format!("{base}{fresh}\n")).unwrap();
+        let Action::Start(a) = r.action else { panic!() };
+        assert_eq!((a.reuse, a.close_idle.as_deref()), (Reuse::New, Some("10m")), "{fresh}");
+    }
 }
 
 #[test]

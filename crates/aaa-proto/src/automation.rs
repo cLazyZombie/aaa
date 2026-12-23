@@ -173,6 +173,7 @@ pub struct AutomationThread {
     pub memory: bool,
     #[serde(default)]
     pub reports: bool,
+    /// 새 `[완료]` 보고 뒤 이만큼 쉬면 thread를 저절로 끝낸다. `reuse`의 new·open과 저장소 펼치기 모두 쓴다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close_idle: Option<String>,
     #[serde(default)]
