@@ -14,7 +14,9 @@ nice -n 15 cargo test --profile verify --locked -p aaa-agent -p aaa-host --lib w
 | `crowded_archive_still_reads_the_newest_run_first` | 4,098개 가운데 최신 원장 집계와 범위 메모 |
 | `only_settled_old_runs_are_removed_after_they_were_reported` | host가 저장을 알리기 전과 옛 host에서는 지우지 않음, 대기·오류·쓰는 중·시각 없는 이름 보존, 멈춘 정리 잇기, 지운 뒤 집계 유지 |
 | `late_landing_survives_a_lost_response_until_the_host_saved_it` | 전송 상한이 차고 응답을 잃어도 저장될 때까지 원본 유지·재전송, 저장 뒤 정리 |
-| `runs_cut_by_the_read_budget_wait_for_the_next_collection_before_removal` | 읽기 상한에 걸린 실행은 다음 회수에서 온전히 읽은 뒤 정리, 혼자서 넘는 실행은 원본 유지 |
+| `read_budget_spent_by_other_runs_never_leaves_a_run_incomplete` | 대기 원장이 상한을 먼저 써도 온전히 읽고 회수마다 나아감 |
+| `runs_too_large_to_read_keep_their_source_and_do_not_block_older_runs` | 합 또는 파일 하나가 상한을 넘으면 원본 유지, 새 실행이 이어져도 뒤 실행 진행, 일부 실행도 재전송 |
+| `values_the_host_may_not_have_keep_their_source` | 옛 agent가 확정한 상세 보고와 보강한 실행은 유지, 옛 공통 원장은 정리 |
 | `a_full_saved_list_does_not_mark_older_runs_as_unsaved` | 저장 목록이 가득 찼을 때의 경계 |
 | host `report_without_repo_collects_all_registrations_on_its_machine_and_continues_after_failure` | 신원을 모르면 목록 없음, 저장 뒤 그 머신의 종료 원장 ID만 전달 |
 | `expiry_uses_seven_days_then_the_newest_1024_but_never_the_last_day` | 7일·1,024개·하루·256개 경계와 시계 역행 |

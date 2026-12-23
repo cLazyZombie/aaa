@@ -51,6 +51,12 @@ pub(super) fn run_dirs(store: &Path) -> Result<Vec<(Option<u64>, PathBuf)>> {
     Ok(dirs)
 }
 
+/// 온전히 읽어 확정한 원장인가. 표시가 없는 것은 옛 agent가 확정했다. 옛 agent는 상한에 걸린 상세 보고를 빠뜨린 채
+/// 확정할 수 있었으므로, 파일 하나를 통째로 읽거나 실패하는 공통 원장(`metrics.json`)만 온전하다고 본다.
+fn removable(cache: &Cache, id: &str, dir: &Path) -> bool {
+    cache.removable.get(id).copied().unwrap_or_else(|| dir.join("metrics.json").is_file())
+}
+
 /// 거둔 원장(최신순) 가운데 지울 것을 오래된 것부터 고른다. 시작 시각을 모르는 이름은 고르지 않는다.
 fn expired(collected: &[(Option<u64>, PathBuf)], now: u64) -> Vec<&Path> {
     let old = |index: usize, at: Option<u64>| {
@@ -185,6 +191,7 @@ pub(super) fn collect(
     let present: HashSet<_> = all.iter().filter_map(|(_, dir)| dir.file_name()?.to_str()).collect();
     cache.versions.retain(|id, _| present.contains(id.as_str()));
     cache.errors.retain(|id, _| present.contains(id.as_str()));
+    cache.removable.retain(|id, _| present.contains(id.as_str()));
     let mut dirs: Vec<_> = all
         .iter()
         .take(SCAN_LIMIT)
@@ -220,7 +227,7 @@ pub(super) fn collect(
             if cache.errors.contains_key(&id) {
                 continue;
             }
-            if saved.as_ref().is_some_and(|saved| saved.contains(id.as_str())) {
+            if saved.as_ref().is_some_and(|saved| saved.contains(id.as_str())) && removable(&cache, &id, dir) {
                 settled.push((*run).clone());
             }
             // 보내기 전에 캐시에서 밀려났거나 전송이 실패한 확정 원장은 다시 읽어 보낸다.
@@ -232,7 +239,7 @@ pub(super) fn collect(
             notes.push("이번 CI 회수는 새 종료 입력 32개까지".into());
             break;
         }
-        let parsed = (|| -> Result<Option<MetricRun>> {
+        let parse = || -> Result<Option<MetricRun>> {
             let source: Provenance = serde_json::from_str(&read(&dir.join("provenance.json"))?)?;
             anyhow::ensure!(
                 (matches!(source.format, 1 | 2)
@@ -306,16 +313,29 @@ pub(super) fn collect(
             run.artifact_bytes = source.artifact_bytes;
             run.artifact_name = source.artifact_bytes.map(|_| "aaa".into());
             Ok(Some(run))
-        })();
-        // 상한에 걸려 일부만 읽은 실행은 확정하지 않는다. 다음 회수에서 앞선 것을 건너뛰고 먼저 읽는다.
-        let partial = BUDGET_EXHAUSTED.with(|flag| flag.get());
-        if partial && collected > 0 {
-            notes.push("읽기 비용 상한으로 CI 일부 미수집".into());
-            break;
+        };
+        OVERSIZED.with(|flag| flag.set(false));
+        let mut parsed = parse();
+        // 앞선 구형 결과·대기 원장이 쓴 상한 때문에 값이 빠진 채 확정하지 않게, 이 원장만 새 상한으로 한 번 더 읽는다.
+        // 그 뒤에도 넘으면 이 원장 자체가 큰 것이다. 어느 쪽이든 이번 회수는 여기까지라 뒤의 원장도 다음에 나아간다.
+        let retried = BUDGET_EXHAUSTED.with(|flag| flag.replace(false));
+        if retried {
+            READ_BYTES.with(|bytes| bytes.set(0));
+            parsed = parse();
         }
+        let partial = BUDGET_EXHAUSTED.with(|flag| flag.get()) || OVERSIZED.with(|flag| flag.get());
         match parsed {
-            Ok(Some(run)) => {
+            Ok(Some(mut run)) => {
                 collected += 1;
+                if partial {
+                    run.notes.push("읽기 비용 상한으로 부속 결과 일부 미수집".into());
+                }
+                // 저장 목록은 ID만 알린다. 이미 저장된 실행을 다시 읽어 보강했으면 그 값까지 저장됐는지 알 수 없다.
+                let resaved = match &saved {
+                    Some(saved) => saved.contains(id.as_str()),
+                    None => cache.versions.contains_key(&id),
+                };
+                cache.removable.insert(id.clone(), !partial && !resaved);
                 let run = if let Some(old) = cache.runs.get(&id) {
                     match aaa_common::workspace_metrics::enrich(old, run) {
                         Ok(run) => run,
@@ -333,10 +353,6 @@ pub(super) fn collect(
                 cache.runs.insert(id.clone(), run);
                 cache.versions.insert(id.clone(), v.clone());
                 cache.errors.remove(&id);
-                if partial {
-                    // 혼자서도 다 읽지 못했다. 매번 앞을 막지 않게 일부로 확정하되 원본은 정리하지 않는다.
-                    cache.errors.insert(id, "읽기 비용 상한으로 부속 결과 일부 미수집".into());
-                }
             }
             Ok(None) => {
                 // push 전 부정 결과는 입력 판 캐시에 넣지 않는다. 같은 파일이 push 후 유효해진다.
@@ -344,13 +360,11 @@ pub(super) fn collect(
             }
             Err(error) => {
                 tracing::warn!(%error, run=%id, "workspace CI 종료 요약 미수집");
-                if !BUDGET_EXHAUSTED.with(|flag| flag.get()) {
-                    cache.errors.insert(id.clone(), format!("CI 종료 요약 미수집: {error}"));
-                    cache.versions.insert(id, v.clone());
-                }
+                cache.errors.insert(id.clone(), format!("CI 종료 요약 미수집: {error}"));
+                cache.versions.insert(id, v.clone());
             }
         }
-        if BUDGET_EXHAUSTED.with(|flag| flag.get()) {
+        if retried {
             notes.push("읽기 비용 상한으로 CI 일부 미수집".into());
             break;
         }

@@ -15,6 +15,8 @@ const MAX_INPUT: u64 = 8 * 1024 * 1024;
 thread_local! {
     static READ_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static BUDGET_EXHAUSTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// 혼자서 상한을 넘어 건너뛴 파일이 있었다. 전체 상한과 달리 나머지 수집은 이어 간다.
+    static OVERSIZED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -23,6 +25,9 @@ struct Cache {
     runs: BTreeMap<String, MetricRun>,
     #[serde(default)]
     errors: BTreeMap<String, String>,
+    /// 원본을 정리해도 되게 온전히 확정했는지(종료 원장만). 옛 agent의 캐시에는 없다.
+    #[serde(default)]
+    removable: BTreeMap<String, bool>,
 }
 struct CollectionLock(fs::File);
 impl Drop for CollectionLock {
@@ -40,6 +45,7 @@ impl Drop for CollectionLock {
 fn read(path: &Path) -> Result<String> {
     let m = fs::symlink_metadata(path)?;
     if !m.is_file() || m.len() > MAX_INPUT {
+        OVERSIZED.with(|flag| flag.set(true));
         bail!("자료 크기 상한 또는 일반 파일 아님");
     }
     READ_BYTES.with(|read| {
