@@ -307,6 +307,12 @@ pub(super) fn collect(
             run.artifact_name = source.artifact_bytes.map(|_| "aaa".into());
             Ok(Some(run))
         })();
+        // 상한에 걸려 일부만 읽은 실행은 확정하지 않는다. 다음 회수에서 앞선 것을 건너뛰고 먼저 읽는다.
+        let partial = BUDGET_EXHAUSTED.with(|flag| flag.get());
+        if partial && collected > 0 {
+            notes.push("읽기 비용 상한으로 CI 일부 미수집".into());
+            break;
+        }
         match parsed {
             Ok(Some(run)) => {
                 collected += 1;
@@ -327,6 +333,10 @@ pub(super) fn collect(
                 cache.runs.insert(id.clone(), run);
                 cache.versions.insert(id.clone(), v.clone());
                 cache.errors.remove(&id);
+                if partial {
+                    // 혼자서도 다 읽지 못했다. 매번 앞을 막지 않게 일부로 확정하되 원본은 정리하지 않는다.
+                    cache.errors.insert(id, "읽기 비용 상한으로 부속 결과 일부 미수집".into());
+                }
             }
             Ok(None) => {
                 // push 전 부정 결과는 입력 판 캐시에 넣지 않는다. 같은 파일이 push 후 유효해진다.

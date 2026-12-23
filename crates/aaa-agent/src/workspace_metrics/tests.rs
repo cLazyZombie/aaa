@@ -875,6 +875,59 @@ fn late_landing_survives_a_lost_response_until_the_host_saved_it() {
     assert!(!ids(&done).contains(&late), "저장된 옛 실행은 전송 자리를 차지하지 않는다");
 }
 
+#[test]
+fn runs_cut_by_the_read_budget_wait_for_the_next_collection_before_removal() {
+    let l = Lab::new();
+    let state = Lab::new();
+    main_repo(&l);
+    let commit = git(&l, &["rev-parse", "HEAD"]);
+    let old = aaa_common::util::now_ms() - 8 * 86_400_000;
+    // 5 MiB 보고 하나는 상한 8 MiB 안이고 둘은 넘는다. 마지막 실행은 혼자서도 넘는다.
+    let report = |bytes: usize| {
+        let body = r#"[{"target":"game","exit":0,"tests":[{"name":"unit","event":"ok","exec_time":0.25}],"suites":[{"passed":1,"failed":0,"ignored":0}]}]"#;
+        format!("{body}{}", " ".repeat(bytes))
+    };
+    for (at, runner, suites) in [
+        (old + 2, "pt", &["pt-tests"][..]),
+        (old + 1, "pt", &["pt-tests"]),
+        (old, "rc", &["default-tests", "workspace-tests"]),
+    ] {
+        let name = format!("{at}-big");
+        archive_fixture(&l, &name, &commit, "succeeded");
+        let dir = format!(".git/aaa-workspace-runs/run-{name}");
+        for suite in suites {
+            l.put(&format!("{dir}/verification/{suite}/report.json"), &report(5 << 20));
+        }
+        let path = l.0.join(&dir).join("provenance.json");
+        let mut source: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        source["format"] = 2.into();
+        source["runner"] = runner.into();
+        source["ended_at_ms"] = (aaa_common::util::now_ms() + 60_000).into();
+        fs::write(&path, source.to_string()).unwrap();
+        // 최신 실행부터 읽는 순서를 파일 시각으로 고정한다.
+        let file = fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(UNIX_EPOCH + std::time::Duration::from_millis(at)).unwrap();
+    }
+    let name = |at: u64| format!("run-{at}-big");
+    let mut saved = Vec::new();
+    for expected in
+        [vec![name(old + 2)], vec![name(old + 2), name(old + 1)], vec![name(old + 2), name(old + 1), name(old)]]
+    {
+        let got = collect_saved(&state, &l, &saved);
+        let mut found = ids(&got);
+        found.sort_by(|a, b| b.cmp(a));
+        assert_eq!(found, expected);
+        for run in got.runs.iter().filter(|run| run.run_id != name(old)) {
+            assert_eq!(run.tests.as_ref().unwrap().passed, 1, "일부만 읽은 결과를 확정하지 않는다");
+        }
+        saved = found;
+    }
+    collect_saved(&state, &l, &saved);
+    let exists = |at: u64| l.0.join(".git/aaa-workspace-runs").join(name(at)).exists();
+    assert!(!exists(old + 2) && !exists(old + 1));
+    assert!(exists(old), "다 읽지 못한 원본은 남긴다");
+}
+
 #[cfg(unix)]
 fn run_common_verify(cwd: &Path, args: &[std::ffi::OsString]) -> std::process::ExitStatus {
     // 중첩 libtest 출력이 바깥 검증 runner의 테스트 수를 오염시키지 않게 한다.

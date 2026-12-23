@@ -14,12 +14,14 @@ nice -n 15 cargo test --profile verify --locked -p aaa-agent -p aaa-host --lib w
 | `crowded_archive_still_reads_the_newest_run_first` | 4,098개 가운데 최신 원장 집계와 범위 메모 |
 | `only_settled_old_runs_are_removed_after_they_were_reported` | host가 저장을 알리기 전과 옛 host에서는 지우지 않음, 대기·오류·쓰는 중·시각 없는 이름 보존, 멈춘 정리 잇기, 지운 뒤 집계 유지 |
 | `late_landing_survives_a_lost_response_until_the_host_saved_it` | 전송 상한이 차고 응답을 잃어도 저장될 때까지 원본 유지·재전송, 저장 뒤 정리 |
+| `runs_cut_by_the_read_budget_wait_for_the_next_collection_before_removal` | 읽기 상한에 걸린 실행은 다음 회수에서 온전히 읽은 뒤 정리, 혼자서 넘는 실행은 원본 유지 |
 | `a_full_saved_list_does_not_mark_older_runs_as_unsaved` | 저장 목록이 가득 찼을 때의 경계 |
 | host `report_without_repo_collects_all_registrations_on_its_machine_and_continues_after_failure` | 신원을 모르면 목록 없음, 저장 뒤 그 머신의 종료 원장 ID만 전달 |
 | `expiry_uses_seven_days_then_the_newest_1024_but_never_the_last_day` | 7일·1,024개·하루·256개 경계와 시계 역행 |
 
 실제 크기는 Git 공용 폴더가 분리된 사본에서 확인했다. 원장 4,171개(확정 2,412개, main 반영 대기 1,759개)가
-회수 6번에 2,783개(확정 1,024개, 대기 1,759개)로 줄었다. 회수 한 번은 0.28~0.99초였고 전송한 요약은 매번 256개였다.
+회수 6번에 2,823개로 줄었다. 확정 원장 40개를 host 목록에서 빼 두자 원본 40개가 모두 남았고 세 번째 회수까지
+모두 다시 전송됐다. 회수 한 번은 0.28~0.87초였고 전송한 요약은 매번 256개였다.
 실제 원장은 읽기만 했다.
 
 관련 시험을 돌리다 `thread_temp::artifacts`의 시험 두 개가 기준 main에서도 가끔 실패하는 것을 확인했다. 시험이 잠금 파일을
