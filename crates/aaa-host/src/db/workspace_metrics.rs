@@ -97,6 +97,13 @@ impl Db {
         let mut st=db.prepare("SELECT id FROM repo_metrics WHERE project=?1 AND workspace=?2 AND kind='lines' ORDER BY at_ms DESC LIMIT 4096")?;
         Ok(st.query_map(params![project, workspace], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
     }
+    /// 이 머신의 종료 원장(`run-…`) 가운데 저장한 실행 ID를 최신순으로 돌려준다. agent가 정리해도 되는 근거다.
+    pub(crate) fn workspace_saved_runs(&self, project: &str, workspace: &str, machine: &str) -> Result<Vec<String>> {
+        let db = self.conn.lock().unwrap();
+        let mut st = db.prepare("SELECT substr(id,length(?3)+2) FROM repo_metrics WHERE project=?1 AND workspace=?2 AND kind='run' AND substr(id,1,length(?3)+5)=?3 || ':run-' ORDER BY at_ms DESC LIMIT ?4")?;
+        let limit = aaa_proto::SAVED_RUNS_LIMIT as i64;
+        Ok(st.query_map(params![project, workspace, machine, limit], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
     pub(crate) fn workspace_run(&self, project: &str, workspace: &str, id: &str) -> Result<Option<MetricRun>> {
         let db = self.conn.lock().unwrap();
         let data: Option<String> = db

@@ -531,13 +531,15 @@ pub fn collect(
     cwd: &Path,
     _workspace_key: &str,
     known_code_commits: &[String],
+    saved_runs: Option<&[String]>,
 ) -> Result<WorkspaceCollected> {
-    collect_with_lines(state, cwd, known_code_commits, lines::collect_main)
+    collect_with_lines(state, cwd, known_code_commits, saved_runs, lines::collect_main)
 }
 fn collect_with_lines(
     state: &Path,
     cwd: &Path,
     known_code_commits: &[String],
+    saved_runs: Option<&[String]>,
     collect_lines: impl FnOnce(&Path, &Path, &[String]) -> Result<Option<aaa_proto::CodeLines>>,
 ) -> Result<WorkspaceCollected> {
     READ_BYTES.with(|read| read.set(0));
@@ -702,19 +704,19 @@ fn collect_with_lines(
     let bytes = serde_json::to_vec(&cache)?;
     aaa_common::util::write_private(&cache_path, &bytes)?;
     result.runs = cache.runs.into_values().collect();
-    let mut fresh = Default::default();
-    match archive::collect(state, cwd, &remote, &commit) {
+    let mut unsaved = Default::default();
+    match archive::collect(state, cwd, &remote, &commit, saved_runs) {
         Ok(archive) => {
             result.runs.extend(archive.runs);
             result.notes.extend(archive.notes);
-            fresh = archive.fresh;
+            unsaved = archive.unsaved;
         }
         Err(error) => {
             tracing::warn!(%error, "workspace CI 원장 회수 실패");
             result.notes.push(format!("CI 원장 회수 실패: {error}"));
         }
     }
-    result.runs.sort_by_key(|r| (!fresh.contains(&r.run_id), std::cmp::Reverse(r.observed_at_ms)));
+    result.runs.sort_by_key(|r| (!unsaved.contains(&r.run_id), std::cmp::Reverse(r.observed_at_ms)));
     if result.runs.len() > 256 {
         result.runs.truncate(256);
         result.notes.push("이번 전송은 최근 256개 요약까지".into());

@@ -153,9 +153,20 @@ fn collect_lines_elapsed(
     assert!(pushed.status.success(), "{}", String::from_utf8_lossy(&pushed.stderr));
     lines::collect_main_with_elapsed(cwd, store, known, elapsed)
 }
+/// 저장 목록을 보내지 않는 옛 host의 회수. 원장을 정리하지 않는다.
+fn collect(state: &Path, cwd: &Path, key: &str, known: &[String]) -> Result<WorkspaceCollected> {
+    super::collect(state, cwd, key, known, None)
+}
+/// host가 `saved`를 저장했다고 알리는 회수.
+fn collect_saved(state: &Lab, l: &Lab, saved: &[String]) -> WorkspaceCollected {
+    super::collect(&state.0, &l.0, "ws", &[], Some(saved)).unwrap()
+}
+fn ids(collected: &WorkspaceCollected) -> Vec<String> {
+    collected.runs.iter().map(|r| r.run_id.clone()).collect()
+}
 fn collect_main_fixture(state: &Path, cwd: &Path) -> WorkspaceCollected {
     // main/push 계약도 실제 Git·캐시를 쓰고, 코드 집계의 경과 출처만 고정한다.
-    collect_with_lines(state, cwd, &[], |cwd, store, known| {
+    collect_with_lines(state, cwd, &[], None, |cwd, store, known| {
         lines::collect_main_with_elapsed(cwd, store, known, || Duration::ZERO)
     })
     .unwrap()
@@ -424,7 +435,7 @@ fn code_budget_exhaustion_keeps_confirmed_runs_without_inventing_code_or_rescann
     fixture(&l);
     main_repo(&l);
     let mut cause = String::new();
-    let result = collect_with_lines(&state.0, &l.0, &[], |cwd, store, known| {
+    let result = collect_with_lines(&state.0, &l.0, &[], None, |cwd, store, known| {
         let error = lines::collect_main_with_elapsed(cwd, store, known, || Duration::from_millis(750)).unwrap_err();
         cause = error.to_string();
         assert!(!store.join("lines.json").exists(), "실패를 성공 스냅샷으로 저장하지 않는다");
@@ -435,7 +446,7 @@ fn code_budget_exhaustion_keeps_confirmed_runs_without_inventing_code_or_rescann
     assert_eq!(result.runs.len(), 1);
     assert!(result.code_lines.is_none());
     assert!(result.notes.iter().any(|n| n.contains("코드 줄 수 수집 대기")));
-    let again = collect_with_lines(&state.0, &l.0, &[], |cwd, store, known| {
+    let again = collect_with_lines(&state.0, &l.0, &[], None, |cwd, store, known| {
         lines::collect_main_with_elapsed(cwd, store, known, || panic!("같은 커밋은 다시 스캔하지 않는다"))
     })
     .unwrap();
@@ -803,12 +814,14 @@ fn only_settled_old_runs_are_removed_after_they_were_reported() {
     l.put(&format!(".git/aaa-workspace-runs/{left}/metrics.json"), "{}");
     let exists = |name: &str| l.0.join(".git/aaa-workspace-runs").join(name).exists();
 
-    let first = collect(&state.0, &l.0, "ws", &[]).unwrap();
+    let first = collect_saved(&state, &l, &[]);
     assert_eq!(first.runs.len(), 3);
-    assert!(exists(&format!("run-{old}")), "처음 확정한 회수에서는 아직 지우지 않는다");
     assert!(!exists(&left), "중간에 멈춘 정리는 이어서 끝낸다");
+    collect(&state.0, &l.0, "ws", &[]).unwrap();
+    collect_saved(&state, &l, &[]);
+    assert!(exists(&format!("run-{old}")), "host가 저장했다고 하기 전에는 지우지 않는다");
 
-    let second = collect(&state.0, &l.0, "ws", &[]).unwrap();
+    let second = collect_saved(&state, &l, &ids(&first));
     assert!(!exists(&format!("run-{old}")));
     for name in [&recent, &waiting, &broken, "unnamed"] {
         assert!(exists(&format!("run-{name}")), "{name}");
@@ -823,27 +836,43 @@ fn only_settled_old_runs_are_removed_after_they_were_reported() {
 }
 
 #[test]
-fn late_landing_is_sent_even_when_newer_runs_fill_the_limit() {
+fn late_landing_survives_a_lost_response_until_the_host_saved_it() {
     let l = Lab::new();
     let state = Lab::new();
     main_repo(&l);
     let commit = git(&l, &["rev-parse", "HEAD"]);
     let remote = mainline::remote_id("https://example.com/team/app.git").unwrap();
     let common = git(&l, &["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-    let key = hex::encode(Sha256::digest(format!("{remote}:{common}:archive").as_bytes()));
-    let store = state.0.join("workspace-metrics-v2").join(key);
-    fs::create_dir_all(&store).unwrap();
-    let mut cache = Cache::default();
-    for i in 0..256u64 {
-        let id = format!("newer-{i}");
-        let run = MetricRun { run_id: id.clone(), observed_at_ms: 1_700_000_000_000 + i, ..Default::default() };
-        cache.runs.insert(id, run);
+    // 종료 원장 캐시는 상한까지 찼고 구형 결과 캐시에도 더 새로운 실행이 있어 합이 전송 상한을 넘는다.
+    let mut saved = Vec::new();
+    for (key, count) in [(format!("{remote}:{common}:archive"), 256u64), (format!("{remote}:{}", l.0.display()), 8)] {
+        let store = state.0.join("workspace-metrics-v2").join(hex::encode(Sha256::digest(key.as_bytes())));
+        fs::create_dir_all(&store).unwrap();
+        let mut cache = Cache::default();
+        for i in 0..count {
+            let id = format!("run-newer-{count}-{i}");
+            let run = MetricRun { run_id: id.clone(), observed_at_ms: 1_700_000_000_000 + i, ..Default::default() };
+            cache.runs.insert(id.clone(), run);
+            saved.push(id);
+        }
+        fs::write(store.join("runs.json"), serde_json::to_vec(&cache).unwrap()).unwrap();
     }
-    fs::write(store.join("runs.json"), serde_json::to_vec(&cache).unwrap()).unwrap();
+    let late = "run-1000000000000-late".to_string();
+    let dir = l.0.join(".git/aaa-workspace-runs").join(&late);
     archive_fixture(&l, "1000000000000-late", &commit, "succeeded");
-    let got = collect(&state.0, &l.0, "ws", &[]).unwrap();
-    assert_eq!(got.runs.len(), 256);
-    assert!(got.runs.iter().any(|r| r.run_id == "run-1000000000000-late"));
+    let sent = collect_saved(&state, &l, &saved);
+    assert_eq!(sent.runs.len(), 256);
+    assert!(ids(&sent).contains(&late));
+    // 응답을 잃었고 그사이 새 실행이 캐시를 채워도 원본을 남기고 다시 보낸다.
+    archive_fixture(&l, "1000000000001-next", &commit, "succeeded");
+    for _ in 0..3 {
+        assert!(ids(&collect_saved(&state, &l, &saved)).contains(&late));
+        assert!(dir.exists());
+    }
+    saved.push(late.clone());
+    let done = collect_saved(&state, &l, &saved);
+    assert!(!dir.exists());
+    assert!(!ids(&done).contains(&late), "저장된 옛 실행은 전송 자리를 차지하지 않는다");
 }
 
 #[cfg(unix)]

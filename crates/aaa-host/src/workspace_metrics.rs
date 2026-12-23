@@ -195,6 +195,12 @@ impl Host {
                 cwd,
                 workspace_key: reg.view.id.clone(),
                 known_code_commits: self.db.workspace_code_commits("", id).unwrap_or_default(),
+                // 신원을 모르거나 읽지 못하면 저장 여부를 말하지 않는다. agent는 그때 원장을 지우지 않는다.
+                saved_runs: (!id.is_empty())
+                    .then(|| self.db.workspace_saved_runs("", id, &reg.view.machines[0].name))
+                    .and_then(|runs| {
+                        runs.inspect_err(|error| tracing::warn!(%error, "저장한 실행 목록 읽기 실패")).ok()
+                    }),
             })
             .await
         {

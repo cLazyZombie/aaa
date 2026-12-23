@@ -15,6 +15,20 @@ const KEEP_MIN_MS: u64 = DAY_MS;
 const PRUNE_BATCH: usize = 256;
 const PRUNING: &str = ".pruning-";
 
+/// 원장 이름 `run-<시작 ms>-<ID>`의 시작 시각.
+fn started(name: &str) -> Option<u64> {
+    name.strip_prefix("run-")?.split_once('-')?.0.parse().ok()
+}
+
+/// 저장 목록에 없으면 저장되지 않았다고 볼 수 있는 시작 시각. 목록(종료 시각의 최신순)이 가득 찼으면 끝에서 잘린
+/// 옛 실행을 다시 보내지 않게, 시작·종료 순서 차이를 넉넉히 덮는 하루를 더한다.
+fn saved_since(saved: &[String]) -> u64 {
+    match saved.last() {
+        Some(last) if saved.len() >= aaa_proto::SAVED_RUNS_LIMIT => started(last).map_or(u64::MAX, |at| at + DAY_MS),
+        _ => 0,
+    }
+}
+
 /// 완성된 원장 폴더를 최신순으로 돌려준다. 시각은 writer가 이름에 넣은 시작 ms이며, 다른 꼴의 이름은 맨 뒤다.
 pub(super) fn run_dirs(store: &Path) -> Result<Vec<(Option<u64>, PathBuf)>> {
     let mut dirs = Vec::new();
@@ -26,10 +40,11 @@ pub(super) fn run_dirs(store: &Path) -> Result<Vec<(Option<u64>, PathBuf)>> {
     for entry in entries {
         let entry = entry?;
         if entry.file_type()?.is_dir()
-            && let Some(rest) = entry.file_name().to_string_lossy().strip_prefix("run-")
+            && let name = entry.file_name()
+            && let name = name.to_string_lossy()
+            && name.starts_with("run-")
         {
-            let at = rest.split_once('-').and_then(|(at, _)| at.parse().ok());
-            dirs.push((at, entry.path()));
+            dirs.push((started(&name), entry.path()));
         }
     }
     dirs.sort_by(|a, b| b.cmp(a));
@@ -131,12 +146,18 @@ struct Provenance {
 #[derive(Default)]
 pub(super) struct Collected {
     pub runs: Vec<MetricRun>,
-    /// 이번에 처음 확정한 실행 ID. 다음 회수부터 원본을 정리할 수 있으므로 전송 상한에서 먼저 싣는다.
-    pub fresh: BTreeSet<String>,
+    /// host에 저장됐는지 모르는 실행 ID. 전송 상한에서 먼저 싣는다.
+    pub unsaved: BTreeSet<String>,
     pub notes: Vec<String>,
 }
 
-pub(super) fn collect(state: &Path, cwd: &Path, remote: &str, commit: &str) -> Result<Collected> {
+pub(super) fn collect(
+    state: &Path,
+    cwd: &Path,
+    remote: &str,
+    commit: &str,
+    saved_runs: Option<&[String]>,
+) -> Result<Collected> {
     let common = lines::text(cwd, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
     let root = Path::new(&common).join("aaa-workspace-runs");
     if !root.exists() {
@@ -151,6 +172,12 @@ pub(super) fn collect(state: &Path, cwd: &Path, remote: &str, commit: &str) -> R
         Ok(b) => serde_json::from_slice(&b)?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Cache::default(),
         Err(e) => return Err(e.into()),
+    };
+    let saved: Option<HashSet<&str>> = saved_runs.map(|runs| runs.iter().map(String::as_str).collect());
+    let since = saved_runs.map_or(0, saved_since);
+    let missing = |id: &str| {
+        saved.as_ref().is_some_and(|saved| !saved.contains(id))
+            && (since == 0 || started(id).is_some_and(|at| at > since))
     };
     let history = MainHistory::read(cwd, commit)?;
     let all = run_dirs(&root)?;
@@ -189,11 +216,17 @@ pub(super) fn collect(state: &Path, cwd: &Path, remote: &str, commit: &str) -> R
         }
         let id = dir.file_name().unwrap().to_string_lossy().into_owned();
         if cache.versions.get(&id) == Some(&v) {
-            // 앞선 회수에서 확정해 host에 이미 보낸 것만 정리 후보다. 대기·오류 원장은 남긴다.
-            if !cache.errors.contains_key(&id) {
+            // host가 저장했다고 알린 것만 정리 후보다. 대기·오류 원장은 남긴다.
+            if cache.errors.contains_key(&id) {
+                continue;
+            }
+            if saved.as_ref().is_some_and(|saved| saved.contains(id.as_str())) {
                 settled.push((*run).clone());
             }
-            continue;
+            // 보내기 전에 캐시에서 밀려났거나 전송이 실패한 확정 원장은 다시 읽어 보낸다.
+            if !missing(&id) || cache.runs.contains_key(&id) {
+                continue;
+            }
         }
         if collected == 32 {
             notes.push("이번 CI 회수는 새 종료 입력 32개까지".into());
@@ -316,9 +349,11 @@ pub(super) fn collect(state: &Path, cwd: &Path, remote: &str, commit: &str) -> R
         notes.push(format!("main 본선 반영 대기 CI 실행 {pending}개"));
     }
     notes.extend(cache.errors.values().cloned());
+    // host에 저장됐는지 모르는 실행은 상한을 넘어도 캐시에서 빼지 않는다. 늦게 착지한 옛 실행도 보낸 뒤에 뺀다.
+    let mut unsaved = fresh;
+    unsaved.extend(cache.runs.keys().filter(|id| missing(id)).cloned());
     while cache.runs.len() > 256 {
-        // 늦게 착지한 옛 실행도 한 번은 host에 보낸 뒤 캐시에서 뺀다.
-        let old = cache.runs.iter().filter(|(id, _)| !fresh.contains(*id)).min_by_key(|(_, r)| r.observed_at_ms);
+        let old = cache.runs.iter().filter(|(id, _)| !unsaved.contains(*id)).min_by_key(|(_, r)| r.observed_at_ms);
         let Some(id) = old.map(|(id, _)| id.clone()) else { break };
         cache.runs.remove(&id);
     }
@@ -326,7 +361,7 @@ pub(super) fn collect(state: &Path, cwd: &Path, remote: &str, commit: &str) -> R
     aaa_common::util::write_private(&path, &serde_json::to_vec(&cache)?)?;
     settled.sort_by(|a, b| b.cmp(a));
     prune(&root, &settled, aaa_common::util::now_ms());
-    Ok(Collected { runs: cache.runs.into_values().collect(), fresh, notes })
+    Ok(Collected { runs: cache.runs.into_values().collect(), unsaved, notes })
 }
 
 #[cfg(test)]
@@ -351,5 +386,14 @@ mod tests {
         assert_eq!((picked.len(), picked[0], picked[255]), (256, Path::new("run-499"), Path::new("run-244")));
         // 시계가 뒤로 가도 지우지 않는다.
         assert!(expired(&[run(0)], now - HOUR).is_empty());
+    }
+
+    #[test]
+    fn a_full_saved_list_does_not_mark_older_runs_as_unsaved() {
+        let mut saved: Vec<_> = (0..8191u64).map(|i| format!("run-{}-x", 1_700_000_009_000 - i)).collect();
+        assert_eq!(saved_since(&saved), 0);
+        saved.push("run-1700000000000-x".into());
+        assert_eq!(saved_since(&saved), 1_700_086_400_000);
+        assert_eq!(saved_since(&[]), 0);
     }
 }

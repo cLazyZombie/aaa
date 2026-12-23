@@ -648,13 +648,13 @@ impl Agent {
                     .map_err(|e| ErrorBody::new(ErrorCode::Internal, format!("{e:#}"))),
                 }
             }
-            AgentRequest::WorkspaceMetrics { cwd, workspace_key, known_code_commits } => {
+            AgentRequest::WorkspaceMetrics { cwd, workspace_key, known_code_commits, saved_runs } => {
                 let cfg = self.threads_cfg.lock().unwrap().clone();
                 let state = self.state.clone();
                 tokio::task::spawn_blocking(move || {
                     let path = std::path::Path::new(&cwd);
                     cfg.check_path(path)?;
-                    workspace_metrics::collect(&state, path, &workspace_key, &known_code_commits)
+                    workspace_metrics::collect(&state, path, &workspace_key, &known_code_commits, saved_runs.as_deref())
                 })
                 .await
                 .map_err(|e| ErrorBody::new(ErrorCode::Internal, e.to_string()))

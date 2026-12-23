@@ -139,3 +139,6 @@ pub struct WorkspaceDashboard {
     pub queried_at_ms: u64,
     pub truncated: bool,
 }
+
+/// 회수 요청에 싣는 저장된 실행 ID 수. 목록이 가득 차면 가장 오래된 ID보다 옛 실행은 저장 여부를 알 수 없다.
+pub const SAVED_RUNS_LIMIT: usize = 8192;

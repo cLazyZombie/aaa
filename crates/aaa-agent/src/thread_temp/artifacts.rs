@@ -824,6 +824,11 @@ mod tests {
         file
     }
 
+    /// close만 하면 다른 시험이 fork한 자식이 exec 전까지 공유 잠금을 붙잡는다. 명시적으로 풀어 바로 끝난 상태로 만든다.
+    fn released(file: fs::File) {
+        file.unlock().unwrap();
+    }
+
     #[test]
     fn thread_lists_and_discards_its_artifacts_but_keeps_running_ones_and_library() {
         let base = std::env::temp_dir().join(format!("aaa-art-discard-{}", new_id()));
@@ -878,7 +883,7 @@ mod tests {
         assert_eq!(fs::read_to_string(library.join("changed.png")).unwrap(), "new");
 
         // 끝난 실행(잠금 파일만 남음)과 「보고 대기」는 ID로 지울 수 있다
-        drop(lock);
+        released(lock);
         let done = discard_in(&data, &owner, Some(&library), &[id(&running), id(&pending)], false).unwrap();
         assert!(done.iter().all(|row| row.error.is_none()));
         assert_eq!(fs::read_dir(&area).unwrap().count(), 0);
@@ -915,7 +920,7 @@ mod tests {
         assert_eq!(remaining.iter().map(|r| r.reason.as_str()).collect::<Vec<_>>(), [RUNNING]);
         assert!(done.join(NOTE).is_file());
         // 실행기가 죽어 잠금 파일만 남았다
-        drop(lock);
+        released(lock);
         let (remaining, _, _) = agent.check_thread_artifacts(&check).unwrap();
         assert!(remaining.is_empty(), "{remaining:?}");
         assert!(!done.exists());

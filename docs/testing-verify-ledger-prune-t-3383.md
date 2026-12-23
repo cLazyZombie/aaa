@@ -5,17 +5,22 @@
 [공통 검증 수집 계약](workspace-verification.md#원장-읽기-상한과-정리)에 있다.
 
 ```sh
-nice -n 15 cargo test --profile verify --locked -p aaa-agent --lib workspace_metrics::
+nice -n 15 cargo test --profile verify --locked -p aaa-agent -p aaa-host --lib workspace_metrics::
 ```
 
 | 시험 | 확인 |
 | --- | --- |
 | `common_verify_reuses_a_native_writer_without_a_duplicate_run` | 4,097개가 더 쌓인 상태에서 새 원장 저장, 기존 writer와 중복 없음 |
 | `crowded_archive_still_reads_the_newest_run_first` | 4,098개 가운데 최신 원장 집계와 범위 메모 |
-| `only_settled_old_runs_are_removed_after_they_were_reported` | 첫 회수에서는 지우지 않음, 대기·오류·쓰는 중·시각 없는 이름 보존, 멈춘 정리 잇기, 지운 뒤 집계 유지 |
-| `late_landing_is_sent_even_when_newer_runs_fill_the_limit` | 늦게 착지한 옛 실행도 한 번 전송 |
+| `only_settled_old_runs_are_removed_after_they_were_reported` | host가 저장을 알리기 전과 옛 host에서는 지우지 않음, 대기·오류·쓰는 중·시각 없는 이름 보존, 멈춘 정리 잇기, 지운 뒤 집계 유지 |
+| `late_landing_survives_a_lost_response_until_the_host_saved_it` | 전송 상한이 차고 응답을 잃어도 저장될 때까지 원본 유지·재전송, 저장 뒤 정리 |
+| `a_full_saved_list_does_not_mark_older_runs_as_unsaved` | 저장 목록이 가득 찼을 때의 경계 |
+| host `report_without_repo_collects_all_registrations_on_its_machine_and_continues_after_failure` | 신원을 모르면 목록 없음, 저장 뒤 그 머신의 종료 원장 ID만 전달 |
 | `expiry_uses_seven_days_then_the_newest_1024_but_never_the_last_day` | 7일·1,024개·하루·256개 경계와 시계 역행 |
 
 실제 크기는 Git 공용 폴더가 분리된 사본에서 확인했다. 원장 4,171개(확정 2,412개, main 반영 대기 1,759개)가
 회수 6번에 2,783개(확정 1,024개, 대기 1,759개)로 줄었다. 회수 한 번은 0.28~0.99초였고 전송한 요약은 매번 256개였다.
 실제 원장은 읽기만 했다.
+
+관련 시험을 돌리다 `thread_temp::artifacts`의 시험 두 개가 기준 main에서도 가끔 실패하는 것을 확인했다. 시험이 잠금 파일을
+close만 하여, 다른 시험이 fork한 자식이 exec 전까지 같은 잠금을 붙잡았다. 시험에서 잠금을 명시적으로 풀게 고쳤다.

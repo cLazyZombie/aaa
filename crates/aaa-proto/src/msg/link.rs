@@ -581,6 +581,10 @@ pub enum AgentRequest {
         cwd: String,
         workspace_key: String,
         known_code_commits: Vec<String>,
+        /// host가 저장한 이 머신 종료 원장의 최신 실행 ID(최대 `SAVED_RUNS_LIMIT`개). agent는 여기 있는 원장만 정리하고
+        /// 없는 확정 원장은 다시 보낸다. 칸이 없으면(옛 host·저장소 신원 확인 전) 정리하지 않는다.
+        #[serde(default)]
+        saved_runs: Option<Vec<String>>,
     },
     GitQuery {
         cwd: String,
