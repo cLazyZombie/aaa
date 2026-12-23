@@ -1,6 +1,6 @@
 // 목록 아래 설정 옆의 구독 사용량 막대. herdr-web-ui `src/components/UsageMeters.tsx`(aa624cb)를 옮겼다(문구 한국어).
 // 구독 표시는 참고와 같은 AgentMark(herdr/AgentMark.tsx)와 PROVIDER_MARK다.
-import { useEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent } from "react";
 import type { AgySubscriptionUsage, UsageWindow } from "./gen/proto";
 import { Icon } from "./icons";
 import { AgentMark } from "./herdr/AgentMark.tsx";
@@ -26,9 +26,7 @@ import {
   useUsage,
   windowLabel,
 } from "./usage";
-
-/** 설정 옆 줄에 두는 칩 수. 넘으면 나머지는 「+N」으로 접는다 */
-const MAX_CHIPS = 4;
+import { MAX_CHIPS, pickChips, usageChipsThatFit } from "./usageFold";
 
 function level(window: UsageWindow | null): string {
   return window !== null && window.used_percent >= HIGH_PERCENT ? " is-high" : "";
@@ -161,6 +159,8 @@ export function UsageMeters() {
   const [now, setNow] = useState(() => Date.now());
   const rootRef = useRef<HTMLDivElement>(null);
   const stripRef = useRef<HTMLButtonElement>(null);
+  const measureRef = useRef<HTMLDivElement>(null);
+  const [fit, setFit] = useState(MAX_CHIPS);
 
   // 설정에서 끄면 펼친 창도 닫는다(듣기와 시계도 함께)
   useEffect(() => {
@@ -201,17 +201,41 @@ export function UsageMeters() {
   const legacy = (report?.agy ?? []).filter(usage =>
     !report?.agy_machines?.some(machine => machine.subscription === usage.subscription && machine.machine === usage.machine));
   const length = shown.length + legacy.length;
-  if (!settings.showUsage || length === 0) return null;
-  const gemini = shown.find(usage => usage.id === "agy");
-  const limit = length > MAX_CHIPS && !gemini ? MAX_CHIPS - 1 : MAX_CHIPS;
-  const visible = shown.slice(0, limit);
-  if (gemini && !visible.some(usage => usage.id === "agy")) visible[limit - 1] = gemini;
-  const chips = [
-    ...visible.map(usage => <Chip key={usage.key} usage={usage} now={now} count={count} glance={settings.usageGlance} />),
+  const present = settings.showUsage && length > 0;
+  const firstGemini = shown.findIndex(usage => usage.id === "agy");
+  const gemini = firstGemini >= 0 ? firstGemini : legacy.length > 0 ? shown.length : -1;
+
+  // 줄 폭과 칩 폭(숨은 줄)을 재서 들어가는 만큼만 둔다. 그리기 전에 맞춘다
+  const place = useRef(() => {});
+  place.current = () => {
+    const row = measureRef.current;
+    const width = row?.parentElement?.getBoundingClientRect().width ?? 0;
+    if (!row || width === 0) return;
+    const style = getComputedStyle(row);
+    const widths = [...row.children].map(node => node.getBoundingClientRect().width);
+    const more = widths.pop() ?? 0;
+    const room = width - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight);
+    setFit(usageChipsThatFit(widths, gemini, more, Number.parseFloat(style.columnGap) || 0, room));
+  };
+  useLayoutEffect(() => place.current());
+  // 옆 칸 폭과 글꼴이 바뀌면 다시 잰다
+  useLayoutEffect(() => {
+    const row = measureRef.current;
+    if (!present || !row?.parentElement) return;
+    const observer = new ResizeObserver(() => place.current());
+    observer.observe(row.parentElement);
+    observer.observe(row);
+    return () => observer.disconnect();
+  }, [present]);
+
+  if (!present) return null;
+  const all = [
+    ...shown.map(usage => <Chip key={usage.key} usage={usage} now={now} count={count} glance={settings.usageGlance} />),
     ...legacy.map(usage => <span key={`agy:${usage.subscription}`} className="usage-chip" data-provider="agy" title={usage.subscription}>
-      <AgentMark agent="agy" size={14} /><span className="usage-chip-value">{usage.subscription}</span>
+      <AgentMark agent="agy" size={14} /><span className="usage-chip-value usage-chip-alias">{usage.subscription}</span>
     </span>),
-  ].slice(0, limit);
+  ];
+  const chips = pickChips(length, gemini, fit).map(index => all[index]);
   const folded = length - chips.length;
   const summary = [
     ...shown.map((usage) => {
@@ -236,6 +260,12 @@ export function UsageMeters() {
         {chips}
         {folded > 0 && <span className="usage-more">+{folded}</span>}
       </button>
+      <div className="usage-measure-clip" aria-hidden="true">
+        <div className="usage-measure" ref={measureRef}>
+          {all}
+          <span className="usage-more">+{length}</span>
+        </div>
+      </div>
       {open && (
         <div className="usage-popover" role="dialog" aria-label="구독 사용량">
           <header className="usage-popover-head">
