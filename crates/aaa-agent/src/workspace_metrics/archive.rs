@@ -314,7 +314,7 @@ pub(super) fn collect(
             run.artifact_name = source.artifact_bytes.map(|_| "aaa".into());
             Ok(Some(run))
         };
-        OVERSIZED.with(|flag| flag.set(false));
+        UNREADABLE.with(|flag| flag.set(false));
         let mut parsed = parse();
         // 앞선 구형 결과·대기 원장이 쓴 상한 때문에 값이 빠진 채 확정하지 않게, 이 원장만 새 상한으로 한 번 더 읽는다.
         // 그 뒤에도 넘으면 이 원장 자체가 큰 것이다. 어느 쪽이든 이번 회수는 여기까지라 뒤의 원장도 다음에 나아간다.
@@ -323,12 +323,12 @@ pub(super) fn collect(
             READ_BYTES.with(|bytes| bytes.set(0));
             parsed = parse();
         }
-        let partial = BUDGET_EXHAUSTED.with(|flag| flag.get()) || OVERSIZED.with(|flag| flag.get());
+        let partial = BUDGET_EXHAUSTED.with(|flag| flag.get()) || UNREADABLE.with(|flag| flag.get());
         match parsed {
             Ok(Some(mut run)) => {
                 collected += 1;
                 if partial {
-                    run.notes.push("읽기 비용 상한으로 부속 결과 일부 미수집".into());
+                    run.notes.push("읽기 상한·오류로 부속 결과 일부 미수집".into());
                 }
                 // 저장 목록은 ID만 알린다. 이미 저장된 실행을 다시 읽어 보강했으면 그 값까지 저장됐는지 알 수 없다.
                 let resaved = match &saved {

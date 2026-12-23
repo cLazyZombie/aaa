@@ -15,8 +15,8 @@ const MAX_INPUT: u64 = 8 * 1024 * 1024;
 thread_local! {
     static READ_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static BUDGET_EXHAUSTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// 혼자서 상한을 넘어 건너뛴 파일이 있었다. 전체 상한과 달리 나머지 수집은 이어 간다.
-    static OVERSIZED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// 있는 파일을 크기나 입출력 오류로 읽지 못했다. 전체 상한과 달리 나머지 수집은 이어 간다.
+    static UNREADABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -42,10 +42,16 @@ impl Drop for CollectionLock {
         let _ = &self.0;
     }
 }
+/// 없는 파일은 원래 없는 결과이고, 그 밖의 오류는 다시 읽으면 얻을 수 있는 값이다.
+fn note_unreadable(error: &std::io::Error) {
+    if error.kind() != std::io::ErrorKind::NotFound {
+        UNREADABLE.with(|flag| flag.set(true));
+    }
+}
 fn read(path: &Path) -> Result<String> {
-    let m = fs::symlink_metadata(path)?;
+    let m = fs::symlink_metadata(path).inspect_err(note_unreadable)?;
     if !m.is_file() || m.len() > MAX_INPUT {
-        OVERSIZED.with(|flag| flag.set(true));
+        UNREADABLE.with(|flag| flag.set(true));
         bail!("자료 크기 상한 또는 일반 파일 아님");
     }
     READ_BYTES.with(|read| {
@@ -57,10 +63,11 @@ fn read(path: &Path) -> Result<String> {
         read.set(total);
         Ok(())
     })?;
-    fs::read_to_string(path).context("기존 지표 자료 읽기")
+    fs::read_to_string(path).inspect_err(note_unreadable).context("기존 지표 자료 읽기")
 }
 fn version(path: &Path) -> Option<(String, u64)> {
     let m = fs::symlink_metadata(path)
+        .inspect_err(note_unreadable)
         .inspect_err(|error| aaa_common::diagnostic::observe(error, "선택 자료를 읽지 못해 기존 fallback을 쓴다"))
         .ok()?;
     if !m.is_file() {

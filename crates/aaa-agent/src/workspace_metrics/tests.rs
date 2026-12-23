@@ -969,6 +969,26 @@ fn runs_too_large_to_read_keep_their_source_and_do_not_block_older_runs() {
     assert_eq!(passed(&collect_saved(&state, &l, &[big_id(old + 2)]), old + 1), None);
 }
 
+#[cfg(unix)]
+#[test]
+fn runs_with_an_unreadable_report_keep_their_source() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let l = Lab::new();
+    let state = Lab::new();
+    main_repo(&l);
+    let commit = git(&l, &["rev-parse", "HEAD"]);
+    let old = aaa_common::util::now_ms() - 8 * 86_400_000;
+    big_archive(&l, old + 1, &commit, "pt", &[("pt-tests", 0)], 0);
+    big_archive(&l, old, &commit, "pt", &[("pt-tests", 0)], 0);
+    let report = l.0.join(".git/aaa-workspace-runs").join(big_id(old)).join("verification/pt-tests/report.json");
+    fs::set_permissions(&report, fs::Permissions::from_mode(0)).unwrap();
+    let got = collect_saved(&state, &l, &[]);
+    assert_eq!((passed(&got, old + 1), passed(&got, old)), (Some(1), None));
+    collect_saved(&state, &l, &ids(&got));
+    assert!(!big_exists(&l, old + 1));
+    assert!(big_exists(&l, old), "읽지 못한 보고의 원본은 남긴다");
+}
+
 #[test]
 fn values_the_host_may_not_have_keep_their_source() {
     let l = Lab::new();
