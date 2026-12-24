@@ -39,11 +39,11 @@ export default async function () {
             await p.getByTestId("task-reserve-go").click();
             await p.getByTestId("task-reserve-confirm").waitFor({ state: "hidden" });
             aaa("ticker", "tick");
-            await domIs(p, "여러 선행 대기 이유", () => document.querySelector('[data-testid="task-queue-why"]')?.textContent?.includes("완료 대기"));
+            await domIs(p, "여러 선행 대기 이유", () => document.querySelectorAll('[data-testid="task-queue-why"]').length === 2);
             assert.deepEqual(aaa("task", "queue").entries.find(q => q.task_id === join.id).after_all, [first.id, second.id]);
             assert.equal(aaa("task", "queue").entries.find(q => q.task_id === join.id).account, "sample");
-            const why = await p.getByTestId("task-queue-why").textContent();
-            assert(why.includes(first.short_id) && why.includes(second.short_id));
+            // 두 앞 할 일 모두 예약하지 않았으니 까닭도 둘이다
+            assert.deepEqual(await p.getByTestId("task-queue-why").allTextContents(), ["첫째가 예약되지 않음", "둘째가 예약되지 않음"]);
             const original = aaa("task", "queue").entries.find(q => q.task_id === join.id);
             await p.getByTestId("task-notes-toggle").click();
             await p.getByTestId("task-field-notes").fill("합류 범위\n새 완료 범위");

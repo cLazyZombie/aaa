@@ -18,8 +18,10 @@ import { AssignmentFields } from "./AssignmentFields";
 // (`issue-properties.tsx`, AGPL-3.0, 모양만 참고)처럼 이름·값 한 줄이고 고르면 바로 저장한다. 제목·메모는 모아서 「저장」한다.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type ReactNode, type SyntheticEvent } from "react";
 import { ArrowDown, ArrowUp, ArrowUpToLine, Bot, Check, ChevronLeft, Circle, CircleDot, CirclePause, Clock, Ellipsis, Monitor, Play, Trash2, Triangle, TriangleAlert, Unlink, X } from "lucide-react";
-import type { AccountView, OwnerChoice, TaskAnchor, TaskBoard, TaskLogEntry, TaskOp, TaskView } from "./gen/proto";
+import type { AccountView, OwnerChoice, TaskAnchor, TaskBoard, TaskLogEntry, TaskOp, TaskReservation, TaskView } from "./gen/proto";
 import { QueueStatus, ReservePanel, useQueue, type Queue, type ReserveRequest } from "./TaskQueue";
+import { BehindStatus, type WaitActions } from "./TaskWaits";
+import type { TaskWaits } from "./waitsModel.ts";
 import { RowMenu, type RowMenuItem } from "./RowMenu";
 import { Markdown } from "./Markdown";
 import { call, onAccountsChanged, uploadTaskFile } from "./api";
@@ -150,10 +152,14 @@ export interface DetailProps {
   autoModeApi?: boolean;
   /** 목록이 연 예약(끌어 놓기·⋯): 내용 확인을 바로 연다 */
   reserveRequest?: ReserveRequest | null;
+  onReserveRequested?: () => void;
   /** 예약 위로·아래로·맨 앞으로(목록이 거르기에 맞춰 순번을 정한다) */
   onQueueStep?: (t: TaskView, dir: MoveDir) => void;
   /** 예약을 풀었다 */
-  onUnreserved?: (t: TaskView) => void;
+  onUnreserved?: (t: TaskView, q: TaskReservation) => void;
+  /** 예약이 앞 할 일을 기다리는 까닭과, 막힌 것을 푸는 동작 */
+  waits: TaskWaits;
+  waitActions?: WaitActions;
   /** 고른 task(새 task를 만드는 중이면 없음) */
   t: TaskView | null;
   board: TaskBoard;
@@ -219,7 +225,7 @@ export function TaskDetail(props: DetailProps) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
-  const queue = useQueue({ task: t, board: props.board, canEdit: props.canEdit && !!props.queueApi, afterApi: props.afterApi, afterAllApi: props.afterAllApi, accountApi: props.accountApi, autoModeApi: props.autoModeApi, request: props.reserveRequest, onUnreserved: props.onUnreserved });
+  const queue = useQueue({ task: t, board: props.board, canEdit: props.canEdit && !!props.queueApi, afterApi: props.afterApi, afterAllApi: props.afterAllApi, accountApi: props.accountApi, autoModeApi: props.autoModeApi, request: props.reserveRequest, onRequested: props.onReserveRequested, onUnreserved: props.onUnreserved });
   const state = t ? taskState(t, props.groups) : "wait";
   const label = t ? `할 일 ${t.title}` : props.gone ? "파일에서 빠진 할 일" : "새 할 일";
   return (
@@ -250,11 +256,12 @@ export function TaskDetail(props: DetailProps) {
 }
 
 /** 보기 권한: 같은 차례(제목·예약·맡은 쪽·형식 어긋남·메모·첨부·하위·자세히)를 읽기만 한다 */
-function ReadOnly({ t, board, byLine, groups, onPick, onOpenAttachment, onCover, queue }: DetailProps & { t: TaskView; queue: Queue }) {
+function ReadOnly({ t, board, byLine, groups, onPick, onOpenAttachment, onCover, queue, waits }: DetailProps & { t: TaskView; queue: Queue }) {
   return (
     <div className="task-detail-body">
       <h2 className="task-detail-title">{t.title}</h2>
-      <QueueStatus task={t} board={board} queue={queue} />
+      <QueueStatus task={t} board={board} queue={queue} waits={waits} onPick={onPick} />
+      {!waits.of.has(t.id ?? "") && <BehindStatus t={t} waits={waits} busy={false} onPick={onPick} />}
       <div className="task-detail-chips">
         <WhoChips t={t} labeled />
         {t.repo && <span className="task-chip task-repo">저장소 · {t.repo}</span>}
@@ -755,7 +762,8 @@ function TaskForm(props: DetailProps & { queue: Queue }) {
             autoFocus={!t}
           />
         </label>
-        {t && <QueueStatus task={t} board={board} queue={queue} />}
+        {t && <QueueStatus task={t} board={board} queue={queue} waits={props.waits} actions={props.canEdit && !dirty ? props.waitActions : undefined} busy={quiet} onPick={onPick} />}
+        {t && !props.waits.of.has(t.id ?? "") && <BehindStatus t={t} waits={props.waits} actions={props.canEdit && !dirty && !queue.preview ? props.waitActions : undefined} busy={quiet} onPick={onPick} />}
         <div className="task-props">
           {repoApi && (
             <label className="task-prop">
@@ -936,7 +944,7 @@ function TaskForm(props: DetailProps & { queue: Queue }) {
           </p>
         )}
         {t && queue.preview ? (
-          <ReservePanel task={t} board={board} afterApi={props.afterApi} afterAllApi={props.afterAllApi} accountApi={props.accountApi} autoModeApi={props.autoModeApi} queue={queue} />
+          <ReservePanel task={t} board={board} afterApi={props.afterApi} afterAllApi={props.afterAllApi} accountApi={props.accountApi} autoModeApi={props.autoModeApi} queue={queue} waits={props.waits} />
         ) : !base || dirty ? (
           <div className="task-detail-actions">
             <button className="btn btn-primary" disabled={busy || !dirty || draft.title.trim() === ""} data-testid="task-save">

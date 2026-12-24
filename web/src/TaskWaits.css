@@ -1,0 +1,70 @@
+/* 앞 할 일을 기다리는 예약(t-3407). 색·간격은 할 일 화면의 token을 쓴다 */
+.task-wait-stop { flex: 0 0 auto; color: var(--notice); }
+.task-wait-behind { display: inline-block; flex: 0 0 auto; box-sizing: border-box; width: 12px; height: 12px; margin: 2px; border: 2px dotted var(--reserved); border-radius: 50%; }
+.tasks-filter.task-chip > .task-wait-stop { margin-right: 4px; color: var(--notice); }
+.task-row.is-reserved.is-stopped:not(.is-selected) { background: color-mix(in srgb, var(--notice) 8%, transparent); }
+
+/* 칩은 넓은 목록에서 다른 칩들 앞, 좁은 목록에서 제목 줄 오른쪽 끝에 둔다: 어느 폭에서도 줄이 늘지 않는다 */
+.task-row.is-stopped[data-kind] { grid-template-columns: 16px minmax(0, 1fr) max-content minmax(28px, max-content); }
+.task-row.is-stopped[data-kind] > .task-menu-button, .task-row.is-stopped[data-kind] > .task-steps { grid-column: 4; }
+/* 상위 경로는 칩만큼 좁아져도 한 줄이다 */
+.task-row.is-stopped[data-kind] .task-crumb { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-wait-cell { display: flex; grid-column: 3; grid-row: 1; align-items: center; align-self: center; gap: var(--space-1); }
+.task-chip.task-wait-chip { position: relative; gap: 5px; overflow: visible; border-color: color-mix(in srgb, var(--notice) 60%, transparent); color: var(--notice); font-variant-numeric: tabular-nums; }
+.task-wait-chip.is-gone { border-style: dashed; }
+/* 누르는 자리는 줄 높이만큼 넓힌다 */
+.task-wait-chip::after { content: ""; position: absolute; inset: -9px -4px; }
+@container task-list (min-width: 640px) {
+  .task-row.is-stopped[data-kind] { grid-template-columns: 16px minmax(0, 1fr) max-content fit-content(60%) minmax(28px, max-content); }
+  .task-row.is-stopped[data-kind] > .task-row-chips { grid-column: 4; }
+  .task-row.is-stopped[data-kind] > .task-menu-button, .task-row.is-stopped[data-kind] > .task-steps { grid-column: 5; }
+}
+@media (max-width: 480px) {
+  .task-row.is-stopped[data-kind] > .task-pick { padding-right: 0; }
+  .task-wait-cell { align-self: start; margin-top: 7px; padding-right: var(--space-2); }
+  .task-wait-cell > .task-notes-mobile { position: static; }
+}
+
+.task-queue-controls.task-wait { align-items: stretch; }
+.task-wait-head { color: var(--notice); }
+.task-wait-head > svg { flex: 0 0 auto; width: 16px; height: 16px; }
+.task-wait-why { color: var(--text-strong); overflow-wrap: anywhere; }
+.task-wait-next { color: var(--text-dim); }
+.task-wait-link { display: inline; height: auto; min-width: 0; min-height: 0; padding: 0; border: 0; border-radius: 2px; background: none; color: inherit; font: inherit; font-weight: var(--fw-medium); text-align: left; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); text-underline-offset: 3px; white-space: normal; overflow-wrap: anywhere; cursor: pointer; }
+.task-wait-steps { display: flex; flex-direction: column; margin: var(--space-1) 0; padding: 0; list-style: none; }
+.task-wait-steps li { position: relative; display: flex; align-items: baseline; gap: var(--space-2); padding: 3px 0 3px 20px; }
+.task-wait-steps li > b { min-width: 0; color: var(--text-strong); font-weight: var(--fw-semibold); overflow-wrap: anywhere; }
+.task-wait-steps li::before { content: ""; position: absolute; left: 3px; top: 10px; z-index: 1; width: 7px; height: 7px; box-sizing: content-box; border: 1.5px solid var(--text-dim); border-radius: 50%; background: var(--bg-panel); }
+.task-wait-steps li:not(:last-child)::after { content: ""; position: absolute; left: 7.5px; top: 18px; bottom: -10px; border-left: 1.5px solid var(--border-strong); }
+.task-wait-steps li.is-me::before { border-color: var(--reserved); background: var(--reserved); }
+.task-wait-steps li.is-need::before { border-color: var(--notice); background: var(--notice); }
+.task-wait-word { flex: 0 0 auto; max-width: 60%; margin-left: auto; color: var(--text-dim); font-size: var(--fs-xs); text-align: right; overflow-wrap: anywhere; }
+.task-wait-steps li.is-need .task-wait-word { color: var(--notice); }
+.task-wait-choices { display: flex; flex-direction: column; gap: var(--space-1); margin: var(--space-1) 0; }
+.task-wait-choice { display: flex; flex-wrap: wrap; align-items: baseline; align-content: center; justify-content: space-between; gap: 0 var(--space-3); width: 100%; height: auto; min-height: 40px; padding: 9px var(--space-3); border: var(--hairline) solid var(--border); border-radius: var(--radius-md); background: transparent; color: var(--text); font-size: var(--fs-sm); text-align: left; white-space: normal; }
+.task-wait-choice b { color: var(--text-strong); font-weight: var(--fw-semibold); }
+.task-wait-choice span { color: var(--text-dim); font-size: var(--fs-xs); }
+.task-wait-choice.is-first { border-color: var(--accent); background: var(--accent-tint); }
+@media (hover: hover) { .task-wait-choice:not(:disabled):hover { background: var(--bg-hover); } }
+.task-wait-list { margin: 0 0 var(--space-3); padding: 0; list-style: none; color: var(--text); font-size: var(--fs-sm); }
+.task-wait-list li { overflow-wrap: anywhere; }
+.task-wait-note { display: flex; align-items: flex-start; gap: var(--space-2); margin: 0; color: var(--notice); font-size: var(--fs-xs); line-height: 1.5; }
+.task-wait-note > svg { flex: 0 0 auto; width: 14px; height: 14px; margin-top: 2px; }
+.task-wait-also { display: flex; align-items: center; gap: var(--space-2); font-size: var(--fs-sm); }
+.task-reserve-after-many .task-wait-word { padding-left: var(--space-2); }
+.task-reserve-after-many .task-wait-word.is-need { color: var(--notice); }
+@media (max-width: 640px) {
+  .task-wait-choice { min-height: 48px; }
+  .task-wait-steps li { padding-block: 8px; }
+  .task-wait-steps li::before { top: 15px; }
+  .task-wait-steps li:not(:last-child)::after { top: 23px; bottom: -15px; }
+}
+/* 상세가 열려 있으면 알림이 상세 아래 단추를 덮지 않는다. 휴대폰은 전체 화면 상세 위에 보인다 */
+.task-undo.is-wait .task-undo-text { white-space: normal; }
+/* 알림이 덮은 맨 아랫줄도 밀어 올려 누를 수 있다 */
+.tasks-view:has(> .task-undo.is-wait) .tasks-scroll { padding-bottom: calc(160px + env(safe-area-inset-bottom, 0px)); }
+@media (min-width: 1024px) { .tasks-view:has(.task-detail) > .task-undo { left: 30%; max-width: 56%; } }
+@media (max-width: 640px) {
+  .task-undo.is-wait { width: max-content; }
+  .tasks-view:has(.task-detail) > .task-undo.is-wait { position: fixed; bottom: calc(140px + env(safe-area-inset-bottom, 0px)); z-index: calc(var(--z-modal) + 1); }
+}

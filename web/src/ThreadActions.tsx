@@ -215,7 +215,7 @@ function ParkDialog({ t, running, onClose }: { t: ThreadView; running: boolean; 
   );
 }
 
-function UnparkDialog({ t, onClose }: { t: ThreadView; onClose: () => void }) {
+export function UnparkDialog({ t, onClose }: { t: ThreadView; onClose: () => void }) {
   const [p, setP] = useState<UnparkPreview | null>(null);
   const [pick, setPick] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
