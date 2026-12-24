@@ -1124,7 +1124,7 @@ impl Host {
             FrontRequest::PaneRun { machine, name, argv, cwd, cols, rows, profile } => {
                 let mid = self.resolve_machine(machine.as_deref())?;
                 let resolved_profile =
-                    profile.as_deref().map(|name| self.resolved_profile(None, &mid, name)).transpose()?;
+                    profile.as_deref().map(|name| self.resolved_pane_profile(&mid, name)).transpose()?;
                 let spec = SpawnSpec {
                     name: name.unwrap_or_default(),
                     argv,

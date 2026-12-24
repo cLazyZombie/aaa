@@ -30,7 +30,7 @@ export const SAFETY_CHOICES: Record<string, readonly string[]> = {
 
 /** safety key의 뜻(화면 글) */
 export const SAFETY_WORDS: Record<string, string> = {
-  yolo: "thread를 묻지 않고 시작하고 thread·coordinator를 권한 건너뛰기 인자로 띄운다",
+  yolo: "thread를 묻지 않고 시작하고 thread·coordinator·새 pane의 Codex를 권한 건너뛰기 인자로 띄운다",
   start_threads: "propose: coordinator가 제안하고 사용자가 시작 · auto: 바로 시작",
   trust_screens: "thread pane의 폴더·hook 신뢰 창에 누가 답하나",
   coordinator_deploy: "사용자가 채팅으로 지시한 배포를 coordinator가 할 수 있나",

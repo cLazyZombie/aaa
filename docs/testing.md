@@ -5292,4 +5292,5 @@ E2E 134의 Codex 초기 사용량 응답·native press 경합 대조와 수리�
 - [자동화 thread의 짧은 끝내기 검증(t-3392)](testing-automation-close-idle-t-3392.md)
 - [막힌 예약 알림 검증(t-3407)](testing-task-waits-t-3407.md)
 - [md 보기 검증(t-3408)](testing-md-viewer-t-3408.md)
+- [새 pane Codex의 yolo 검증(t-3414)](testing-pane-codex-yolo-t-3414.md)
 - [음성 API 검증(t-3410)](testing-voice-t-3410.md)

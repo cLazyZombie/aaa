@@ -3337,6 +3337,65 @@ fn pane_run_with_profile_starts_harness_with_hooks() {
     });
 }
 
+/// yolo가 켜진 프로젝트의 새 pane은 Codex만 권한 건너뛰기로 뜬다(plan §8.576). 끄면 전처럼 붙이지 않고, 다시 띄워도 한 번이다.
+#[test]
+fn new_pane_codex_follows_project_yolo() {
+    use aaa_common::front::FrontClient;
+    use aaa_proto::{FrontRequest, FrontResponse};
+    const SKIP: &str = "--dangerously-bypass-approvals-and-sandbox";
+    let w = world();
+    let codex = w.scripts.join("codex");
+    std::fs::copy(w.scripts.join("fake.sh"), &codex).unwrap();
+    std::fs::set_permissions(&codex, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let conf = w.h.cfg.join("host.toml");
+    let base = std::fs::read_to_string(&conf).unwrap()
+        + &format!(
+            "\n[profiles.sol]\nagent = \"codex\"\ncommand = [{codex:?}]\n\
+             [profiles.boxed]\nagent = \"codex\"\ncommand = [{codex:?}]\nargs = [\"--sandbox\", \"read-only\"]\n"
+        );
+    let safety = |tables: &str| std::fs::write(&conf, format!("{base}\n{tables}")).unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let open = |profile: &str| {
+        rt.block_on(async {
+            let run = FrontRequest::PaneRun {
+                machine: Some("labA".into()),
+                name: None,
+                argv: vec![],
+                cwd: Some(path_str(&w.repo).to_string()),
+                cols: None,
+                rows: None,
+                profile: Some(profile.into()),
+            };
+            let mut c = FrontClient::connect_as(&w.h.state, "web-new").await.unwrap();
+            match c.call(run).await.unwrap() {
+                Ok(FrontResponse::Pane(p)) => p,
+                other => panic!("{profile}: {other:?}"),
+            }
+        })
+    };
+    let count = |argv: &[String]| argv.iter().filter(|a| *a == SKIP).count();
+
+    safety("[safety.default]\nyolo = true\n[safety.demo]\nyolo = false\n");
+    assert_eq!(count(&open("sol").argv), 0, "프로젝트가 끄면 모든 프로젝트 기본값이 켜져 있어도 붙이지 않는다");
+
+    // 사용자의 설정 모양: 프로젝트 표에만 켠다. host를 다시 띄우지 않고 닿는다
+    safety("[safety.demo]\nyolo = true\n");
+    let pane = open("sol");
+    assert_eq!(count(&pane.argv), 1, "{:?}", pane.argv);
+    let boxed = open("boxed").argv;
+    assert!(count(&boxed) == 0 && boxed.windows(2).any(|a| a == ["--sandbox", "read-only"]), "{boxed:?}");
+    // 범위는 Codex다
+    let claude = open("sticky").argv;
+    assert!(!claude.iter().any(|a| a.contains("dangerously")), "{claude:?}");
+
+    w.wait_screen(&pane.id, "fake>");
+    w.h.ok(&["pane", "run", &pane.id, "exit-one"]);
+    wait_for("새 pane의 Codex 끝남", T, || (w.h.pane(&pane.id)["state"] != "running").then_some(()));
+    let again = w.h.ok(&["pane", "resume", &pane.id]);
+    let argv: Vec<String> = serde_json::from_value(again["argv"].clone()).unwrap();
+    assert_eq!(argv, pane.argv, "다시 띄우기는 같은 인자다");
+}
+
 /// N-1 agent는 계속 연결된다. 중앙 정의를 받을 기능이 없으면 시작만 이유와 함께 거부한다.
 #[tokio::test(flavor = "multi_thread")]
 async fn legacy_agent_stays_connected_but_cannot_drop_host_profile() {

@@ -182,7 +182,7 @@ async fn the_public_address_asks_for_the_passkey_unless_a_local_process_forges_i
     let (cookie, _) = l.0.redeem_pairing(&code, "휴대폰").unwrap();
     let id = l.0.device_role(&cookie).unwrap().0;
     let at = format!("https://{PUBLIC}");
-    l.0.db.passkey_add("cred", &id, "mac-a.example.ts.net", &[1], 0, 1).unwrap();
+    l.0.db.passkey_put("cred", &id, "mac-a.example.ts.net", &[1], 0).unwrap();
     let ask = async |path: &str, on: bool, peer: &str| {
         let mut req = Request::builder()
             .method("POST")
@@ -235,10 +235,16 @@ async fn voice_cannot_open_a_pane_or_widen_permissions() {
                 .header("authorization", format!("Bearer {token}"))
                 .header("content-type", "application/json")
                 .header("idempotency-key", "k")
+                // 웹 주소에는 같은 주소의 화면처럼 보내 앞문을 지나게 한다: 인증에서 막히는지 본다
+                .header(if path == "/api/v1/call" { "origin" } else { "x-none" }, format!("http://{LOOP}"))
                 .body(Body::from(request.to_string()))
                 .unwrap();
             req.extensions_mut().insert(ConnectInfo(Peer("127.0.0.1:1".parse().unwrap())));
-            assert_eq!(super::super::router(l.0.clone()).oneshot(req).await.unwrap().status(), want, "{path} {request}");
+            assert_eq!(
+                super::super::router(l.0.clone()).oneshot(req).await.unwrap().status(),
+                want,
+                "{path} {request}"
+            );
         }
         // 음성이 host 안에서 쓰는 신원은 보기뿐이다
         let request: FrontRequest = serde_json::from_value(request).unwrap();
