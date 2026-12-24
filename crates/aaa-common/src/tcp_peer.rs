@@ -6,7 +6,7 @@
 use std::net::SocketAddrV4;
 
 /// `client`(연결한 쪽 주소)에서 `server` 포트로 난 loopback 연결을 연 프로세스 모두. fd를 나눠 가졌으면 여럿이다.
-/// 같은 포트라도 주소가 다르면 다른 연결이다(`127.0.0.2:P`로 남의 `127.0.0.1:P`인 척할 수 없다).
+/// 같은 포트라도 주소가 다르면 다른 연결이다(다른 loopback 주소에 묶어 남의 연결인 척할 수 없다).
 pub fn holders(client: SocketAddrV4, server: u16) -> Vec<u32> {
     #[cfg(target_os = "macos")]
     {
