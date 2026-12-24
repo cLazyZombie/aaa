@@ -182,7 +182,7 @@ fn webkit(_: u32) -> bool {
 }
 
 /// 커널은 `/System/Library`가 아니라 cryptex의 긴 경로로 알려 주므로 앞과 끝만 본다
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 fn webkit_image(image: &std::path::Path) -> bool {
     image.starts_with("/System")
         && image.ends_with(
