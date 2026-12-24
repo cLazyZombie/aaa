@@ -148,7 +148,7 @@ print(os.getsid(top)); print(r.stdout)`;
   });
 
   await step("Tailnet 프록시 꼴·바꿔 친 이름·틀린 토큰·다른 사이트의 요청은 거절되고 coordinator에 닿지 않는다", async () => {
-    const proxied = { "x-forwarded-for": "100.64.0.9", "x-forwarded-proto": "https" };
+    const proxied = { "x-forwarded-for": "192.0.2.9", "x-forwarded-proto": "https" };
     await refused(send("바깥 말", undefined, { headers: { host: "mac-a.example.ts.net:8443", ...proxied } }), 403, "not_local");
     await refused(send("바깥 말", undefined, { headers: proxied }), 403, "not_local");
     await refused(send("바깥 말", undefined, { headers: { host: "evil.example" } }), 403, "not_local");

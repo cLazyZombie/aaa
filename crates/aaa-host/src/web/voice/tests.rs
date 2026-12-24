@@ -84,13 +84,13 @@ async fn refuses_tailnet_and_proxied_requests_even_with_the_token() {
     l.0.voice_set(true, false, "device:t").unwrap();
     for method in ["GET", "POST"] {
         for (peer, extra) in [
-            (LOCAL, vec![("host", PUBLIC), ("x-forwarded-for", "100.64.0.9"), ("x-forwarded-proto", "https")]),
+            (LOCAL, vec![("host", PUBLIC), ("x-forwarded-for", "192.0.2.9"), ("x-forwarded-proto", "https")]),
             (LOCAL, vec![("host", PUBLIC)]),
-            (LOCAL, vec![("x-forwarded-for", "100.64.0.9")]),
+            (LOCAL, vec![("x-forwarded-for", "192.0.2.9")]),
             (LOCAL, vec![("x-forwarded-host", PUBLIC)]),
             (LOCAL, vec![("tailscale-user-login", "a@example.com")]),
-            (LOCAL, vec![("forwarded", "for=100.64.0.9")]),
-            (Some("100.64.0.9:50000"), vec![]),
+            (LOCAL, vec![("forwarded", "for=192.0.2.9")]),
+            (Some("192.0.2.9:50000"), vec![]),
             (None, vec![]),
         ] {
             assert_eq!(ask(&l, method, peer, &extra).await, (403, "not_local".into()), "{method} {peer:?} {extra:?}");
