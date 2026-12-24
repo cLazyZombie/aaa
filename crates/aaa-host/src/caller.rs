@@ -168,16 +168,27 @@ fn outside(pid: u32, panes: &[(String, u32)], own: &[u32], jobs: &[String], brow
     Ok(())
 }
 
-/// macOS가 가진 WebKit의 연결 프로세스인가. 커널은 cryptex 경로로 알려 준다. 이 폴더들에는 사용자 권한으로 같은 이름의 파일을 둘 수 없다
+/// macOS가 가진 WebKit의 연결 프로세스인가: 시스템 폴더 아래의 그 자리이고 파일 주인이 root다. 사용자 권한으로는 꾸밀 수 없다
+#[cfg(target_os = "macos")]
 fn webkit(pid: u32) -> bool {
-    process::image(pid).is_some_and(|image| webkit_image(&image))
+    use std::os::unix::fs::MetadataExt;
+    process::image(pid)
+        .is_some_and(|image| webkit_image(&image) && std::fs::metadata(&image).is_ok_and(|file| file.uid() == 0))
 }
 
+#[cfg(not(target_os = "macos"))]
+fn webkit(_: u32) -> bool {
+    false
+}
+
+/// 커널은 `/System/Library`가 아니라 cryptex의 긴 경로로 알려 주므로 앞과 끝만 본다
+#[cfg(any(target_os = "macos", test))]
 fn webkit_image(image: &std::path::Path) -> bool {
-    image.file_name().is_some_and(|name| name == "com.apple.WebKit.Networking")
-        && ["/System/Library", "/System/Cryptexes", "/System/Volumes/Preboot/Cryptexes"]
-            .iter()
-            .any(|root| image.starts_with(root))
+    image.starts_with("/System")
+        && image.ends_with(
+            "System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking.xpc/\
+             Contents/MacOS/com.apple.WebKit.Networking",
+        )
 }
 
 /// launchd가 띄운 앱의 살아 있는 자손인가. Codex는 명령을 새 세션으로 띄워 떼어 낸 프로세스와 같아 보이지만 조상이 앱까지
@@ -271,17 +282,12 @@ mod tests {
         let job = aaa_common::tcp_peer::job(orphan).unwrap();
         assert!(outside(orphan, &[], &[], &["다른 묶음".into()], false).is_err(), "말은 받지 않는다");
         assert!(outside(orphan, &[], &[], &["다른 묶음".into()], true).is_err(), "기억하지 못한 묶음에서 달아난 것");
-        let networking = "Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking";
-        for (root, want) in [
-            ("/System/Volumes/Preboot/Cryptexes/OS/System/", true),
-            ("/System/", true),
-            ("/", false),
-            ("/System/Volumes/Data/", false),
-            ("/tmp/", false),
-        ] {
+        let networking = "System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/\
+                          com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking";
+        for (root, want) in [("/System/Cryptexes/OS/", true), ("/", true), ("/tmp/", false)] {
             assert_eq!(webkit_image(std::path::Path::new(&format!("{root}{networking}"))), want, "{root}");
         }
-        assert!(!webkit_image(std::path::Path::new("/System/Library/CoreServices/launchd")));
+        assert!(!webkit_image(std::path::Path::new("/System/tmp/com.apple.WebKit.Networking")));
         assert!(outside(orphan, &[], &[], &[job], true).is_err(), "aaa 묶음에서 달아난 것");
         assert!(outside(orphan, &[], &[], &[], true).is_err(), "묶음을 모르는 개발 실행");
         // SAFETY: 위에서 띄운 sleep의 pid다
