@@ -1,0 +1,38 @@
+/* md 파일 보기(plan §8.575): 꾸밈·원문 단추, 문서 제목, 휴대폰 「더 보기」 */
+.mode-switch {
+  display: inline-flex;
+  flex: none;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+}
+.mode-switch button {
+  min-height: 26px;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: calc(var(--radius-md) - 2px);
+  background: none;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.mode-switch button[aria-pressed="true"] { background: var(--bg-hover); color: var(--text-strong); font-weight: var(--fw-semibold); }
+
+/* 문서로 읽는 제목: 단계마다 크기가 다르고 위가 넓다 */
+.file-viewer-markdown .markdown-h1 { margin-bottom: var(--space-4); font-size: 1.6em; }
+.file-viewer-markdown .markdown-h2 { margin-top: calc(var(--space-5) * 1.4); font-size: 1.28em; }
+.file-viewer-markdown .markdown-h3 { margin-top: var(--space-5); font-size: 1.1em; }
+.file-viewer-markdown.markdown > :first-child { margin-top: 0; }
+
+/* 문서를 넘겨도 창 크기와 단추 자리가 그대로다 */
+@media (pointer: fine) { .file-viewer.file-viewer-doc { height: min(92vh, 100%); } }
+
+.file-viewer-more { position: relative; }
+.file-viewer-more > .menu { position: absolute; top: 100%; right: 0; z-index: 2; min-width: 190px; }
+.file-viewer-more .menu-item { justify-content: flex-start; min-height: 44px; border: 0; text-decoration: none; }
+
+@media (pointer: coarse) { .mode-switch button { min-height: 38px; } }
+@media (max-width: 600px) { .file-viewer-header, .file-viewer-header .file-viewer-actions { gap: var(--space-2); } }

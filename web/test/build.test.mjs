@@ -61,8 +61,12 @@ test("실제 Vite 빌드의 동일 출력·변경·삭제와 실패 때 이전 d
   writeFileSync(join(root, "index.html"), '<script type="module" src="/main.js"></script>');
   writeFileSync(join(root, "main.js"), 'document.title = "first";');
   writeFileSync(join(root, "public", "old.txt"), "remove me");
+  mkdirSync(join(root, "src", "doc"), { recursive: true });
+  writeFileSync(join(root, "src", "doc", "main.tsx"), 'import "./page.css";\ndocument.title = "doc";');
+  writeFileSync(join(root, "src", "doc", "page.css"), "body { margin: 0 }");
   const dist = join(root, "dist");
   await buildWeb(root);
+  assert.deepEqual(readdirSync(join(dist, "doc-page")).sort(), ["page.css", "page.js"], "문서 페이지는 앱 묶음 밖의 한 쌍이다");
   for (const name of snapshot(dist).keys()) utimesSync(join(dist, name), 1, 1);
   const before = snapshot(dist);
   await buildWeb(root);

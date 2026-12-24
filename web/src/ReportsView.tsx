@@ -2,12 +2,12 @@
 // 활동 막대 「보고서」·`#reports`가 목록을, `#report=<프로젝트>/<이름>`이 보고서 하나를 연다. 한 번 연 뒤에는 다른 화면으로 가도
 // 그려 둔 채 숨긴다(App): 돌아오면 열어 둔 보고서·굴린 자리가 그대로다. 보고서 HTML은 thread 결과물처럼 sandbox iframe(opaque origin)이다.
 // 보고서 안 그림을 누르면 앱 크게 보기로 연다(plan §8.353: host가 붙인 알림을 그 iframe에서만 받는다).
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ExternalLink, ListPlus, RefreshCw } from "lucide-react";
 import type { DeviceRole, LibraryFile, LibraryView } from "./gen/proto";
 import { ApiError, call } from "./api";
 import { Icon } from "./icons";
-import { Markdown, MarkdownCaptionContext, MarkdownImageContext, MarkdownAttachmentContext } from "./Markdown";
+import { OpenDocContext, Markdown, MarkdownCaptionContext, MarkdownImageContext, MarkdownAttachmentContext } from "./Markdown";
 import { DrawerToggle, HeadMore, HeadNote } from "./drawer";
 import { LIBRARY_SANDBOX } from "./FileViewer";
 import { useFrameImages, useLightbox, type LightboxState } from "./Lightbox";
@@ -15,6 +15,7 @@ import { markdownImages, reportMarkdownImage } from "./reportImages";
 import { ReportThread, ReportsPanel, openReportWindow } from "./ReportsPanel";
 import { formatBytes } from "./formatBytes";
 import { reportDocLink } from "./tasksModel";
+import { browserClick } from "./reportLinks";
 import { LibraryCopyNotice } from "./LibraryCopyNotice";
 import { diagnosticReason } from "./errorDiagnostic";
 import { NoteButton, NoteEditor, SelectionActions } from "./ChatQuote";
@@ -241,6 +242,7 @@ function ReportDetail({ report, onBack, onAddDoc, onVersion, canNote = false, se
   const index = lib?.files.find((f) => f.path === "index.html" && !f.on_agent);
   const size = lib ? lib.files.reduce((n, f) => n + f.size, 0) : null;
   const lightbox = useLightbox();
+  const openDoc = useContext(OpenDocContext);
   const frame = useRef<HTMLIFrameElement>(null);
   const page = lib && index ? lib.base + "index.html" : null;
   useFrameImages(frame, page, lightbox.open);
@@ -307,7 +309,7 @@ function ReportDetail({ report, onBack, onAddDoc, onVersion, canNote = false, se
                 {lib.files.map((f) => (
                   <li key={f.path}>
                     <Icon name="file" />
-                    <a href={lib.base + encodePath(f.path)} target="_blank" rel="noopener noreferrer">
+                    <a href={lib.base + encodePath(f.path)} target="_blank" rel="noopener noreferrer" onClick={(e) => { if (!browserClick(e) && openDoc?.(lib.base + encodePath(f.path))) e.preventDefault(); }}>
                       {f.path}
                     </a>
                     <span className="size">{formatBytes(f.size)}</span>

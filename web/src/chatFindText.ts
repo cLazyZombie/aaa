@@ -99,6 +99,7 @@ export function markdownFindSegments(markdown: string, canOpen: boolean): string
           inline(node.children, open);
           break;
         case "link":
+        case "anchor":
           inline(node.children, false);
           break;
         case "file":

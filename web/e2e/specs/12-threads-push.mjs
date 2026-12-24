@@ -181,7 +181,7 @@ export default async function ({ page }) {
     if (inner.title !== "결과 보고" || inner.pic !== 1 || inner.parent !== "blocked" || inner.cookie === "visible" || inner.api === "200") {
       throw new Error(`결과물 페이지 ${JSON.stringify(inner)}`);
     }
-    await viewer.getByRole("button", { name: "소스" }).click();
+    await viewer.getByRole("button", { name: "원문" }).click();
     await until("결과물 페이지 소스", async () => (await viewer.getByTestId("file-viewer-code").textContent().catch(() => "")).includes('id=t>결과 보고'));
     // 내려받기는 attachment로 온다
     const dl = await viewer.locator('a[aria-label="내려받기"]').getAttribute("href");
@@ -190,7 +190,9 @@ export default async function ({ page }) {
       return [r.status, r.headers.get("content-disposition")];
     }, dl);
     if (!dl.endsWith("/index.html?download=1") || got[0] !== 200 || got[1] !== "attachment; filename*=UTF-8''index.html") throw new Error(`내려받기 ${dl} ${JSON.stringify(got)}`);
-    // 다른 파일을 골라도 기록 칸은 하나다: 뒤로 한 번에 닫히고 thread 보기로 돌아온다
+    // 문서에서 연 파일은 기록 한 칸을 더한다(plan §8.575): 뒤로는 앞 문서로, 한 번 더 누르면 닫혀 thread 보기로 돌아온다
+    await page.goBack();
+    await domIs(page, "앞 문서로", () => document.querySelector('[data-testid="file-viewer"] .markdown-h1')?.textContent === "결과 메모");
     await page.goBack();
     await domIs(page, "결과물 파일 보기 닫힘", () => !document.querySelector('[data-testid="file-viewer"]') && !!document.querySelector('[data-testid="thread-view"]'));
     // agent에 남은 큰 binary: 내려받으라고 한다

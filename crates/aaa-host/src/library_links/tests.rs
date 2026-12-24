@@ -1424,3 +1424,132 @@ fn capacity_never_leaves_latest_alias_pointing_at_an_older_archived_version() {
     assert!(lab.h.report_library("demo", first.report_id.as_deref().unwrap(), None, false).is_ok());
     assert!(lab.h.report_library("demo", second.report_id.as_deref().unwrap(), None, false).is_err());
 }
+
+/// 문서로 연 md만 꾸민 페이지로 바뀐다(plan §8.575). 원본을 읽는 다른 요청과 만료·폐기·없는 파일·폴더 밖의 답은 원문 그대로다.
+#[tokio::test]
+async fn markdown_opened_as_a_document_is_a_page_and_every_other_answer_is_unchanged() {
+    let lab = Lab::new();
+    let md = "# 제목\n<script>steal()</script>\n[밖](../../secret.md)\n";
+    let source = lab.state.join("input");
+    std::fs::create_dir_all(source.join("docs")).unwrap();
+    for name in ["docs/a.md", "b.MARKDOWN", "note.txt"] {
+        std::fs::write(source.join(name), md).unwrap();
+    }
+    let big = "가나다라\n".repeat(30_000);
+    std::fs::write(source.join("big.md"), &big).unwrap();
+    std::fs::write(source.join("broken.md"), b"a\xff\n| x\n```\n").unwrap();
+    std::fs::write(source.join("empty.md"), b"").unwrap();
+    let link = publish(&lab, "doc", &source, false).await;
+    let h = lab.h.clone();
+    let ask = async |method: &str, path: &str, mode: &str, dest: &str, extra: &[(&str, &str)]| {
+        let mut req = Request::builder().method(method).uri(path).header("Host", "127.0.0.1:7000");
+        if !mode.is_empty() {
+            req = req.header("Sec-Fetch-Mode", mode).header("Sec-Fetch-Dest", dest);
+        }
+        for (key, value) in extra {
+            req = req.header(*key, *value);
+        }
+        let res = crate::web::router(h.clone()).oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+        let (parts, body) = res.into_parts();
+        (parts.status, parts.headers, to_bytes(body, 4 << 20).await.unwrap().to_vec())
+    };
+    let head = |headers: &axum::http::HeaderMap, key: &str| {
+        headers.get(key).map(|v| v.to_str().unwrap().to_string()).unwrap_or_default()
+    };
+    let url = |path: &str| format!("{}{path}", link.base);
+    let data = |body: &[u8]| -> serde_json::Value {
+        let html = std::str::from_utf8(body).unwrap();
+        serde_json::from_str(html.split("id=\"doc\">").nth(1).unwrap().split("</script>").next().unwrap()).unwrap()
+    };
+
+    for (path, dest) in [("docs/a.md", "document"), ("docs/a.md", "iframe"), ("b.MARKDOWN", "document")] {
+        let (status, headers, body) = ask("GET", &url(path), "navigate", dest, &[]).await;
+        assert_eq!((status, head(&headers, "content-type").as_str()), (StatusCode::OK, "text/html; charset=utf-8"));
+        let page = String::from_utf8(body.clone()).unwrap();
+        assert!(!page.contains("<script>steal"), "본문은 실행되는 HTML이 아니다");
+        let doc = data(&body);
+        assert_eq!(
+            (doc["text"].as_str(), doc["path"].as_str(), doc["folder"].as_bool()),
+            (Some(md), Some(path), Some(true))
+        );
+        let policy = head(&headers, "content-security-policy");
+        let folder = format!("http://127.0.0.1:7000{}", link.base);
+        assert!(policy.starts_with("sandbox allow-scripts ") && !policy.contains("allow-same-origin"), "{policy}");
+        assert!(policy.contains(&format!("connect-src {folder};")), "{policy}");
+        assert!(policy.contains(&format!("img-src {folder} data:;")), "{policy}");
+        let nonce = policy.split("'nonce-").nth(1).unwrap().split('\'').next().unwrap();
+        assert_eq!(page.matches(&format!("<script nonce=\"{nonce}\">")).count(), 1);
+        assert!(!policy.contains("unsafe-eval") && !policy.contains(&format!("script-src {folder}")), "{policy}");
+        assert_eq!(head(&headers, "cache-control"), "private, no-store");
+    }
+    assert!(lab.h.latest_library_link("demo", "doc").unwrap().last_opened_at_ms.is_some(), "꾸민 페이지도 열람이다");
+
+    // 원본을 읽는 요청
+    let raw: &[(&str, &str, &str, &str, &str, &[(&str, &str)])] = &[
+        ("표지 없음", "GET", "docs/a.md", "", "", &[]),
+        ("fetch", "GET", "docs/a.md", "cors", "empty", &[]),
+        ("그림", "GET", "docs/a.md", "no-cors", "image", &[]),
+        ("내려받기", "GET", "docs/a.md?download=1", "navigate", "document", &[]),
+        ("원문", "GET", "docs/a.md?raw=1", "navigate", "document", &[]),
+        ("미리 읽기", "GET", "docs/a.md", "navigate", "document", &[("Sec-Purpose", "prefetch")]),
+        ("md가 아님", "GET", "note.txt", "navigate", "document", &[]),
+    ];
+    for (name, method, path, mode, dest, extra) in raw {
+        let (status, headers, body) = ask(method, &url(path), mode, dest, extra).await;
+        assert_eq!((status, body.as_slice()), (StatusCode::OK, md.as_bytes()), "{name}");
+        assert_eq!(head(&headers, "content-type"), "text/plain; charset=utf-8", "{name}");
+        assert_eq!(
+            head(&headers, "content-disposition").starts_with("attachment"),
+            path.ends_with("download=1"),
+            "{name}"
+        );
+    }
+    let (status, headers, body) = ask("HEAD", &url("docs/a.md"), "navigate", "document", &[]).await;
+    assert_eq!((status, body.len()), (StatusCode::OK, 0));
+    assert_eq!(head(&headers, "content-type"), "text/plain; charset=utf-8", "앱은 HEAD의 종류로 보기를 고른다");
+    assert_eq!(head(&headers, "content-length"), md.len().to_string());
+    let (status, _, body) = ask("GET", &url("docs/a.md"), "navigate", "document", &[("Range", "bytes=0-2")]).await;
+    assert_eq!((status, body.as_slice()), (StatusCode::PARTIAL_CONTENT, &md.as_bytes()[..3]));
+
+    // 큰 글은 앞 256KiB의 온전한 줄까지, 깨진 글·빈 글도 페이지다
+    let (_, _, body) = ask("GET", &url("big.md"), "navigate", "document", &[]).await;
+    let doc = data(&body);
+    assert_eq!(doc["size"], big.len());
+    let shown = doc["shown"].as_u64().unwrap() as usize;
+    assert!(shown <= 256 * 1024 && shown > 256 * 1024 - 13, "{shown}");
+    assert_eq!(doc["text"].as_str().unwrap(), &big[..shown]);
+    let (_, _, body) = ask("GET", &url("broken.md"), "navigate", "document", &[]).await;
+    assert_eq!(data(&body)["text"], "a\u{fffd}\n| x\n```\n");
+    let (status, _, body) = ask("GET", &url("empty.md"), "navigate", "document", &[]).await;
+    assert_eq!((status, data(&body)["text"].as_str()), (StatusCode::OK, Some("")));
+
+    // 열지 못하는 주소의 답은 문서로 열 때와 원본을 읽을 때가 같다
+    std::fs::write(lab.state.join("projects/secret.md"), b"secret").unwrap();
+    let cap = link.base.trim_matches('/').strip_prefix("v/").unwrap();
+    let same = async |path: &str, want: StatusCode| {
+        let doc = ask("GET", path, "navigate", "document", &[]).await;
+        let plain = ask("GET", path, "cors", "empty", &[]).await;
+        assert_eq!((doc.0, &doc.1, &doc.2), (plain.0, &plain.1, &plain.2), "{path}");
+        assert_eq!(doc.0, want, "{path}");
+        assert!(!head(&doc.1, "content-type").starts_with("text/html"), "{path}");
+    };
+    same(&url("missing.md"), StatusCode::NOT_FOUND).await;
+    for out in ["%2e%2e/%2e%2e/secret.md", "..%2f..%2fsecret.md", ".hidden.md"] {
+        let (status, _, body) = ask("GET", &url(out), "navigate", "document", &[]).await;
+        assert!(status.is_client_error() && !String::from_utf8_lossy(&body).contains("secret"), "{out}: {status}");
+    }
+    assert!(lab.h.signed_library_at(cap, link.expires_at_ms).is_err());
+    lab.h.library_link_revoke(&link.id, "test").unwrap();
+    same(&url("docs/a.md"), StatusCode::UNAUTHORIZED).await;
+    let past = LibraryLinkRow {
+        id: "00112233".into(),
+        project: "demo".into(),
+        thread: "doc".into(),
+        created: 1,
+        expires: 2,
+        opened: None,
+        revoked: false,
+    };
+    let gone = lab.h.link_view(lab.h.db.library_link_issue(past).unwrap().0);
+    same(&format!("{}docs/a.md", gone.base), StatusCode::UNAUTHORIZED).await;
+}

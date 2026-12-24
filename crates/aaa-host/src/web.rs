@@ -44,6 +44,7 @@ use crate::output::{OUTPUT_HARD_BYTES, OUTPUT_STALLED_CLOSE_CODE, OutputWindow, 
 
 mod agy_login;
 mod assets;
+mod doc_page;
 #[cfg(test)]
 mod events_tests;
 mod report_delivery;

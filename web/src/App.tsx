@@ -63,6 +63,7 @@ import { justWoke, raiseAlert, unableSince, useAlerts, useAlertSoundUnlock } fro
 import { Droplet } from "./herdr/Droplet.tsx";
 import { showDroplet } from "./herdr/droplet";
 import { useFileViewer } from "./herdr/useFileViewer.ts";
+import { OpenDocContext } from "./Markdown.tsx";
 import { FileViewer } from "./FileViewer.tsx";
 import { NewSessionDialog } from "./NewSessionDialog";
 import { RecentSwitcher } from "./RecentSwitcher";
@@ -71,7 +72,7 @@ import { CommandPalette, type PaletteActions } from "./CommandPalette";
 import { currentAppearance, updateAppearance, useAppearance } from "./theme";
 import { passingFolder, recentDirectories } from "./herdr/recent-directories.ts";
 import { useMediaQuery } from "./herdr/useMediaQuery.ts";
-import { inAppLink } from "./reportLinks.ts";
+import { docLink, inAppLink } from "./reportLinks.ts";
 import type { AppRef } from "./appRef";
 import { normalizeAppTarget, uniqueAppTargets, type AppId } from "./appIds";
 import { AppRefChip, AppRefContext, type AppRefLook, type AppRefs, type ChipAsk } from "./AppRefChip";
@@ -1257,7 +1258,15 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
     document.documentElement.dataset.wakeLock = `${keepScreenOn ? "on" : "off"} ${holdScreen ? "hold" : "free"} ${viewing}`;
   }, [keepScreenOn, holdScreen, viewing]);
   // 파일 보기(결정 20 D7, herdr-web-ui useFileViewer): 휴대폰 뒤로가 닫도록 기록 한 칸이다
-  const { viewing: fileViewing, openFile, closeFile } = useFileViewer();
+  const { viewing: fileViewing, openFile, closeFile, backFile, raw: fileRaw, setRaw: setFileRaw } = useFileViewer();
+  const filePlace = { from: fileViewing?.from, top: fileViewing?.top, anchor: fileViewing?.anchor, raw: fileRaw, onRaw: setFileRaw, onBack: backFile };
+  // 보고·질문의 md 첨부 링크(plan §8.575): 넓은 창도 새 탭 대신 파일 보기로 연다
+  const openDoc = useCallback((href: string): boolean => {
+    const doc = docLink(href, location.origin);
+    if (doc === null) return false;
+    openFile({ path: doc.path, pane: null, view: doc.base, anchor: doc.anchor });
+    return true;
+  }, [openFile]);
   // 대화 글의 보고서·앱 주소(plan §8.300): 휴대폰과 홈 화면 앱에서는 새 창 대신 앱 안에서 연다. 새 창으로 연 보고서에서는 돌아올
   // 길이 없다(Safari 새 탭은 뒤로 칸이 없고, 홈 화면 앱은 뒤로 단추가 없다). 보고서는 파일 보기의 기록 한 칸이라 닫기·뒤로·가장자리
   // 쓸기가 대화로 돌아오고, 대화는 그 밑에 그대로 있어 같은 pane·같은 굴림 자리다. 넓은 창은 새 탭 습관 그대로다
@@ -1656,6 +1665,7 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
     <HeadContext.Provider value={{ more: <MoreMenu onThreads={chooseThreads} />, note: headNote }}>
     <AppRefContext.Provider value={appRefs}>
     <ThreadStates.Provider value={threadStates}>
+    <OpenDocContext.Provider value={openDoc}>
     <CoordinatorAsked.Provider value={askList.some((a) => a.kind === "request")}>
     <DrawerDiagnostics />
     <div
@@ -2035,38 +2045,41 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
       {!machineRoute && selectedMachine && <MachineInfoPanel key={selectedMachine.id} role={role} machine={selectedMachine} onClose={closeMachineInfo} />}
       <ErrorBoundary area="파일 보기" resetKeys={[fileViewing?.path, fileViewing?.pane]} onDismiss={closeFile}>
       {fileViewing?.pane && (
-        <FileViewer key={`${fileViewing.pane} ${fileViewing.path}`} path={fileViewing.path}
+        <FileViewer key={fileViewing.pane} path={fileViewing.path}
           source={fileViewing.image ? { image: fileViewing.image } : { pane: fileViewing.pane }}
-          onClose={closeFile} onOpen={(path) => openFile({ path, pane: fileViewing.pane })} />
+          place={filePlace} onClose={closeFile} onOpen={(path, top) => openFile({ path, pane: fileViewing.pane }, top)} />
       )}
       {/* thread 결과물(차이 목록 R1): 고른 다른 파일도 그 결과물 안이다 */}
       {fileViewing && fileViewing.pane === null && fileViewing.library && (
         <FileViewer
-          key={`${fileViewing.library.project}/${fileViewing.library.thread} ${fileViewing.path}`}
+          key={`${fileViewing.library.project}/${fileViewing.library.thread}`}
           path={fileViewing.path}
           source={fileViewing.library}
           onClose={closeFile}
-          onOpen={(path) => openFile({ path, pane: null, library: fileViewing.library })}
+          place={filePlace}
+          onOpen={(path, top) => openFile({ path, pane: null, library: fileViewing.library }, top)}
         />
       )}
       {/* 보고서 안 파일 링크(plan §8.171): thread의 머신·작업 폴더 기준. 고른 다른 파일도 같은 곳이다 */}
       {fileViewing && fileViewing.pane === null && fileViewing.worktree && (
         <FileViewer
-          key={`${fileViewing.worktree.project}/${fileViewing.worktree.thread} worktree ${fileViewing.path}`}
+          key={`${fileViewing.worktree.project}/${fileViewing.worktree.thread} worktree`}
           path={fileViewing.path}
           source={{ worktree: fileViewing.worktree }}
           onClose={closeFile}
-          onOpen={(path) => openFile({ path, pane: null, worktree: fileViewing.worktree })}
+          place={filePlace}
+          onOpen={(path, top) => openFile({ path, pane: null, worktree: fileViewing.worktree }, top)}
         />
       )}
       {/* 대화의 보고서 주소(plan §8.300): 보기 경로 안. 고른 다른 파일도 같은 보기 경로 안이다 */}
       {fileViewing && fileViewing.pane === null && fileViewing.view && (
         <FileViewer
-          key={`${fileViewing.view} ${fileViewing.path}`}
+          key={fileViewing.view}
           path={fileViewing.path}
           source={{ view: fileViewing.view }}
           onClose={closeFile}
-          onOpen={(path) => openFile({ path, pane: null, view: fileViewing.view })}
+          place={filePlace}
+          onOpen={(path, top) => openFile({ path, pane: null, view: fileViewing.view }, top)}
         />
       )}
       </ErrorBoundary>
@@ -2120,6 +2133,7 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
       />
     </div>
     </CoordinatorAsked.Provider>
+    </OpenDocContext.Provider>
     </ThreadStates.Provider>
     </AppRefContext.Provider>
     </HeadContext.Provider>

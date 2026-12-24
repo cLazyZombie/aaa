@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
+import { buildDocPage } from "./doc-page-build.mjs";
 
 /** 추가·삭제와 파일/폴더 교체도 반영하되 같은 bytes는 다시 쓰지 않는다. */
 export function syncDist(source, destination) {
@@ -49,6 +50,7 @@ export async function buildWeb(root) {
   const staging = mkdtempSync(join(cache, "aaa-dist-"));
   try {
     await build({ root, build: { outDir: staging, emptyOutDir: true } });
+    await buildDocPage(root, join(staging, "doc-page"));
     syncDist(staging, join(root, "dist"));
     // dist/index.html이 그대로여도 --only e2e는 마지막으로 성공한 웹 빌드 시각을 확인한다.
     writeFileSync(join(cache, "aaa-web-build.stamp"), "");

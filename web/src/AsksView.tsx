@@ -9,11 +9,11 @@ import { ListId } from "./ListId";
 // 선택지에 그림이 있으면 선택지마다 큰 그림 카드(데스크톱 2열, 2B)다. 답한 것은 답할 때의 원문(질문·본문·선택지 전체와 까닭·
 // 고른 답·때·기기)과 「그때 보고」를 보인다. 질문 카드 꼴은 화면 선택 창 카드(PromptCard, herdr-web-ui)를 따른다.
 import { QuestionReports } from "./QuestionReports";
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { Check, ChevronRight, CircleQuestionMark, ListChecks, Lock, Maximize2, MessageSquareReply, PenLine, Send, Trash2, Bot, X } from "lucide-react";
 import type { TaskAttentionAction, TaskView, AutoDecision, AskRecord, FrontResponse, ImplementationModel, OwnerChoice, ThreadQuestion, ThreadQuestions, ThreadView, UserRequestView } from "./gen/proto";
 import { ApiError, call, onAsksChanged, startAnswerTiming, type AnswerTiming } from "./api";
-import { Markdown, MarkdownImageContext, MarkdownAttachmentContext } from "./Markdown";
+import { Markdown, OpenDocContext, MarkdownImageContext, MarkdownAttachmentContext } from "./Markdown";
 import { OpenFileContext } from "./herdr/filePaths";
 import { DrawerToggle, HeadMore, HeadNote } from "./drawer";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -313,17 +313,18 @@ function KindChip({ kind, done }: { kind: keyof typeof KIND_ICON; done?: string 
   );
 }
 
-/** 질문 본문 Markdown: 그림은 `files_base` 아래 `library/…`만, 링크한 library 파일은 새 탭(결과물처럼 sandbox) */
+/** 질문 본문 Markdown: 그림은 `files_base` 아래 `library/…`만, 링크한 library 파일은 md면 파일 보기, 그 밖은 새 탭(결과물처럼 sandbox) */
 export function AskMarkdown({ base, children, className }: { base: string | null | undefined; children: string; className?: string }) {
   const attachment = useCallback((src: string) => askFileUrl(base, src), [base]);
   const resolve = useCallback(async (src: string) => {
     const url = askFileUrl(base, src);
     return url === null ? null : ({ kind: "inline", url } as const);
   }, [base]);
+  const openDoc = useContext(OpenDocContext);
   const open = useCallback((path: string) => {
     const url = askFileUrl(base, path);
-    if (url !== null) window.open(url, "_blank", "noopener,noreferrer");
-  }, [base]);
+    if (url !== null && !openDoc?.(url)) window.open(url, "_blank", "noopener,noreferrer");
+  }, [base, openDoc]);
   return (
     <MarkdownAttachmentContext.Provider value={attachment}><OpenFileContext.Provider value={open}>
       <MarkdownImageContext.Provider value={resolve}>

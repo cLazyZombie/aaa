@@ -10,7 +10,9 @@ export type InlineNode =
   /** `![alt](src)`; `fallback` is what a surface that draws no images shows after the `!` */
   | { type: "image"; alt: string; src: string; fallback: InlineNode[]; /** CSS pixels, from an HTML `<img width>` */ width?: number }
   /** a link to a local file (`[report](/repo/out/REPORT.md)`): its label opens the path */
-  | { type: "file"; path: string; children: InlineNode[] };
+  | { type: "file"; path: string; children: InlineNode[] }
+  /** aaa: 같은 문서의 절 링크(`[바뀐 곳](#바뀐-곳)`). 문서를 펼쳐 보는 곳에서만 눌린다 */
+  | { type: "anchor"; hash: string; children: InlineNode[] };
 
 export interface ListItem {
   content: InlineNode[];
@@ -211,6 +213,7 @@ export function parseInline(source: string, links = true, depth = 0): InlineNode
       const shown: InlineNode = label === "" ? { type: "text", value: token }
         : href !== null ? { type: "link", href, children: parseInline(label, false, depth) }
         : file !== null ? { type: "file", path: file, children: parseInline(label, false, depth) }
+        : /^#[^#\s]+$/.test(target) ? { type: "anchor", hash: target.slice(1), children: parseInline(label, false, depth) }
         : { type: "text", value: label };
       if (image) nodes.push({ type: "image", alt: label, src: target, fallback: [{ type: "text", value: "!" }, shown] });
       else nodes.push(shown);

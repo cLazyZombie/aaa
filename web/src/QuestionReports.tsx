@@ -1,9 +1,10 @@
 // 볼 자료와 답을 한 카드에 둔다. HTML은 기존 보고서와 같은 sandbox, 음원은 자동 재생 없이 카드 안 controls다.
-import { useMemo, useRef, useState } from "react";
+import { useContext, useMemo, useRef, useState } from "react";
 import type { LibraryView, ThreadQuestion } from "./gen/proto";
 import { ApiError, call } from "./api";
 import { LIBRARY_SANDBOX } from "./FileViewer";
 import { ReportMarkdown } from "./ReportsView";
+import { OpenDocContext } from "./Markdown";
 import { useFrameImages, useLightbox } from "./Lightbox";
 import { questionMaterials, type QuestionMaterial } from "./questionMaterials";
 import "./QuestionReports.css";
@@ -14,11 +15,13 @@ export function QuestionReports(props: { items: ThreadQuestion[]; body?: string 
   const materials = useMemo(() => questionMaterials({ ...props, origin: location.origin }), [props.items, props.body, props.reportId, props.project, props.base]);
   const [open, setOpen] = useState<Open | null>(null);
   const lightbox = useLightbox();
+  const openDoc = useContext(OpenDocContext);
   const frame = useRef<HTMLIFrameElement>(null);
   const url = open?.state === "ready" ? open.url : null;
   useFrameImages(frame, url, lightbox.open);
   const toggle = async (m: QuestionMaterial) => {
     if (open?.key === m.key) { setOpen(null); return; }
+    if (m.kind === "url" && openDoc?.(m.url)) { setOpen(null); return; }
     if (m.kind === "url") { setOpen({ key: m.key, state: "ready", view: null, url: m.url }); return; }
     setOpen({ key: m.key, state: "loading" });
     try {

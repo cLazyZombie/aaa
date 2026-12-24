@@ -41,6 +41,10 @@ export const MarkdownMediaContext = createContext<((src: string, alt: string) =>
  * 단추는 묻지 않고 브라우저 몫이다
  */
 export const OpenLinkContext = createContext<((href: string) => boolean) | null>(null);
+/** 같은 host의 md 첨부 링크를 앱 안 파일 보기로 연다(§8.575). 열었으면 true, 아니면 링크 그대로 새 탭이다 */
+export const OpenDocContext = createContext<((href: string) => boolean) | null>(null);
+/** 문서 안 절 링크로 간다. 없으면(대화·보고 글) 글자로 둔다 */
+export const MarkdownAnchorContext = createContext<((hash: string) => void) | null>(null);
 /** 글 속 짧은 ID를 다른 칩으로 그리는 곳(기획 화면의 `d-NNNN` 상태 칩). null을 돌려주면 기본 링크다 */
 export const AppIdChipContext = createContext<((id: AppId) => ReactNode | null) | null>(null);
 
@@ -139,6 +143,8 @@ function InlineContent({ nodes, interactive = true, standalone = false, refs }: 
   const open = interactive ? context : null;
   const imageResolver = useContext(MarkdownImageContext);
   const openLink = useContext(OpenLinkContext);
+  const openDoc = useContext(OpenDocContext);
+  const toAnchor = useContext(MarkdownAnchorContext);
   const chipOf = useContext(AppIdChipContext);
   const exists = refs === null ? null : chipOf === null ? refs.exists : (id: AppId) => chipOf(id) !== null || refs.exists(id);
   const idNode = (id: AppId, key: number | string) => <Fragment key={key}>{chipOf?.(id) ?? <AppIdLink at={id} refs={refs!} />}</Fragment>;
@@ -245,7 +251,7 @@ function InlineContent({ nodes, interactive = true, standalone = false, refs }: 
             }
             const url = attachment?.(node.path);
             if (url && interactive && isVideoPath(node.path)) return <ReportVideo key={key} src={url} label={node.children.map((n) => "value" in n ? n.value : "").join("")} />;
-            if (url && interactive) return <a key={key} href={url} target="_blank" rel="noopener noreferrer"><Inline nodes={node.children} interactive={false} /></a>;
+            if (url && interactive) return <a key={key} href={url} target="_blank" rel="noopener noreferrer" onClick={openDoc === null ? undefined : (e) => { if (!browserClick(e) && openDoc(url)) e.preventDefault(); }}><Inline nodes={node.children} interactive={false} /></a>;
             // 이름을 누르면 파일을 연다. 열 곳이 없으면 이름 뒤에 경로를 보인다(참고: Codex 터미널처럼)
             return open !== null ? (
               <button key={key} type="button" className="markdown-file" title={`${node.path} 열기`} onClick={() => open(node.path)}>
@@ -257,6 +263,12 @@ function InlineContent({ nodes, interactive = true, standalone = false, refs }: 
               </span>
             );
           }
+          case "anchor":
+            return toAnchor === null || !interactive ? <Inline key={key} nodes={node.children} interactive={false} /> : (
+              <button key={key} type="button" className="markdown-file" onClick={() => toAnchor(node.hash)}>
+                <Inline nodes={node.children} interactive={false} />
+              </button>
+            );
         }
       })}
     </>

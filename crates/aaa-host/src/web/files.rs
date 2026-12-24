@@ -20,6 +20,8 @@ pub(super) struct FileQuery {
     pub(super) download: Option<String>,
     /// HTML 파일을 페이지로(`PAGE_CSP`). 다른 파일은 본다
     pub(super) render: Option<String>,
+    /// 문서로 연 md도 원문 그대로(꾸민 페이지의 「원문 전체 보기」, `doc_page`)
+    pub(super) raw: Option<String>,
 }
 
 /// `/f/<cap>/<이름>`: 파일 보기 읽기 경로(plan §8.125). 그 파일 하나만 30분 읽고, 짝지은 조작 기기여야 한다. Range를 받는다.
@@ -27,6 +29,7 @@ pub(super) async fn pane_file_view(
     State(host): State<Arc<Host>>,
     Path((cap, _name)): Path<(String, String)>,
     Query(q): Query<FileQuery>,
+    method: Method,
     headers: HeaderMap,
 ) -> Response {
     let text = |code: StatusCode, msg: String| {
@@ -84,6 +87,21 @@ pub(super) async fn pane_file_view(
             .unwrap();
     }
     let size = info.size;
+    if info.kind == aaa_proto::FileKind::Text && doc_page::wanted(&info.name, &method, &headers, &q) {
+        let want = size.min(doc_page::DOC_BYTES);
+        let read = async {
+            let first = crate::files::read_at(&conn, &info.path, 0, want, false).await.map_err(|e| e.message)?;
+            let stream = crate::files::file_stream(conn.clone(), path.clone(), 0, want, first, false);
+            doc_page::collect(std::pin::pin!(stream)).await.map_err(|e| e.to_string())
+        };
+        let bytes = match read.await {
+            Ok(b) => b,
+            Err(e) => return text(StatusCode::NOT_FOUND, format!("파일을 읽지 못했다: {e}")),
+        };
+        // 이 주소는 이 파일 하나만 읽는다: 옆 그림·링크는 열지 않는다
+        let doc = doc_page::Doc { path: &info.name, bytes: &bytes, size, folder: None };
+        return doc_page::response(&doc, &headers);
+    }
     let range = match crate::files::parse_range(fetch("range"), size) {
         Ok(r) => r,
         Err(()) => {
@@ -136,10 +154,14 @@ pub(super) const VIEW_CSP: &str = "sandbox allow-scripts allow-popups allow-popu
                         media-src 'self' data: blob:; font-src 'self' data:; \
                         connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 
+fn view_folder(origin: &str, cap: &str) -> String {
+    format!("{origin}/v/{}/", crate::files::pct(cap))
+}
+
 /// capability가 가리키는 보고서 폴더만 읽는다. 끝의 /는 형제 cap·API와의 접두사 충돌을 막는다.
 /// /v/는 redirect하지 않는다(CSP는 redirect 뒤 경로를 비교하지 않으므로 그 계약이 필요하다).
 pub(super) fn view_csp(origin: &str, cap: &str) -> HeaderValue {
-    let folder = format!("{origin}/v/{}/", crate::files::pct(cap));
+    let folder = view_folder(origin, cap);
     HeaderValue::from_str(
         &VIEW_CSP
             .replace("'self'", &folder)
@@ -232,6 +254,25 @@ pub(super) async fn serve_view(
     let src = file.source;
     let size = src.size();
     let generated = matches!(src, crate::library::ViewSource::Page(_));
+    // 원본을 연 뒤에만 고른다: 만료·폐기·없는 파일의 답은 위에서 끝났다
+    if !generated && doc_page::wanted(&path, &method, &headers, &q) {
+        let Some(origin) = host.web_origin(&host_header(&headers)) else {
+            return StatusCode::MISDIRECTED_REQUEST.into_response();
+        };
+        let body = match src.open(0, size.min(doc_page::DOC_BYTES)).await {
+            Ok(b) => b,
+            Err(e) => return fail(e),
+        };
+        let bytes = match doc_page::collect(body).await {
+            Ok(b) => b,
+            Err(e) => return fail(ErrorBody::new(ErrorCode::Unavailable, format!("파일을 읽지 못했다: {e}"))),
+        };
+        host.library_opened(&file.project, &file.name);
+        return doc_page::response(
+            &doc_page::Doc { path: &path, bytes: &bytes, size, folder: Some(view_folder(&origin, &cap)) },
+            &headers,
+        );
+    }
     let range = match crate::files::parse_range(
         headers.get(header::RANGE).and_then(|v| {
             v.to_str()
@@ -454,12 +495,15 @@ pub(super) async fn design_file_get(
 pub(super) async fn task_file_get(
     State(host): State<Arc<Host>>,
     Path((project, name)): Path<(String, String)>,
+    Query(q): Query<FileQuery>,
+    method: Method,
     headers: HeaderMap,
 ) -> Response {
     if device(&host, &headers).is_none() {
         return unauthorized();
     }
     match host.task_file_read(&project, &name) {
+        Ok(bytes) if doc_page::wanted(&name, &method, &headers, &q) => cookie_doc(&name, &bytes, &headers),
         Ok(bytes) => Response::builder()
             .header(header::CONTENT_TYPE, crate::task_attach::mime(&name))
             .header(header::CACHE_CONTROL, "private, max-age=31536000, immutable")
@@ -474,11 +518,19 @@ pub(super) async fn task_file_get(
 
 /// 「답할 것」 질문 본문의 그림·링크(plan §8.345, 보기 권한도): 열린 질문은 그 보고의 host 사본, 답한 것은 보존한 사본에서 준다.
 /// HTML은 결과물처럼 sandbox(opaque origin)로 보내 앱 cookie·API에 닿지 못하게 한다
+/// 기기 cookie로만 읽는 md. sandbox 문서의 요청에는 cookie가 없어 옆 파일은 열지 않는다
+fn cookie_doc(path: &str, bytes: &[u8], headers: &HeaderMap) -> Response {
+    let part = &bytes[..bytes.len().min(doc_page::DOC_BYTES as usize)];
+    doc_page::response(&doc_page::Doc { path, bytes: part, size: bytes.len() as u64, folder: None }, headers)
+}
+
 pub(super) fn ask_file_response(
     host: &Host,
     headers: &HeaderMap,
     path: Result<std::path::PathBuf, ErrorBody>,
     name: &str,
+    method: &Method,
+    q: &FileQuery,
 ) -> Response {
     if device(host, headers).is_none() {
         return unauthorized();
@@ -489,6 +541,7 @@ pub(super) fn ask_file_response(
         })
     });
     match bytes {
+        Ok(bytes) if doc_page::wanted(name, method, headers, q) => cookie_doc(name, &bytes, headers),
         Ok(bytes) => Response::builder()
             .header(header::CONTENT_TYPE, crate::library::content_type(name))
             .header(header::CACHE_CONTROL, "private, no-cache")
@@ -504,28 +557,34 @@ pub(super) fn ask_file_response(
 pub(super) async fn question_file_get(
     State(host): State<Arc<Host>>,
     Path((project, thread, hash, path)): Path<(String, String, String, String)>,
+    Query(q): Query<FileQuery>,
+    method: Method,
     headers: HeaderMap,
 ) -> Response {
     let file = host.question_file(&project, &thread, &hash, &path);
-    ask_file_response(&host, &headers, file, &path)
+    ask_file_response(&host, &headers, file, &path, &method, &q)
 }
 
 pub(super) async fn ask_file_get(
     State(host): State<Arc<Host>>,
     Path((project, id, path)): Path<(String, String, String)>,
+    Query(q): Query<FileQuery>,
+    method: Method,
     headers: HeaderMap,
 ) -> Response {
     let file = host.ask_file(&project, &id, &path);
-    ask_file_response(&host, &headers, file, &path)
+    ask_file_response(&host, &headers, file, &path, &method, &q)
 }
 
 pub(super) async fn request_file_get(
     State(host): State<Arc<Host>>,
     Path((project, item, hash, path)): Path<(String, String, String, String)>,
+    Query(q): Query<FileQuery>,
+    method: Method,
     headers: HeaderMap,
 ) -> Response {
     let file = host.request_file(&project, &item, &hash, &path);
-    ask_file_response(&host, &headers, file, &path)
+    ask_file_response(&host, &headers, file, &path, &method, &q)
 }
 
 /// coordinator 대화의 보고 판 첨부. pairing cookie가 있어야 하며 영상 탐색에 Range를 쓴다.
