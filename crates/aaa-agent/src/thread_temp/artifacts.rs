@@ -514,7 +514,7 @@ fn classify(path: &Path, id: &str, owner: &str, library: Option<&Path>) -> Artif
         bytes: size(path).ok(),
         created_at_ms: created(id),
         reason: None,
-        path: path.into(),
+        path: crate::work_root::external(path).into(),
     };
     if !valid_id(id) {
         entry.state = "등록 이름 아님";
@@ -1073,6 +1073,9 @@ fn windows_worktree_made_with_a_plain_path_is_reclaimed_by_its_real_path() {
     fs::create_dir_all(capture.join(RAW)).unwrap();
     let real = capture.canonicalize().unwrap();
     fs::write(real.join(RAW).join("nul"), "raw").unwrap();
+    // `aaa artifact list --json`의 경로는 작업 세션이 도구에 넘긴다.
+    let listed = classify(&real, "id", "owner", None).path;
+    assert!(!listed.to_str().unwrap().starts_with(r"\\?\"), "{}", listed.display());
     let work = Work::Capture { output: "a.png".into(), sha256: None, delivered: false };
     reclaim(&real, &Artifact { owner: "owner".into(), work, status: None }, false).unwrap();
     assert!(!capture.join(RAW).exists());

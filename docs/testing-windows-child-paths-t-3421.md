@@ -42,7 +42,7 @@ Windows 11 실기에서 격리한 `CLAUDE_CONFIG_DIR`와 가짜 토큰으로 Cla
 | `Slot.root`·`RootInfo.real_path`, sweep, `remove_*` | 기록·대조·삭제 | 둠: 저장된 값과 글자 그대로 견주고, `nul` 같은 이름은 접두가 있어야 지운다 |
 | `files.rs`·`page.rs` | 웹의 파일 보기 | 둠: 받은 경로를 다시 `canonicalize`해 같은지 본다. 화면에는 접두가 보인다 |
 | `dispatch.rs` `resolved_spawn_cwd` | agy 신뢰 창의 경로와 대조 | 둠: 띄운 cwd와 먼저 견준다. 자동 수락 범위를 바꾸지 않는다 |
-| `install/detect.rs`(`aaa install`) | `agent.toml`의 `work_root`. thread의 cwd·`AAA_THREAD_WORK_DIR`·`git worktree add` 인자로 나간다 | 둠(남은 것): 같은 실제 root를 다른 표기로 등록하면 거부하므로 설정값만 바꾸면 재설치가 막힌다. `aaa setup`은 사람이 적은 표기를 쓴다 |
+| `install/detect.rs`(`aaa install`) | `agent.toml`의 `work_root`와 따로 정하지 않은 `default_cwd`. 세션·thread의 cwd·`AAA_THREAD_WORK_DIR`·`git worktree add` 인자로 나간다 | 둠(남은 것): 같은 실제 root를 다른 표기로 등록하면 거부하므로 설정값만 바꾸면 재설치가 막힌다. `aaa setup`은 사람이 적은 표기를 쓴다 |
 | `install/engine/supervisor*`(`aaa install`) | 서비스의 `HOME`·`AAA_CONFIG_DIR`·`AAA_STATE_DIR`, 거기서 나오는 `CLAUDE_CONFIG_DIR`·`CODEX_HOME` | 둠(남은 것): 승인한 계획·pipe 이름과 얽혀 있다. `aaa setup` 서비스는 이 길을 쓰지 않는다 |
 | `chat.rs`·`harness_cache.rs`·`preparation.rs`·`deploy`·`ipc.rs` | 안에서 대조 | 둠: 양쪽이 같은 꼴이거나 별칭을 따로 다룬다 |
 | `aaa-host` `image_rpc.rs`·`image_agy.rs`·`orch/projects.rs` `repo_arg` | host가 Windows일 때 이미지 실행기의 홈·project.toml의 host 저장소 경로 | 둠(남은 것): 이미지 결과 검사가 같은 꼴에 묶여 있고, Windows host는 rollout 대상이 아니라 실기로 확인하지 못했다 |
@@ -59,6 +59,7 @@ Windows 11 실기에서 격리한 `CLAUDE_CONFIG_DIR`와 가짜 토큰으로 Cla
   환경에는 접두가 없고, sweep이 주인 없음으로 보지 않으며, 정리가 이웃 칸을 지우지 않는다(macOS·Windows).
 - `thread_temp::artifacts::windows_worktree_made_with_a_plain_path_is_reclaimed_by_its_real_path`: 보통 꼴로 만든 검증 checkout을
   실제 경로로 회수하고, 접두가 없으면 지워지지 않는 `nul` 파일도 정리한다(Windows).
+  agent 쪽 회수와 목록에 나가는 경로를 본다. `aaa artifact` 명령이 환경값을 실제 경로로 바꾸는 부분은 시험하지 않는다.
 
 저장소 복제와 검수 작업 폴더의 표기는 따로 시험하지 않는다.
 
