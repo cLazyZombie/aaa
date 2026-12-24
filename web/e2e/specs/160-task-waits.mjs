@@ -46,9 +46,6 @@ export default async function () {
           await p.locator(".task-detail").waitFor({ state: "detached" });
         };
         const menu = async (t, item) => {
-          // 휴대폰에서는 앞 단계의 알림이 아래쪽 줄을 덮는다
-          const old = p.getByTestId("task-wait-note");
-          if (await old.count()) await old.getByRole("button", { name: "닫기" }).click();
           await row(t).locator(".task-menu-button").click();
           // 휴대폰은 메뉴가 아래 시트다
           await p.locator(".row-menu, .row-sheet").getByRole(width < 640 ? "button" : "menuitem", { name: item }).click();

@@ -61,6 +61,8 @@
 }
 /* 상세가 열려 있으면 알림이 상세 아래 단추를 덮지 않는다. 휴대폰은 전체 화면 상세 위에 보인다 */
 .task-undo.is-wait .task-undo-text { white-space: normal; }
+/* 알림이 덮은 맨 아랫줄도 밀어 올려 누를 수 있다 */
+.tasks-view:has(> .task-undo.is-wait) .tasks-scroll { padding-bottom: calc(160px + env(safe-area-inset-bottom, 0px)); }
 @media (min-width: 1024px) { .tasks-view:has(.task-detail) > .task-undo { left: 30%; max-width: 56%; } }
 @media (max-width: 640px) {
   .task-undo.is-wait { width: max-content; }
