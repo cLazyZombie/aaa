@@ -771,7 +771,10 @@ impl Host {
         let prior_unknown = submission.previous_message == PreviousMessage::Unconfirmed;
         let (hook_accept, mut screen_accept) =
             if hooked && !busy && !uses_receipt { (on_accept, None) } else { (None, on_accept) };
-        let accepted = (!uses_receipt && !prior_unknown).then(|| self.wait_kind_then(pane, ACCEPTED, hook_accept));
+        // 쉬던 pane의 음성은 보통 말처럼 상태 사건도 증거다: 기록이 늦거나 없을 수 있어 먼저 온 것으로 친다
+        let either = submission.voice && hooked && !busy;
+        let mut accepted =
+            ((!uses_receipt || either) && !prior_unknown).then(|| self.wait_kind_then(pane, ACCEPTED, hook_accept));
         let enter = modes.key("enter").unwrap_or_else(|| b"\r".to_vec());
         submission.input = MessageInput::EnterUnconfirmed;
         conn.request_watched(
@@ -798,6 +801,12 @@ impl Host {
         }
         if let Some(probe) = probe.as_ref().filter(|_| uses_receipt) {
             while tokio::time::Instant::now() < deadline && valid() {
+                if accepted.as_mut().is_some_and(|r| r.try_recv().is_ok()) && valid() {
+                    if let Some(f) = screen_accept.take() {
+                        f();
+                    }
+                    return Ok(true);
+                }
                 if let Ok(page) = self.prompt_receipt_page(mid, pane, deadline, resume_session).await
                     && let Some(method) =
                         if restart_input.is_some() { probe.observed_identified(&page) } else { probe.observed(&page) }

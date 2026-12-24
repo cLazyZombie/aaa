@@ -1162,6 +1162,94 @@ async fn a_busy_submission_requires_its_new_receipt_instead_of_the_previous_work
     }
 }
 
+/// 갓 연 Claude는 첫 말을 받을 때 기록을 만든다. 기록이 없던 때를 기준으로 삼는 것은 번호가 붙은 음성뿐이고,
+/// 쉬던 pane의 음성은 상태 사건으로도 받음을 안다. 작업 중이던 pane의 상태 사건은 증거가 아니다.
+#[tokio::test(start_paused = true)]
+async fn only_voice_accepts_a_record_born_after_enter() {
+    use aaa_proto::{AgentResponse, ChatMessage, ChatReceipt, ChatRole, InputReceiptMethod, LinkMsg, Outcome};
+    use sha2::Digest;
+    const TEXT: &str = "[음성 v-1] 새 본문";
+    // (음성, 작업 중, Enter 뒤 기록이 생김, Enter 뒤 working 사건) → 받음
+    for (voice, busy, record, event, want) in [
+        (true, false, true, false, true),
+        (true, false, false, true, true),
+        (true, false, false, false, false),
+        (true, true, true, false, true),
+        (true, true, false, true, false),
+        (false, true, true, false, false),
+    ] {
+        let case = format!("voice={voice} busy={busy} record={record} event={event}");
+        let (h, _lab) = host_with_pane();
+        let status = |kind: &str, at| HarnessEvent {
+            harness: "claude".into(),
+            harness_session: Some("11111111-2222-4333-8444-555555555555".into()),
+            ..codex_event(kind, at)
+        };
+        h.on_harness("m", status(if busy { "working" } else { "idle" }, 1));
+        let (outgoing, mut frames) = aaa_common::conn::frame_channel();
+        let conn = crate::AgentConn::new(outgoing, 1);
+        submission_machine(&h, conn.clone(), "macos", vec!["chat_pages.v1".into()]);
+        let (fake_host, working) = (h.clone(), status("working", 2));
+        let fake = tokio::spawn(async move {
+            let (mut typed, mut entered) = (false, false);
+            while let Some((_, bytes)) = frames.recv().await {
+                let LinkMsg::Req { id, body, .. } = serde_json::from_slice(&bytes).unwrap() else { panic!("요청") };
+                let reply = match body {
+                    AgentRequest::Screen { .. } => {
+                        let text = if typed { format!("❯ {TEXT}") } else { "❯ ".into() };
+                        AgentResponse::Screen(aaa_proto::ScreenText {
+                            session: "s".into(),
+                            cols: 80,
+                            rows: 24,
+                            lines: lines(&text),
+                            cursor_row: 0,
+                            cursor_col: 2,
+                            cursor_visible: None,
+                            ansi: text,
+                        })
+                    }
+                    AgentRequest::Input { data, .. } => {
+                        if data.0 == b"\r" {
+                            entered = true;
+                            if event {
+                                fake_host.on_harness("m", working.clone());
+                            }
+                        } else {
+                            typed = true;
+                        }
+                        AgentResponse::Done
+                    }
+                    AgentRequest::Chat { .. } => {
+                        let born = entered && record;
+                        let message = ChatMessage {
+                            id: Some("file:0001".into()),
+                            role: ChatRole::User,
+                            text: TEXT.into(),
+                            pending: false,
+                            receipt: Some(ChatReceipt {
+                                sha256: format!("{:x}", sha2::Sha256::digest(TEXT.as_bytes())),
+                                method: InputReceiptMethod::Normal,
+                            }),
+                        };
+                        AgentResponse::Chat {
+                            messages: born.then_some(message).into_iter().collect(),
+                            history: born.then(|| "file".into()),
+                            truncated: false,
+                            before: None,
+                        }
+                    }
+                    _ => panic!("입력과 무관한 요청"),
+                };
+                conn.pending.lock().unwrap().remove(&id).unwrap().send(Outcome::Ok(reply)).unwrap();
+            }
+        });
+        let got =
+            if voice { h.send_voice("m", "s", TEXT).await } else { h.submit_checked("m", "s", Some(TEXT), None).await };
+        assert_eq!(got.map_err(|e| e.msg), Ok(want), "{case}");
+        fake.abort();
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn late_message_receipts_update_the_original_alert_without_writing_again() {
     use aaa_proto::{AgentResponse, ChatMessage, ChatReceipt, ChatRole, InputReceiptMethod, LinkMsg, Outcome};
