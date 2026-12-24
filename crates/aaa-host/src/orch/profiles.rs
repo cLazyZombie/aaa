@@ -98,6 +98,31 @@ impl Host {
         Ok(profile)
     }
 
+    /// 사람이 여는 새 pane(`PaneRun`). thread의 허용 목록·`thread_agent_args`는 닿지 않고, yolo가 켜진 곳에서 Codex만
+    /// 권한 건너뛰기 인자를 더한다(plan §8.576). 값은 요청이 아니라 host 설정에서만 온다.
+    pub(crate) fn resolved_pane_profile(&self, mid: &str, name: &str) -> Result<aaa_proto::ResolvedProfile, ErrorBody> {
+        let mut profile = self.resolved_profile(None, mid, name)?;
+        if profile.harness == "codex" && self.pane_yolo() {
+            profile.args = aaa_config::safety::codex_pane_args(&profile.command, &profile.args);
+        }
+        Ok(profile)
+    }
+
+    /// 새 pane이 따르는 yolo: 이 host가 맡은 프로젝트의 실효값, 프로젝트가 아직 없으면 모든 프로젝트 기본값.
+    /// 하나로 정할 수 없으면 권한을 넓히지 않는다.
+    fn pane_yolo(&self) -> bool {
+        match self.sole_project() {
+            Ok(project) => self.safety_layers(project.as_deref()).0.resolve().yolo,
+            Err(names) => {
+                tracing::warn!(
+                    projects = names.len(),
+                    "맡은 프로젝트를 하나로 정하지 못해 새 pane에 yolo를 쓰지 않는다"
+                );
+                false
+            }
+        }
+    }
+
     pub(super) fn agy_subscription(&self, mid: &str) -> Result<String, ErrorBody> {
         let i = self.inner.lock().unwrap();
         let m = i.machines.get(mid).filter(|m| m.conn.is_some()).ok_or_else(|| bad("agy 실행 머신이 끊겼다"))?;
@@ -115,7 +140,7 @@ impl Host {
         project: Option<&str>,
         name: &str,
     ) -> Result<aaa_proto::ResolvedProfile, ErrorBody> {
-        // 새 pane은 thread safety를 덧붙이지 않던 기존 계약을 유지한다.
+        // 프로젝트가 없으면(새 pane) thread safety를 덧붙이지 않는다. 새 pane의 yolo는 `resolved_pane_profile`이 정한다.
         let safety = project.map(|project| {
             let s = self.safety(project);
             (self.default_thread_profile(project), s.thread_agent_args, s.yolo)
@@ -235,5 +260,75 @@ impl Host {
             None => self.cfg.defaults.coordinator_profile.clone(),
         };
         if global.is_empty() { "claude".into() } else { global }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aaa_proto::{DeviceRole, FrontRequest};
+
+    struct Root(PathBuf);
+    impl Drop for Root {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn host(toml: &str) -> (Arc<Host>, Root) {
+        let root = std::env::temp_dir().join(format!("aaa-pane-profile-{}", aaa_common::util::new_id()));
+        std::fs::create_dir_all(root.join("c")).unwrap();
+        std::fs::write(root.join("c/host.toml"), toml).unwrap();
+        let mut cfg = aaa_config::HostConfig::default();
+        cfg.projects.root = root.join("projects").to_string_lossy().into();
+        cfg.notify.web_push = false;
+        let h = Host::open(cfg, root.join("host")).unwrap();
+        h.config_dir.set(root.join("c")).unwrap();
+        (h, Root(root))
+    }
+
+    /// 프로젝트가 있으면 그 실효값(default를 덮는다), 없으면 모든 프로젝트 기본값, 하나로 정할 수 없으면 꺼짐
+    #[tokio::test]
+    async fn pane_yolo_follows_the_one_project_then_the_default() {
+        for (toml, project, bare) in [
+            ("", false, false),
+            ("[safety.demo]\nyolo = true\n", true, false),
+            ("[safety.default]\nyolo = true\n", true, true),
+            ("[safety.default]\nyolo = true\n[safety.demo]\nyolo = false\n", false, true),
+            ("[safety.other]\nyolo = true\n", false, false),
+        ] {
+            let (h, _root) = host(toml);
+            assert_eq!(h.pane_yolo(), bare, "프로젝트 없음: {toml}");
+            h.project_create("demo", Default::default(), "local:cli").unwrap();
+            assert_eq!(h.pane_yolo(), project, "demo: {toml}");
+        }
+        let (h, root) = host("[safety.default]\nyolo = true\n");
+        h.project_create("demo", Default::default(), "local:cli").unwrap();
+        let folder = |name: &str| root.0.join("projects").join(name);
+        std::fs::create_dir_all(folder("second")).unwrap();
+        for entry in std::fs::read_dir(folder("demo")).unwrap().flatten().filter(|e| e.path().is_file()) {
+            std::fs::copy(entry.path(), folder("second").join(entry.file_name())).unwrap();
+        }
+        assert!(h.sole_project().is_err(), "프로젝트 둘");
+        assert!(!h.pane_yolo());
+    }
+
+    /// 보기 기기와 thread·평가자 안 CLI, 떼어 낸 프로세스는 yolo가 켜져 있어도 새 pane을 열지 못한다
+    #[tokio::test]
+    async fn readers_cannot_open_a_pane_that_skips_permissions() {
+        let (h, _root) = host("[safety.default]\nyolo = true\n");
+        for actor in ["device:viewer", "worker:p1", "evaluator:p1", "detached:1"] {
+            let run = FrontRequest::PaneRun {
+                machine: None,
+                name: None,
+                argv: vec![],
+                cwd: None,
+                cols: None,
+                rows: None,
+                profile: Some("codex".into()),
+            };
+            let e = h.call(DeviceRole::Reader, actor, run).await.unwrap_err();
+            assert_eq!(e.code, ErrorCode::Forbidden, "{actor}: {}", e.message);
+        }
     }
 }

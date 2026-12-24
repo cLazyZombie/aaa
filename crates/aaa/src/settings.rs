@@ -160,8 +160,8 @@ pub enum SafetyCmd {
         #[arg(allow_hyphen_values = true)]
         target: Option<String>,
     },
-    /// yolo를 켜거나 끈다: thread를 묻지 않고 시작하고 thread·coordinator를 harness 권한 건너뛰기 인자로 띄운다(사람이 터미널에서
-    /// y로만). `aaa safety yolo [--global] on|off|default`
+    /// yolo를 켜거나 끈다: thread를 묻지 않고 시작하고 thread·coordinator와 새 pane의 Codex를 harness 권한 건너뛰기 인자로 띄운다
+    /// (사람이 터미널에서 y로만). `aaa safety yolo [--global] on|off|default`
     Yolo {
         /// on, off, default(모든 프로젝트 값을 따른다). 앞에 --global이나 프로젝트(옛 꼴)를 줄 수 있다
         #[arg(allow_hyphen_values = true, num_args = 1..=2, required = true)]
@@ -374,7 +374,7 @@ fn show_text(target: &Target, rows: &[safety::Row], eff: &safety::Safety, warnin
         .map(|h| format!("{h}: {}", safety::yolo_flags(h).unwrap_or_default().join(" ")))
         .collect();
     out.push_str(&format!(
-        "\nyolo는 thread를 묻지 않고 시작하고(start_threads auto) thread와 coordinator(`aaa coordinator open`)를 harness의 권한 건너뛰기 인자로 띄운다({}). shell·custom profile은 인자가 없어 그대로 묻는다.\n",
+        "\nyolo는 thread를 묻지 않고 시작하고(start_threads auto) thread와 coordinator(`aaa coordinator open`)를 harness의 권한 건너뛰기 인자로 띄운다({}). 웹 새 pane은 codex만 그렇게 띄운다. shell·custom profile은 인자가 없어 그대로 묻는다.\n",
         flags.join("; ")
     ));
     out.push_str(
@@ -440,7 +440,7 @@ fn set(json: bool, command: &str, target: Option<&str>, key: &str, words: &[Stri
     let before = row(key).map(|r| r.text()).unwrap_or_default();
     if key == "yolo" && words.first().is_some_and(|w| matches!(w.as_str(), "on" | "true" | "yes")) {
         println!(
-            "{}의 yolo: thread를 묻지 않고 시작하고, thread·coordinator agent를 harness의 권한 건너뛰기 인자로 띄운다.",
+            "{}의 yolo: thread를 묻지 않고 시작하고, thread·coordinator agent와 새 pane의 Codex를 harness의 권한 건너뛰기 인자로 띄운다.",
             target.label()
         );
         println!("agent가 묻지 않고 명령을 실행하고 파일을 고친다.");

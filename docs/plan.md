@@ -8776,3 +8776,16 @@ rc·no2-engine·pt의 검증 셸은 동일한 `scripts/workspace_record.py`로 �
 - **남은 한계.** 다른 문서의 절로 가는 링크(`more.md#절`)는 그 문서의 맨 위로 연다. 같은 문서의 절 링크는 그 절로 간다. Navigation API가 없는 옛 브라우저에서는 웹 보고서 안에서 링크를 누른 뒤 닫기가 먹지 않을 수 있다(전부터 있던 문제, 브라우저 뒤로를 한 번 누르면 풀린다).
 - **계약.** FRONT_API·proto는 그대로다.
 - **검증.** [md 보기 검증](testing-md-viewer-t-3408.md).
+
+### 8.576 새 pane의 Codex도 yolo를 따른다(12-24, t-3414)
+
+- **요청.** 사용자 「셸설정말고, aaa에서 항상 넣으면 안되?」 → 새 pane만 빠져 있다고 알리자 「고쳐.」
+- **원인.** §8.170에서 profile 정의를 host로 옮길 때 「thread safety 인자는 pane에 더하지 않던 기존 동작」을 그대로 두었다. 따로 정한 까닭은 기록에 없다. 그래서 `~/.codex/config.toml`이 `workspace-write`면 새 pane의 Codex만 그 권한으로 떴다.
+- **어느 yolo.** host가 맡은 프로젝트의 실효값이다(§8.288의 차례). 프로젝트가 아직 없으면 모든 프로젝트 기본값, 하나로 정할 수 없으면 꺼짐이다. 요청에는 칸을 더하지 않는다. 값은 host 설정에서만 온다.
+- **범위.** Codex만이다. claude 새 pane은 그대로 묻고, agy는 그대로 새 pane으로 열지 못한다. thread의 허용 목록과 `thread_agent_args`도 여전히 새 pane에 닿지 않는다.
+- **적어 둔 권한이 먼저다.** profile의 실행 명령이나 인자에 `--sandbox`·`--ask-for-approval`·`--approve-for-me`·`--yolo`, `-c sandbox_mode`·`-c approval_policy`가 있으면 더하지 않는다. Codex 0.180.0은 승인 인자와 함께 오거나 같은 인자가 두 번 오면 시작하지 않고, `--sandbox`와는 오류 없이 받는다. 머신 `agent.toml`의 `[harnesses.codex] command`는 host가 보지 못해 살피지 않는다(thread와 같다).
+- **다시 띄우기.** `pane resume`과 재부팅 복원은 저장한 인자를 쓴다. 그 뒤 yolo를 꺼도 이미 연 pane에는 남는다(thread의 `--resume`과 같다, §8.163).
+- **권한.** 보기 기기, thread·평가자 안 CLI, 떼어 낸 프로세스는 새 pane을 열지 못한다. 조작 권한이 있으면 원래 명령을 직접 적어 무엇이든 띄울 수 있고, 이 변경은 그 문을 바꾸지 않는다.
+- **화면.** 새 pane 창에는 실행 인자를 보이는 자리가 없어 더하지 않았다. yolo 설명과 켜기 확인 글에 새 pane의 Codex를 적었다.
+- **계약.** FRONT_API·AGENT_LINK는 그대로다.
+- **검증.** [새 pane Codex의 yolo 검증](testing-pane-codex-yolo-t-3414.md).

@@ -59,7 +59,8 @@ const LAYER_KEYS: [&str; 9] = [
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SafetyLayer {
-    /// yolo: thread를 묻지 않고 시작하고(start_threads auto), thread·coordinator를 harness의 권한 건너뛰기 인자로 띄운다
+    /// yolo: thread를 묻지 않고 시작하고(start_threads auto), thread·coordinator와 새 pane의 Codex를 harness의 권한 건너뛰기
+    /// 인자로 띄운다
     #[serde(skip_serializing_if = "Option::is_none")]
     pub yolo: Option<bool>,
     /// coordinator가 따르는 안내 값: propose(제안하고 승인을 기다림)·auto
@@ -192,6 +193,50 @@ pub fn apply_yolo(yolo: bool, harness: &str, args: &[String]) -> Vec<String> {
         }
     }
     out
+}
+
+/// yolo인 곳의 새 pane(프로젝트의 thread가 아닌 Codex)이 쓸 인자. 권한 건너뛰기를 한 번만, prompt를 가르는 `--` 앞에 넣는다.
+/// 사람이 실행 명령이나 인자에 권한을 따로 적었으면([`codex_sets_permissions`]) 그 값을 존중해 그대로 둔다.
+pub fn codex_pane_args(command: &[String], args: &[String]) -> Vec<String> {
+    let mut out = args.to_vec();
+    if !codex_sets_permissions(command) && !codex_sets_permissions(args) {
+        let end = out.iter().position(|a| a == "--").unwrap_or(out.len());
+        out.splice(end..end, yolo_flags("codex").unwrap_or_default().iter().map(|f| f.to_string()));
+    }
+    out
+}
+
+/// Codex 인자가 sandbox·승인을 이미 정했나. Codex(0.180.0)는 건너뛰기 인자가 두 번 오거나(`--yolo`는 같은 인자의 다른 이름)
+/// `--ask-for-approval`·`--approve-for-me`와 함께 오면 시작하지 않고, sandbox 값과 함께 오면 오류 없이 받는다.
+fn codex_sets_permissions(args: &[String]) -> bool {
+    const SANDBOX: &[&str] = &["read-only", "workspace-write", "danger-full-access"];
+    const APPROVAL: &[&str] = &["untrusted", "on-failure", "on-request", "never"];
+    let config = |v: &str| {
+        let key = v.split('=').next().unwrap_or_default().trim();
+        matches!(key, "sandbox_mode" | "approval_policy")
+    };
+    let mut args = args.iter().map(String::as_str).take_while(|a| *a != "--").peekable();
+    while let Some(arg) = args.next() {
+        let set = match arg {
+            "--dangerously-bypass-approvals-and-sandbox" | "--yolo" | "--approve-for-me" => true,
+            "--sandbox" | "-s" | "--ask-for-approval" | "-a" => true,
+            "--config" | "-c" => args.peek().is_some_and(|v| config(v)),
+            _ => {
+                // 붙여 쓴 꼴: `--sandbox=값`, `-s값`, `-s=값`
+                let short = |flag: &str| arg.strip_prefix(flag).map(|v| v.strip_prefix('=').unwrap_or(v));
+                arg.starts_with("--sandbox=")
+                    || arg.starts_with("--ask-for-approval=")
+                    || arg.strip_prefix("--config=").is_some_and(config)
+                    || short("-s").is_some_and(|v| SANDBOX.contains(&v))
+                    || short("-a").is_some_and(|v| APPROVAL.contains(&v))
+                    || short("-c").is_some_and(config)
+            }
+        };
+        if set {
+            return true;
+        }
+    }
+    false
 }
 
 /// `thread_agent_args`가 닿는 profile(참고 `profiles::launch_args`, herdr-projects issue #45): 프로젝트 기본 profile의
@@ -642,6 +687,45 @@ mod tests {
     }
 
     const HOST: &str = "schema = 1 # 내 것\n\n[projects]\nallow_profiles = [\"opus\", \"codex\"]\nroutine_commands = [\"shop\"]\n\n[safety.default]\nthread_agent_args = [\"--verbose\"]\n\n[safety.demo]\nyolo = true\nthread_profiles = [\"opus\"]\n";
+
+    #[test]
+    fn codex_pane_skips_permissions_once_and_keeps_written_ones() {
+        let skip = "--dangerously-bypass-approvals-and-sandbox";
+        let codex = s(&["codex"]);
+        assert_eq!(codex_pane_args(&[], &[]), s(&[skip]));
+        assert_eq!(codex_pane_args(&codex, &s(&["-m", "gpt", "--search"])), s(&["-m", "gpt", "--search", skip]));
+        // `--` 뒤는 prompt다: 그 앞에 넣고, prompt의 글은 권한 인자로 보지 않는다
+        assert_eq!(codex_pane_args(&codex, &s(&["--", "--sandbox"])), s(&[skip, "--", "--sandbox"]));
+        // 권한과 상관없는 비슷한 꼴
+        for other in [&["-c", "model_reasoning_effort=high"][..], &["--add-dir", "/work"], &["--sandboxed"]] {
+            assert_eq!(codex_pane_args(&codex, &s(other)).last().unwrap(), skip, "{other:?}");
+        }
+        assert_eq!(codex_pane_args(&s(&["arch", "-arm64", "codex"]), &[]), s(&[skip]));
+        // 이미 있거나 사람이 권한을 따로 적었다: 그대로
+        for written in [
+            &[skip][..],
+            &["--yolo"],
+            &["--approve-for-me"],
+            &["--sandbox", "read-only"],
+            &["--sandbox=workspace-write"],
+            &["-s", "read-only"],
+            &["-sread-only"],
+            &["-s=read-only"],
+            &["-a", "never"],
+            &["-anever"],
+            &["--ask-for-approval", "on-request"],
+            &["--ask-for-approval=never"],
+            &["-c", "sandbox_mode=\"read-only\""],
+            &["-csandbox_mode=read-only"],
+            &["--config", "approval_policy = \"never\""],
+            &["--config=sandbox_mode=read-only"],
+        ] {
+            let args = s(written);
+            assert_eq!(codex_pane_args(&codex, &args), args);
+            let command = [codex.clone(), args].concat();
+            assert_eq!(codex_pane_args(&command, &s(&["--search"])), s(&["--search"]), "실행 명령에 적은 {written:?}");
+        }
+    }
 
     #[test]
     fn layers_fall_through_like_the_reference() {

@@ -72,7 +72,7 @@ root = ""                          # 기본 ~/.aaa/projects. herdr-projects 폴�
   - `aaa safety show`·`aaa safety show --global`: 이 host의 프로젝트 값·모든 프로젝트 기본값과 출처(대상을 생략하면 이 host의 프로젝트, §8.288)
   - `aaa profile allow threads claude codex [--project <프로젝트>]`: thread가 쓸 수 있는 profile(없으면 모두, --project가 없으면 모든 프로젝트 기본값)
   - `aaa profile default threads claude`: `thread start`에 profile이 없을 때(프로젝트 `thread_profile`이 먼저)
-  - `aaa safety yolo [--global] on|off|default`: 묻지 않고 thread를 시작하고 claude·codex를 권한 건너뛰기 인자로 띄운다(y로 확인)
+  - `aaa safety yolo [--global] on|off|default`: 묻지 않고 thread를 시작하고 claude·codex를 권한 건너뛰기 인자로 띄운다. 웹 새 pane은 codex만 그렇게 띄운다(y로 확인)
   - `aaa safety set [--global] routine_commands on`: routine 명령 실행(명령마다 `aaa routine approve`도 필요)
   - host.toml에는 `[safety]` 표 하나(`yolo = true`처럼 바로 적은 값)도 쓸 수 있다. `[safety."<프로젝트>"]`보다 앞선다. `aaa safety`는 되돌리기(옛 binary는 `[safety]` 값을 읽지 못하고 host.toml 전체를 거부한다)를 위해 한동안 `[safety."<프로젝트>"]`에 쓴다.
   - 옛 `[projects] allow_profiles`·`routine_commands`는 그대로 읽는다(safety 표에 값이 없을 때).
