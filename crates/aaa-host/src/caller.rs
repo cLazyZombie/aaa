@@ -70,9 +70,6 @@ impl crate::Host {
                 i.machines.values().filter(|m| m.local && m.conn.is_some()).map(|m| m.agent_pid).collect();
             (panes, agents.unwrap_or_default())
         };
-        if holders.is_empty() {
-            return Err("부른 프로세스를 찾지 못했다");
-        }
         if agents.is_empty() {
             return Err("이 Mac의 agent를 아직 확인하지 못했다");
         }
@@ -83,6 +80,10 @@ impl crate::Host {
         let mut jobs = supervised_jobs(me, &agents, &panes)?;
         if !jobs.is_empty() {
             jobs = self.remember_jobs(jobs)?;
+        }
+        // 묶음을 적은 뒤에 본다: 휴대폰에서 켤 때도 지금 도는 pane의 묶음이 남는다
+        if holders.is_empty() {
+            return Err("부른 프로세스를 찾지 못했다");
         }
         for pid in holders {
             outside(*pid, &panes, &own, &jobs, browser)?;
@@ -132,21 +133,21 @@ impl crate::Host {
 /// aaa 작업 묶음. host와 agent의 묶음이 같으면(한 터미널에서 띄운 개발 실행) 비고, 하나라도 읽지 못하면 오류다
 fn supervised_jobs(host: u32, agents: &[u32], panes: &[(String, u32)]) -> Result<Vec<String>, &'static str> {
     let job = aaa_common::tcp_peer::job;
+    const UNKNOWN: &str = "aaa 작업 묶음을 확인하지 못했다";
     let read: Option<Vec<String>> = agents.iter().copied().map(job).collect();
-    let (Some(mine), Some(mut jobs)) = (job(host), read) else {
-        return Err("aaa 작업 묶음을 확인하지 못했다");
-    };
+    let (Some(mine), Some(mut jobs)) = (job(host), read) else { return Err(UNKNOWN) };
     if jobs.contains(&mine) {
         return Ok(Vec::new());
     }
     // agent를 갱신해도 session host는 앞 agent의 묶음에 남는다
-    jobs.extend(panes.iter().filter_map(|(_, pid)| job(*pid)));
+    let left: Option<Vec<String>> = panes.iter().map(|(_, pid)| job(*pid)).collect();
+    jobs.extend(left.ok_or(UNKNOWN)?);
     jobs.push(mine);
     Ok(jobs)
 }
 
 /// `browser`: 음성을 켜는 화면의 연결. Safari는 launchd가 따로 띄운 세션 머리(WebKit Networking)가 연결을 열어 떼어 낸 프로세스와
-/// 같아 보인다. 작업 묶음이 aaa와 다르다고 확인될 때만 받는다
+/// 같아 보인다. 그 실행 파일이고 작업 묶음이 aaa와 다르다고 확인될 때만 받는다
 fn outside(pid: u32, panes: &[(String, u32)], own: &[u32], jobs: &[String], browser: bool) -> Result<(), &'static str> {
     const INSIDE: &str = "aaa가 띄운 프로세스에서는 부를 수 없다";
     #[cfg(unix)]
@@ -155,7 +156,7 @@ fn outside(pid: u32, panes: &[(String, u32)], own: &[u32], jobs: &[String], brow
     }
     match judge(pid, panes, &[]) {
         Caller::Pane(_) => return Err(INSIDE),
-        Caller::Detached if !from_app(pid) && !(browser && !jobs.is_empty()) => return Err(INSIDE),
+        Caller::Detached if !from_app(pid) && !(browser && !jobs.is_empty() && webkit(pid)) => return Err(INSIDE),
         _ => {}
     }
     if own.contains(&pid) || process::ancestors(pid).iter().any(|p| own.contains(p)) {
@@ -165,6 +166,18 @@ fn outside(pid: u32, panes: &[(String, u32)], own: &[u32], jobs: &[String], brow
         return Err(INSIDE);
     }
     Ok(())
+}
+
+/// macOS가 가진 WebKit의 연결 프로세스인가. 커널은 cryptex 경로로 알려 준다. 이 폴더들에는 사용자 권한으로 같은 이름의 파일을 둘 수 없다
+fn webkit(pid: u32) -> bool {
+    process::image(pid).is_some_and(|image| webkit_image(&image))
+}
+
+fn webkit_image(image: &std::path::Path) -> bool {
+    image.file_name().is_some_and(|name| name == "com.apple.WebKit.Networking")
+        && ["/System/Library", "/System/Cryptexes", "/System/Volumes/Preboot/Cryptexes"]
+            .iter()
+            .any(|root| image.starts_with(root))
 }
 
 /// launchd가 띄운 앱의 살아 있는 자손인가. Codex는 명령을 새 세션으로 띄워 떼어 낸 프로세스와 같아 보이지만 조상이 앱까지
@@ -238,7 +251,7 @@ mod tests {
         assert_eq!(judge(leader.id(), &[], &[]), Caller::Detached);
         assert_eq!(outside(leader.id(), &[], &[], &[], false).is_ok(), from_app(leader.id()));
         assert!(outside(leader.id(), &[], &[me], &[], false).is_err(), "자동화가 새 세션으로 띄운 것");
-        // 부모가 끝나 launchd에 붙은 세션 머리: Safari의 연결 프로세스 꼴이다. 켜는 화면은 남의 묶음일 때만 받는다
+        // 부모가 끝나 launchd에 붙은 세션 머리: Safari의 연결 프로세스와 꼴이 같아도 실행 파일이 다르면 켜지도 못한다
         let mut top = Command::new("sh");
         top.args(["-c", "echo $$; exec sleep 30 >/dev/null 2>&1"]).stdin(Stdio::null()).stdout(Stdio::piped());
         // SAFETY: fork 뒤 async-signal-safe한 fork·_exit·setsid만 부른다. 부모는 바로 끝나고 자식이 새 세션으로 남는다
@@ -257,7 +270,18 @@ mod tests {
         assert_eq!(judge(orphan, &[], &[]), Caller::Detached);
         let job = aaa_common::tcp_peer::job(orphan).unwrap();
         assert!(outside(orphan, &[], &[], &["다른 묶음".into()], false).is_err(), "말은 받지 않는다");
-        assert_eq!(outside(orphan, &[], &[], &["다른 묶음".into()], true), Ok(()));
+        assert!(outside(orphan, &[], &[], &["다른 묶음".into()], true).is_err(), "기억하지 못한 묶음에서 달아난 것");
+        let networking = "Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking";
+        for (root, want) in [
+            ("/System/Volumes/Preboot/Cryptexes/OS/System/", true),
+            ("/System/", true),
+            ("/", false),
+            ("/System/Volumes/Data/", false),
+            ("/tmp/", false),
+        ] {
+            assert_eq!(webkit_image(std::path::Path::new(&format!("{root}{networking}"))), want, "{root}");
+        }
+        assert!(!webkit_image(std::path::Path::new("/System/Library/CoreServices/launchd")));
         assert!(outside(orphan, &[], &[], &[job], true).is_err(), "aaa 묶음에서 달아난 것");
         assert!(outside(orphan, &[], &[], &[], true).is_err(), "묶음을 모르는 개발 실행");
         // SAFETY: 위에서 띄운 sleep의 pid다
@@ -269,6 +293,11 @@ mod tests {
         }
         assert_eq!(supervised_jobs(me, &[pid], &[]), Ok(vec![]), "묶음이 같은 개발 실행은 묶음으로 가르지 않는다");
         assert!(supervised_jobs(me, &[u32::MAX - 1], &[]).is_err(), "묶음을 모르는 agent");
+        // 묶음이 다른 프로세스(launchd·init)를 agent로 두면 pane의 묶음까지 읽는다
+        if aaa_common::tcp_peer::job(1).is_some_and(|job| Some(job) != aaa_common::tcp_peer::job(me)) {
+            assert!(supervised_jobs(me, &[1], &[("p".into(), pid)]).is_ok());
+            assert!(supervised_jobs(me, &[1], &[("p".into(), u32::MAX - 1)]).is_err(), "묶음을 모르는 pane");
+        }
         child.kill().unwrap();
         child.wait().unwrap();
     }

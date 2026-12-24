@@ -24,6 +24,15 @@ pub(crate) struct VoiceRow {
     pub updated_ms: u64,
 }
 
+pub(crate) struct NewVoice<'a> {
+    pub id: &'a str,
+    pub key: &'a str,
+    pub project: &'a str,
+    pub sha: &'a str,
+    pub pane: &'a str,
+    pub now: u64,
+}
+
 const COLS: &str = "id,project,sha,pane,delivery,seen,state,answer,thread,created_ms,updated_ms";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<VoiceRow> {
@@ -53,24 +62,29 @@ impl Db {
         Ok(c.query_row(&format!("SELECT {COLS} FROM voice_requests WHERE id=?1"), [id], row).optional()?)
     }
 
-    /// 치기 전에 적는다: 치는 중 host가 끝나도 같은 key가 다시 가지 않는다
-    pub(crate) fn voice_insert(
-        &self,
-        id: &str,
-        key: &str,
-        project: &str,
-        sha: &str,
-        pane: &str,
-        now: u64,
-    ) -> Result<()> {
-        let c = self.conn.lock().unwrap();
-        c.execute("DELETE FROM voice_requests WHERE created_ms<?1", [now.saturating_sub(KEEP_MS)])?;
-        c.execute(
+    /// 치기 전에 적는다: 치는 중 host가 끝나도 같은 key가 다시 가지 않는다. 읽어 간 되읽기(`asked`)를 이 말에 함께 쓰고(`heard=2`)
+    /// 쓴 것을 돌려준다. 다시 읽어도 되살아나지 않고, 그 사이 글이 바뀌었거나 이미 쓴 것은 빠진다
+    pub(crate) fn voice_insert(&self, new: &NewVoice, asked: &[(String, u64)]) -> Result<Vec<String>> {
+        let mut c = self.conn.lock().unwrap();
+        let tx = c.transaction()?;
+        tx.execute("DELETE FROM voice_requests WHERE created_ms<?1", [new.now.saturating_sub(KEEP_MS)])?;
+        tx.execute(
             "INSERT INTO voice_requests(id,key,project,sha,pane,delivery,created_ms,updated_ms)
              VALUES(?1,?2,?3,?4,?5,'sending',?6,?6)",
-            params![id, key, project, sha, pane, now],
+            params![new.id, new.key, new.project, new.sha, new.pane, new.now],
         )?;
-        Ok(())
+        let mut spent = Vec::new();
+        for (id, updated) in asked {
+            let hit = tx.execute(
+                "UPDATE voice_requests SET heard=2 WHERE id=?1 AND state='needs_user' AND heard=1 AND updated_ms=?2",
+                params![id, updated],
+            )?;
+            if hit == 1 {
+                spent.push(id.clone());
+            }
+        }
+        tx.commit()?;
+        Ok(spent)
     }
 
     pub(crate) fn voice_delivery(&self, id: &str, delivery: &str) -> Result<()> {
@@ -84,12 +98,20 @@ impl Db {
         Ok(())
     }
 
-    /// 한 글자도 치지 않은 요청을 거둔다(같은 key로 다시 보낼 수 있다)
-    pub(crate) fn voice_forget(&self, id: &str) -> Result<()> {
-        self.conn.lock().unwrap().execute("DELETE FROM voice_requests WHERE id=?1", [id])?;
+    /// 한 글자도 치지 않은 요청을 거둔다(같은 key로 다시 보낼 수 있다). 이 말에 쓴 되읽기는 다음 말에 쓸 수 있게 되돌린다
+    pub(crate) fn voice_forget(&self, id: &str, spent: &[String]) -> Result<()> {
+        let mut c = self.conn.lock().unwrap();
+        let tx = c.transaction()?;
+        tx.execute("DELETE FROM voice_requests WHERE id=?1", [id])?;
+        for id in spent {
+            tx.execute("UPDATE voice_requests SET heard=1 WHERE id=?1 AND state='needs_user' AND heard=2", [id])?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
+    /// 확인 표시로 이미 나간 번호에 새 되읽기를 적으려 하면 적지 않고 거짓을 준다: 나간 표시가 새 글의 확인으로 읽힌다.
+    /// 그 번호는 앞 글도 버리려던 것이므로 되돌아와 확인으로 쓰이지 않게 한다(`heard=3`)
     pub(crate) fn voice_answer(
         &self,
         id: &str,
@@ -97,14 +119,18 @@ impl Db {
         answer: &str,
         thread: Option<&str>,
         now: u64,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let c = self.conn.lock().unwrap();
+        if state == "needs_user" && c.execute("UPDATE voice_requests SET heard=3 WHERE id=?1 AND heard>=2", [id])? == 1
+        {
+            return Ok(false);
+        }
         c.execute(
             "UPDATE voice_requests SET state=?2,answer=?3,thread=COALESCE(?4,thread),updated_ms=?5,
-             heard=CASE heard WHEN 2 THEN 2 ELSE 0 END WHERE id=?1",
+             heard=CASE WHEN heard>=2 THEN heard ELSE 0 END WHERE id=?1",
             params![id, state, answer, thread, now],
         )?;
-        Ok(())
+        Ok(true)
     }
 
     /// 되읽은 글(`needs_user`)을 부른 쪽이 읽어 갔다. 읽은 뒤 글이 바뀌었으면(`updated`) 읽은 것이 아니다
@@ -125,37 +151,6 @@ impl Db {
              ORDER BY updated_ms DESC",
         )?;
         Ok(q.query_map([project], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
-    }
-
-    /// 다음 말에 확인 표시로 쓴다(`heard=2`). 다시 읽어도 되살아나지 않는다. 그 사이 글이 바뀌었거나 이미 쓴 것은 빠진다
-    pub(crate) fn voice_spend(&self, asked: Vec<(String, u64)>) -> Result<Vec<String>> {
-        let c = self.conn.lock().unwrap();
-        let mut spent = Vec::new();
-        for (id, updated) in asked {
-            let hit = c.execute(
-                "UPDATE voice_requests SET heard=2 WHERE id=?1 AND state='needs_user' AND heard=1 AND updated_ms=?2",
-                params![id, updated],
-            )?;
-            if hit == 1 {
-                spent.push(id);
-            }
-        }
-        Ok(spent)
-    }
-
-    /// 한 글자도 치지 않았다: 표시를 다음 말에 쓸 수 있게 되돌린다
-    pub(crate) fn voice_unspend(&self, ids: &[String]) -> Result<()> {
-        let c = self.conn.lock().unwrap();
-        for id in ids {
-            c.execute("UPDATE voice_requests SET heard=1 WHERE id=?1 AND state='needs_user' AND heard=2", [id])?;
-        }
-        Ok(())
-    }
-
-    /// 이 되읽기는 이미 다음 말의 확인 표시로 나갔다
-    pub(crate) fn voice_is_spent(&self, id: &str) -> Result<bool> {
-        let c = self.conn.lock().unwrap();
-        Ok(c.query_row("SELECT heard=2 FROM voice_requests WHERE id=?1", [id], |r| r.get(0))?)
     }
 
     /// 이 pane의 coordinator가 음성 답을 적은 적이 있다(안내를 안다)

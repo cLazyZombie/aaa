@@ -110,7 +110,8 @@ async fn judged(host: &Arc<Host>, peer: SocketAddr, browser: bool) -> Result<(),
 }
 
 /// 음성을 켜는 요청을 보낸 프로세스가 aaa 밖인가. `passkey`는 공개 주소의 승인이다: tailscale이 다른 사용자로 돌면 연결한
-/// 프로세스가 보이지 않으므로 찾은 것만 가른다(이 Mac의 자동화가 전달 머리를 흉내 내 직접 부르면 보인다)
+/// 프로세스가 보이지 않으므로 찾은 것만 가른다. 전달 머리를 흉내 낸 이 Mac의 자동화도 보통은 보이지만, 연결을 감추면 놓친다:
+/// 그때 남는 문은 passkey다
 pub(super) async fn person(host: &Arc<Host>, peer: Option<Peer>, passkey: bool) -> Result<(), ErrorBody> {
     let judged = match peer {
         Some(Peer(peer)) => judged(host, peer, true).await,
@@ -178,6 +179,8 @@ async fn send(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
+    let body = serde_json::from_slice::<Send>(&body);
+    let asked = body.as_ref().ok().map(|body| host.db.voice_awaiting(&body.conversation_id));
     if let Some(refused) = refused(&host, &headers, peer).await {
         return refused;
     }
@@ -185,12 +188,19 @@ async fn send(
     if text("content-type").split(';').next().is_none_or(|t| !t.trim().eq_ignore_ascii_case("application/json")) {
         return refuse(StatusCode::UNSUPPORTED_MEDIA_TYPE, "bad_request", "JSON 본문이 필요하다");
     }
-    let Ok(body) = serde_json::from_slice::<Send>(&body) else {
+    let (Ok(body), Some(asked)) = (body, asked) else {
         return refuse(StatusCode::BAD_REQUEST, "bad_request", "`conversation_id`와 `text`가 든 JSON이 필요하다");
+    };
+    let Ok(asked) = asked else {
+        return refuse(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "읽어 간 되읽기를 확인하지 못했다. 보내지 않았다",
+        );
     };
     let key = text("idempotency-key").trim().to_string();
     // 부른 쪽이 기다리다 끊어도 치던 글을 반쯤 남기지 않는다
-    let work = tokio::spawn(async move { host.voice_send(&body.conversation_id, &body.text, &key).await });
+    let work = tokio::spawn(async move { host.voice_send(&body.conversation_id, &body.text, &key, &asked).await });
     match work.await {
         Ok(Ok((value, duplicate))) => {
             (if duplicate { StatusCode::OK } else { StatusCode::ACCEPTED }, Json(value)).into_response()

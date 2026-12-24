@@ -15,7 +15,7 @@ use aaa_proto::{
 use serde_json::{Value, json};
 use sha2::Digest;
 
-use crate::db::VoiceRow;
+use crate::db::{NewVoice, VoiceRow};
 use crate::{Host, err, token_hash};
 
 /// 켜져 있으면 토큰의 해시, 꺼져 있으면 빈 값
@@ -44,11 +44,12 @@ fn internal(error: anyhow::Error) -> ErrorBody {
     err(ErrorCode::Internal, format!("{error:#}"))
 }
 
-/// 말 머리의 표시. `heard`는 이 말 바로 앞에 사용자에게 읽어 준 되읽기다: 이것이 있어야 「맞다」가 확인이 된다
+/// 말 머리의 표시. `heard`는 이 말 바로 앞에 사용자에게 읽어 준 되읽기다: 이것이 있어야 「맞다」가 확인이 된다.
+/// 둘 이상이면 무엇이 맞다는 것인지 모르므로 붙이지 않는다(coordinator가 하나씩 다시 묻는다)
 fn mark(id: &str, heard: &[String], versed: bool) -> String {
     let mut out = format!("[음성 {id}");
-    if !heard.is_empty() {
-        out += &format!(" · 들은 확인 {}", heard.join(" "));
+    if let [one] = heard {
+        out += &format!(" · 들은 확인 {one}");
     }
     if !versed {
         out += " · 먼저 `aaa guide voice`";
@@ -226,12 +227,14 @@ impl Host {
         }
     }
 
-    /// 보낸다. 돌려주는 것은 (답, 이미 받은 요청인가)
+    /// 보낸다. `asked`는 이 말이 도착했을 때까지 읽어 간 되읽기다: 부른 쪽을 가리거나 차례를 기다리는 동안 읽은 것은 듣기 전에
+    /// 한 말이다. 돌려주는 것은 (답, 이미 받은 요청인가)
     pub(crate) async fn voice_send(
         self: &Arc<Self>,
         project: &str,
         text: &str,
         key: &str,
+        asked: &[(String, u64)],
     ) -> Result<(Value, bool), VoiceError> {
         let text = text.trim();
         if key.is_empty() || key.len() > 200 {
@@ -245,8 +248,6 @@ impl Host {
             return Err(fail(400, "bad_request", "글에 제어 문자를 넣을 수 없다"));
         }
         let sha = hex::encode(sha2::Sha256::digest(format!("{project}\0{text}").as_bytes()));
-        // 이 말이 온 때까지 읽어 간 되읽기만 확인할 수 있다(차례를 기다리는 동안 읽은 것은 듣기 전에 한 말이다)
-        let asked = self.db.voice_awaiting(project).map_err(broken)?;
         let _one = self.voice_send.lock().await;
         if let Some(row) = self.db.voice_by_key(key).map_err(broken)? {
             return if row.sha == sha {
@@ -261,20 +262,18 @@ impl Host {
             return Err(fail(409, "coordinator_question", "coordinator 화면에 확인창이 떠 있다. 보내지 않았다"));
         }
         let id = format!("v-{}", hex::encode(rand::random::<[u8; 4]>()));
-        self.db.voice_insert(&id, key, project, &sha, &pane.id, now_ms()).map_err(broken)?;
+        let versed = self.db.voice_versed(&pane.id).map_err(broken)?;
+        let new = NewVoice { id: &id, key, project, sha: &sha, pane: &pane.id, now: now_ms() };
+        let heard = self.db.voice_insert(&new, asked).map_err(broken)?;
         // 글은 남기지 않고 길이만 남긴다
         self.db.audit("voice", "voice_send", &format!("{id} {project} {} bytes", text.len()));
-        let versed = self.db.voice_versed(&pane.id).map_err(broken)?;
-        // 치기 전에 쓴다: 도중에 host가 끝나도 표시가 다음 말에 다시 붙지 않는다
-        let heard = self.db.voice_spend(asked).map_err(broken)?;
         let typed = format!("{} {text}", mark(&id, &heard, versed));
         let delivery = match self.send_voice(&pane.machine_id, &pane.id, &typed).await {
             Ok(true) => "sent",
             Ok(false) => "unknown",
             Err(e) if e.typed => "unknown",
             Err(e) => {
-                self.db.voice_forget(&id).map_err(broken)?;
-                self.db.voice_unspend(&heard).map_err(broken)?;
+                self.db.voice_forget(&id, &heard).map_err(broken)?;
                 return Err(fail(409, "input_busy", format!("보내지 않았다: {}", e.msg)));
             }
         };
@@ -372,17 +371,15 @@ impl Host {
         if text.trim().is_empty() {
             return Err(err(ErrorCode::BadRequest, "답이 비었다"));
         }
-        // 이미 나간 확인 표시가 새로 적은 되읽기의 확인으로 읽히지 않게 한다
-        if state == VoiceReplyState::NeedsUser && self.db.voice_is_spent(id).map_err(internal)? {
+        if let Some(thread) = thread {
+            self.thread_show(&project, thread)?;
+        }
+        if !self.db.voice_answer(id, state.as_str(), text.trim(), thread, now_ms()).map_err(internal)? {
             return Err(err(
                 ErrorCode::BadRequest,
                 format!("{id}의 되읽기에는 이미 다음 말이 왔다. 다시 물을 것은 그 말의 번호에 적는다"),
             ));
         }
-        if let Some(thread) = thread {
-            self.thread_show(&project, thread)?;
-        }
-        self.db.voice_answer(id, state.as_str(), text.trim(), thread, now_ms()).map_err(internal)?;
         self.db.audit(actor, "voice_reply", &format!("{id} {} {} bytes", state.as_str(), text.len()));
         Ok(())
     }

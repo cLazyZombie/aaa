@@ -114,15 +114,16 @@ async fn refused_sends_leave_nothing_and_replies_need_the_coordinator() {
         ("demo", "  ", "k", 400, "bad_request"),
         ("demo", "말", "", 400, "bad_request"),
     ] {
-        let e = l.0.voice_send(project, text, key).await.unwrap_err();
+        let e = l.0.voice_send(project, text, key, &[]).await.unwrap_err();
         assert_eq!((e.status, e.code), (status, code), "{project} {text:?}");
     }
     assert!(l.0.db.voice_by_key("k").unwrap().is_none());
     let sha = hex::encode(sha2::Sha256::digest("demo\0말".as_bytes()));
-    l.0.db.voice_insert("v-1", "k", "demo", &sha, "p", 1).unwrap();
-    let (again, duplicate) = l.0.voice_send("demo", "말", "k").await.unwrap();
+    let new = NewVoice { id: "v-1", key: "k", project: "demo", sha: &sha, pane: "p", now: 1 };
+    l.0.db.voice_insert(&new, &[]).unwrap();
+    let (again, duplicate) = l.0.voice_send("demo", "말", "k", &[]).await.unwrap();
     assert!(duplicate && again["request_id"] == "v-1", "같은 key·같은 글은 다시 치지 않는다");
-    assert_eq!(l.0.voice_send("demo", "다른 말", "k").await.unwrap_err().code, "idempotency_conflict");
+    assert_eq!(l.0.voice_send("demo", "다른 말", "k", &[]).await.unwrap_err().code, "idempotency_conflict");
     for actor in ["local:cli", "worker:p", "voice", "device:phone"] {
         assert_eq!(
             l.0.voice_reply("v-1", VoiceReplyState::Done, "답", None, actor).unwrap_err().code,
@@ -139,27 +140,46 @@ async fn only_the_next_message_after_a_read_question_can_confirm() {
     let l = lab();
     let db = &l.0.db;
     let waiting = || db.voice_awaiting("demo").unwrap();
-    db.voice_insert("v-1", "k1", "demo", "", "p", 1).unwrap();
-    assert!(!db.voice_versed("p").unwrap());
-    db.voice_answer("v-1", "needs_user", "지울까요?", None, 5).unwrap();
+    let send = |id: &str, asked: &[(String, u64)]| {
+        db.voice_insert(&NewVoice { id, key: id, project: "demo", sha: "", pane: "p", now: 1 }, asked).unwrap()
+    };
+    let ask = |id: &str, text: &str, at| db.voice_answer(id, "needs_user", text, None, at).unwrap();
+    assert!(send("v-1", &[]).is_empty() && !db.voice_versed("p").unwrap());
+    assert!(ask("v-1", "지울까요?", 5));
     assert!(db.voice_versed("p").unwrap() && waiting().is_empty(), "아직 읽어 가지 않았다");
     assert_eq!(l.0.voice_request("v-1").await.unwrap()["answer"], "지울까요?");
     let first = waiting();
     assert_eq!(first, [("v-1".to_string(), 5)]);
-    db.voice_answer("v-1", "needs_user", "다른 것도 지울까요?", None, 9).unwrap();
-    assert!(waiting().is_empty() && db.voice_spend(first).unwrap().is_empty(), "되읽은 글이 바뀌었다");
+    assert!(ask("v-1", "다른 것도 지울까요?", 9));
+    assert!(waiting().is_empty() && send("v-2", &first).is_empty(), "되읽은 글이 바뀌었다");
     db.voice_heard("v-1", 5).unwrap();
     assert!(waiting().is_empty(), "옛 글을 읽은 것");
     l.0.voice_request("v-1").await.unwrap();
-    let spent = db.voice_spend(waiting()).unwrap();
-    assert_eq!(mark("v-2", &spent, true), "[음성 v-2 · 들은 확인 v-1]");
-    db.voice_unspend(&spent).unwrap();
-    assert_eq!(db.voice_spend(waiting()).unwrap(), ["v-1"], "치지 못한 말은 표시를 쓰지 않는다");
+    let spent = send("v-3", &waiting());
+    assert_eq!(mark("v-3", &spent, true), "[음성 v-3 · 들은 확인 v-1]");
+    db.voice_forget("v-3", &spent).unwrap();
+    assert!(db.voice_by_id("v-3").unwrap().is_none());
+    let asked = waiting();
+    assert_eq!(send("v-3", &asked), ["v-1"], "치지 못한 말은 표시를 쓰지 않는다");
+    assert!(send("v-4", &asked).is_empty(), "같은 때 온 두 말 가운데 하나만 쓴다");
     l.0.voice_request("v-1").await.unwrap();
     assert!(waiting().is_empty(), "다시 읽어도 그다음 말은 확인이 아니다");
-    assert!(db.voice_is_spent("v-1").unwrap(), "이 번호에는 새 되읽기를 적지 못한다");
-    db.voice_answer("v-1", "done", "지웠다", None, 12).unwrap();
-    assert!(waiting().is_empty() && db.voice_is_spent("v-1").unwrap());
+    // 나간 표시의 번호에는 새 되읽기를 적지 못한다. 버리려던 앞 글도 되돌아와 확인이 되지 않는다
+    assert!(!ask("v-1", "셋째도 지울까요?", 11));
+    assert_eq!(db.voice_by_id("v-1").unwrap().unwrap().answer.unwrap(), "다른 것도 지울까요?");
+    db.voice_forget("v-3", &["v-1".into()]).unwrap();
+    assert!(waiting().is_empty());
+    assert!(db.voice_answer("v-1", "done", "지웠다", None, 12).unwrap());
+    assert!(!ask("v-1", "또 지울까요?", 13), "끝난 뒤에도 같다");
+    // 읽어 간 되읽기가 둘이면 「맞다」가 어느 것인지 모른다: 둘 다 쓰되 표시를 붙이지 않는다
+    for id in ["v-5", "v-6"] {
+        send(id, &[]);
+        ask(id, "?", 20);
+        l.0.voice_request(id).await.unwrap();
+    }
+    let both = send("v-7", &waiting());
+    assert_eq!((both.len(), mark("v-7", &both, true).as_str()), (2, "[음성 v-7]"));
+    assert!(waiting().is_empty());
 }
 
 /// agent를 갱신해 묶음이 바뀌어도 앞 묶음을 잊지 않는다. 다른 부팅의 묶음 번호는 버린다
