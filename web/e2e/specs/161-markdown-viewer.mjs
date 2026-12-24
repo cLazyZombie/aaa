@@ -153,21 +153,23 @@ export default async function () {
       assert.deepEqual(seen.links, ["https://example.com/ok", "https://example.com/track.png"], `${s.tag} http 주소만 링크로 남고 바깥 그림은 읽지 않고 링크로 보인다`);
       assert.equal(seen.injected, 0, s.tag);
       for (const url of asked) assert.ok(url.startsWith(shared), `${s.tag} 폴더 밖 요청 ${url}`);
-      // 파서를 지나 script가 돌았다고 해도 CSP가 inline script·폴더 밖 읽기를 막는다
+      // 파서를 지나 script가 돌았다고 해도 CSP가 막는다. 읽기 실패만 보면 CORS가 막은 것과 구별되지 않으므로 CSP 위반 사건을 본다
       const blocked = await page.evaluate(async (outside) => {
+        const seen = [];
+        let changed = () => {};
+        document.addEventListener("securitypolicyviolation", (e) => { seen.push(`${e.effectiveDirective} ${e.blockedURI}`); changed(); });
         const el = document.createElement("script");
         el.textContent = "window.__ran = 'inline'";
         document.body.append(el);
-        const box = document.createElement("div");
-        box.innerHTML = '<button onclick="window.__ran = \'handler\'"></button>';
-        document.body.append(box);
-        box.firstChild.click();
-        const read = (url) => fetch(url).then((r) => `읽음 ${r.status}`, () => "막힘");
+        for (const path of ["/api/v1/me", "/"]) await fetch(outside + path).catch(() => {});
+        // 사건은 뒤따라온다. 시한은 오지 않을 때의 실패 한도다
+        await new Promise((done) => { changed = () => { if (seen.length >= 3) done(); }; changed(); setTimeout(done, 5000); });
         let cookie = "막힘";
         try { cookie = document.cookie; } catch { /* opaque origin */ }
-        return { ran: window.__ran ?? null, api: await read(`${outside}/api/v1/me`), app: await read(`${outside}/`), cookie };
+        return { ran: window.__ran ?? null, seen: seen.sort(), cookie };
       }, new URL(shared).origin);
-      assert.deepEqual(blocked, { ran: null, api: "막힘", app: "막힘", cookie: "막힘" }, s.tag);
+      const { origin } = new URL(shared);
+      assert.deepEqual(blocked, { ran: null, seen: [`connect-src ${origin}/`, `connect-src ${origin}/api/v1/me`, "script-src-elem inline"], cookie: "막힘" }, s.tag);
     }));
   });
 
