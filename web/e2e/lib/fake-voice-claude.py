@@ -9,8 +9,7 @@ if "--version" in sys.argv:
     sys.exit(0)
 AA, DIR = sys.argv[1], sys.argv[2]
 sid = str(uuid.uuid4())
-rec = f"{DIR}/{sid}.jsonl"
-open(rec, "w").close()
+rec = f"{DIR}/{sid}.jsonl"  # 진짜 Claude처럼 첫 말을 받을 때 생긴다
 lines, buf, queue, busy = [], "", [], False
 
 

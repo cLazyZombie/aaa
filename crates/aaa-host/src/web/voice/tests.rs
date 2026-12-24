@@ -172,3 +172,76 @@ async fn a_paired_cookie_alone_cannot_turn_it_on_from_this_mac() {
     let off = set(false, None).await;
     assert!(!off.contains("forbidden") && !l.0.voice_on(), "{off}");
 }
+
+/// 휴대폰의 공개 주소에서 켜기: tailscale이 연 연결은 프로세스가 보이지 않아도 passkey를 묻는다. 이 Mac의 프로세스가 전달 머리만
+/// 흉내 내면 부른 쪽이 보인다(시험 host에는 agent가 없어 모름으로 거절한다)
+#[tokio::test]
+async fn the_public_address_asks_for_the_passkey_unless_a_local_process_forges_it() {
+    let l = lab();
+    let (code, _) = l.0.mint_pairing(DeviceRole::Controller, std::time::Instant::now());
+    let (cookie, _) = l.0.redeem_pairing(&code, "휴대폰").unwrap();
+    let id = l.0.device_role(&cookie).unwrap().0;
+    let at = format!("https://{PUBLIC}");
+    l.0.db.passkey_add("cred", &id, "mac-a.example.ts.net", &[1], 0, 1).unwrap();
+    let ask = async |path: &str, on: bool, peer: &str| {
+        let mut req = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("host", PUBLIC)
+            .header("origin", &at)
+            .header("x-forwarded-for", "192.0.2.9")
+            .header("x-forwarded-proto", "https")
+            .header("content-type", "application/json")
+            .header("cookie", format!("{}={cookie}", cookie_name(true)))
+            .body(Body::from(serde_json::json!({ "op": "voice_set", "on": on, "renew": false }).to_string()))
+            .unwrap();
+        req.extensions_mut().insert(ConnectInfo(Peer(peer.parse().unwrap())));
+        let res = super::super::router(l.0.clone()).oneshot(req).await.unwrap();
+        String::from_utf8(axum::body::to_bytes(res.into_body(), 8192).await.unwrap().to_vec()).unwrap()
+    };
+    let begin = "/api/v1/passkey/approve/begin";
+    assert!(ask("/api/v1/call", true, "127.0.0.1:1").await.contains("passkey_required"));
+    let asked = ask(begin, true, "127.0.0.1:1").await;
+    assert!(asked.contains("challenge"), "{asked}");
+    // 이 시험 프로세스가 실제로 연 연결이다
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    l.0.web_port.store(listener.local_addr().unwrap().port(), Ordering::Relaxed);
+    let stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let mine = stream.local_addr().unwrap().to_string();
+    let forged = ask(begin, true, &mine).await;
+    assert_eq!(forged.contains("forbidden"), cfg!(any(target_os = "macos", target_os = "linux")), "{forged}");
+    assert!(ask(begin, false, &mine).await.contains("challenge"), "끄기는 언제나 된다");
+    assert!(!l.0.voice_on());
+}
+
+/// 음성은 말을 전하고 읽기만 한다: 토큰으로도, 음성의 신원으로도 새 pane을 열거나 pane에 치거나 설정을 바꿔 권한을 넓히지 못한다
+#[tokio::test]
+async fn voice_cannot_open_a_pane_or_widen_permissions() {
+    let l = lab();
+    l.0.voice_set(true, false, "device:t").unwrap();
+    let token = std::fs::read_to_string(l.1.join("voice-token")).unwrap();
+    for request in [
+        serde_json::json!({ "op": "pane_run", "argv": [], "profile": "codex" }),
+        serde_json::json!({ "op": "pane_submit", "pane": "p", "text": "말" }),
+        serde_json::json!({ "op": "voice_set", "on": true, "renew": true }),
+    ] {
+        // 토큰은 웹 API의 인증이 아니고, 음성 주소는 웹 요청을 받지 않는다
+        for (path, want) in [("/api/v1/call", 401), ("/api/v1/voice/call", 404), ("/api/v1/voice/messages", 403)] {
+            let mut req = Request::builder()
+                .method("POST")
+                .uri(path)
+                .header("host", LOOP)
+                .header("x-aaa-voice", "1")
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .header("idempotency-key", "k")
+                .body(Body::from(request.to_string()))
+                .unwrap();
+            req.extensions_mut().insert(ConnectInfo(Peer("127.0.0.1:1".parse().unwrap())));
+            assert_eq!(super::super::router(l.0.clone()).oneshot(req).await.unwrap().status(), want, "{path} {request}");
+        }
+        // 음성이 host 안에서 쓰는 신원은 보기뿐이다
+        let request: FrontRequest = serde_json::from_value(request).unwrap();
+        assert_eq!(l.0.call(DeviceRole::Reader, "voice", request).await.unwrap_err().code, ErrorCode::Forbidden);
+    }
+}

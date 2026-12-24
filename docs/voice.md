@@ -84,4 +84,7 @@ safety·profile은 음성으로 하지 않는다. 자세한 규칙은 `aaa guide
 
 말을 붙여넣고 Enter를 누르는 사이에 사람이 입력창에 글자를 치면 Enter를 보내지 않는다. 글은 입력창에 남고 상태는 `unconfirmed`다.
 
+Linux에서는 앱이 새 세션으로 띄운 명령을 떼어 낸 프로세스와 가르지 못해 거절할 수 있다. 실행 중인 pane 하나라도 프로세스 번호를 모르거나
+agent가 막 다시 연결된 때에는 모든 요청을 `aaa_process`로 거절한다. 까닭은 `message`와 감사 기록(`voice_refused`)에 있다.
+
 Windows host는 부른 프로세스를 찾는 길이 없어 모든 요청을 거절한다.

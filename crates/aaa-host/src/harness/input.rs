@@ -469,6 +469,9 @@ impl Host {
                     self.input_event(pane, trace, "receipt_baseline_unavailable", &detail);
                     None
                 }
+                Err(crate::prompt_receipt::ReceiptUnavailable::HistoryMissing) if submission.voice => {
+                    crate::prompt_receipt::ReceiptProbe::fresh(self, pane, text)
+                }
                 Err(reason) => {
                     tracing::debug!(?reason, "입력 수락 대화 기록 조회 실패");
                     None

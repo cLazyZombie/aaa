@@ -73,7 +73,8 @@ pub(crate) struct ReceiptPage {
 
 pub(crate) struct ReceiptProbe {
     execution: ReceiptExecution,
-    history: String,
+    /// 비면 보낼 때 아직 기록이 없었다([`ReceiptProbe::fresh`])
+    history: Option<String>,
     sha256: String,
     last_id: Option<String>,
     pending: usize,
@@ -85,11 +86,17 @@ impl ReceiptProbe {
         let pending = page.messages.iter().filter(|m| m.pending && matches_hash(m, &sha256)).count();
         Self {
             execution: page.execution,
-            history: page.history,
+            history: Some(page.history),
             sha256,
             last_id: page.messages.iter().filter_map(|m| m.id.clone()).max(),
             pending,
         }
+    }
+
+    /// 갓 연 harness는 첫 말을 받을 때 기록을 만든다. 본문에 되풀이되지 않는 번호가 있을 때만 쓴다(음성): 앞에 같은 글이 없다
+    pub(crate) fn fresh(host: &Host, pane: &str, text: &str) -> Option<Self> {
+        let execution = ReceiptExecution::current(host.inner.lock().unwrap().panes.get(pane)?, None).ok()?;
+        Some(Self { execution, history: None, sha256: receipt_hash(text), last_id: None, pending: 0 })
     }
 
     pub(crate) fn observed(&self, page: &ReceiptPage) -> Option<&'static str> {
@@ -97,7 +104,7 @@ impl ReceiptProbe {
     }
 
     pub(crate) fn same_execution(&self, page: &ReceiptPage) -> bool {
-        self.execution == page.execution && self.history == page.history
+        self.execution == page.execution && self.history.as_ref().is_none_or(|history| *history == page.history)
     }
 
     pub(crate) fn still_running(&self, host: &Host, pane: &str) -> bool {
