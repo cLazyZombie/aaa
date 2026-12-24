@@ -66,8 +66,9 @@ impl crate::Host {
                 .filter(|(_, p)| p.info.state.is_running() && i.machines.get(&p.machine_id).is_some_and(|m| m.local))
                 .map(|(id, p)| (id.clone(), p.info.pid))
                 .collect();
-            let agents: Vec<u32> = i.machines.values().filter(|m| m.local).filter_map(|m| m.agent_pid).collect();
-            (panes, agents)
+            let agents: Option<Vec<u32>> =
+                i.machines.values().filter(|m| m.local && m.conn.is_some()).map(|m| m.agent_pid).collect();
+            (panes, agents.unwrap_or_default())
         };
         if holders.is_empty() {
             return Err("부른 프로세스를 찾지 못했다");
@@ -79,7 +80,10 @@ impl crate::Host {
             return Err("프로세스를 모르는 pane이 있어 부른 쪽을 가를 수 없다");
         };
         let own: Vec<u32> = agents.iter().copied().chain([me]).collect();
-        let jobs = supervised_jobs(me, &agents, &panes);
+        let mut jobs = supervised_jobs(me, &agents, &panes)?;
+        if !jobs.is_empty() {
+            jobs = self.remember_jobs(jobs)?;
+        }
         for pid in holders {
             outside(*pid, &panes, &own, &jobs)?;
         }
@@ -91,23 +95,54 @@ impl crate::Host {
         if let Some(m) = self.inner.lock().unwrap().machines.get_mut(machine_id) {
             m.agent_pid = pid;
         }
+        // 이 agent가 끝난 뒤에도 그 묶음에 남은 프로세스를 가린다
+        if let Some(jobs) = pid.and_then(|pid| supervised_jobs(std::process::id(), &[pid], &[]).ok())
+            && !jobs.is_empty()
+        {
+            aaa_common::diagnostic::ignored(self.remember_jobs(jobs), "음성 요청을 받을 때 다시 적는다");
+        }
+    }
+
+    /// 이 부팅에서 본 aaa 작업 묶음에 더하고 모두 돌려준다. agent를 갱신하면 묶음이 바뀌지만 앞 묶음에서 달아난 프로세스는 남는다
+    pub(crate) fn remember_jobs(&self, now: Vec<String>) -> Result<Vec<String>, &'static str> {
+        const KEY: &str = "voice_jobs";
+        let broken = |error: String| {
+            tracing::warn!(error, "aaa 작업 묶음 기록 실패");
+            "aaa 작업 묶음을 확인하지 못했다"
+        };
+        let boot = aaa_common::util::boot_id();
+        let _one = self.voice_jobs.lock().unwrap();
+        let old = self.db.meta(KEY).map_err(|e| broken(e.to_string()))?;
+        let seen: Vec<String> = old
+            .and_then(|text| serde_json::from_str::<(String, Vec<String>)>(&text).ok())
+            .filter(|(at, _)| *at == boot)
+            .map_or_else(Vec::new, |(_, jobs)| jobs);
+        let mut jobs = seen.clone();
+        jobs.extend(now);
+        jobs.sort();
+        jobs.dedup();
+        if jobs != seen {
+            let text = serde_json::to_string(&(boot, &jobs)).map_err(|e| broken(e.to_string()))?;
+            self.db.set_meta(KEY, &text).map_err(|e| broken(e.to_string()))?;
+        }
+        Ok(jobs)
     }
 }
 
-/// aaa 작업 묶음. host와 agent의 묶음이 다를 때(따로 등록한 서비스)만 있다
-fn supervised_jobs(host: u32, agents: &[u32], panes: &[(String, u32)]) -> Vec<String> {
+/// aaa 작업 묶음. host와 agent의 묶음이 같으면(한 터미널에서 띄운 개발 실행) 비고, 하나라도 읽지 못하면 오류다
+fn supervised_jobs(host: u32, agents: &[u32], panes: &[(String, u32)]) -> Result<Vec<String>, &'static str> {
     let job = aaa_common::tcp_peer::job;
-    let Some(mine) = job(host) else { return Vec::new() };
-    let mut jobs: Vec<String> = agents.iter().copied().filter_map(job).collect();
-    if jobs.is_empty() || jobs.contains(&mine) {
-        return Vec::new();
+    let read: Option<Vec<String>> = agents.iter().copied().map(job).collect();
+    let (Some(mine), Some(mut jobs)) = (job(host), read) else {
+        return Err("aaa 작업 묶음을 확인하지 못했다");
+    };
+    if jobs.contains(&mine) {
+        return Ok(Vec::new());
     }
     // agent를 갱신해도 session host는 앞 agent의 묶음에 남는다
     jobs.extend(panes.iter().filter_map(|(_, pid)| job(*pid)));
     jobs.push(mine);
-    jobs.sort();
-    jobs.dedup();
-    jobs
+    Ok(jobs)
 }
 
 fn outside(pid: u32, panes: &[(String, u32)], own: &[u32], jobs: &[String]) -> Result<(), &'static str> {
@@ -206,7 +241,8 @@ mod tests {
         if let Some(job) = aaa_common::tcp_peer::job(pid) {
             assert!(outside(pid, &[], &[], &[job]).is_err(), "aaa 묶음에 남은 프로세스");
         }
-        assert!(supervised_jobs(me, &[pid], &[]).is_empty(), "묶음이 같은 개발 실행은 묶음으로 가르지 않는다");
+        assert_eq!(supervised_jobs(me, &[pid], &[]), Ok(vec![]), "묶음이 같은 개발 실행은 묶음으로 가르지 않는다");
+        assert!(supervised_jobs(me, &[u32::MAX - 1], &[]).is_err(), "묶음을 모르는 agent");
         child.kill().unwrap();
         child.wait().unwrap();
     }

@@ -141,3 +141,34 @@ async fn needs_the_token_then_a_known_outside_process() {
     assert_eq!(ask(&l, "GET", Some("127.0.0.1:1"), &[]).await, (403, "aaa_process".into()));
     assert!(l.0.db.audit_actions().iter().any(|(_, action)| action == "voice_refused"));
 }
+
+/// 자동화는 스스로 짝지은 cookie를 가질 수 있다: 이 Mac의 주소로 켜려면 부른 프로세스가 aaa 밖이어야 한다(끄기는 언제나 된다)
+#[tokio::test]
+async fn a_paired_cookie_alone_cannot_turn_it_on_from_this_mac() {
+    let l = lab();
+    let (code, _) = l.0.mint_pairing(DeviceRole::Controller, std::time::Instant::now());
+    let (cookie, _) = l.0.redeem_pairing(&code, "자동화").unwrap();
+    let set = async |on: bool, peer: Option<&str>| {
+        let mut req = Request::builder()
+            .method("POST")
+            .uri("/api/v1/call")
+            .header("host", LOOP)
+            .header("origin", format!("http://{LOOP}"))
+            .header("content-type", "application/json")
+            .header("cookie", format!("{}={cookie}", cookie_name(false)))
+            .body(Body::from(serde_json::json!({ "op": "voice_set", "on": on, "renew": true }).to_string()))
+            .unwrap();
+        if let Some(peer) = peer {
+            req.extensions_mut().insert(ConnectInfo(Peer(peer.parse().unwrap())));
+        }
+        let res = super::super::router(l.0.clone()).oneshot(req).await.unwrap();
+        String::from_utf8(axum::body::to_bytes(res.into_body(), 4096).await.unwrap().to_vec()).unwrap()
+    };
+    for peer in [None, Some("127.0.0.1:1")] {
+        let refused = set(true, peer).await;
+        assert!(refused.contains("forbidden") && !l.0.voice_on(), "{peer:?} {refused}");
+    }
+    l.0.voice_set(true, false, "device:t").unwrap();
+    let off = set(false, None).await;
+    assert!(!off.contains("forbidden") && !l.0.voice_on(), "{off}");
+}

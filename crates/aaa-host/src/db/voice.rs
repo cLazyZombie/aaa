@@ -100,10 +100,48 @@ impl Db {
     ) -> Result<()> {
         let c = self.conn.lock().unwrap();
         c.execute(
-            "UPDATE voice_requests SET state=?2,answer=?3,thread=COALESCE(?4,thread),updated_ms=?5 WHERE id=?1",
+            "UPDATE voice_requests SET state=?2,answer=?3,thread=COALESCE(?4,thread),updated_ms=?5,heard=0 WHERE id=?1",
             params![id, state, answer, thread, now],
         )?;
         Ok(())
+    }
+
+    /// 되읽은 글(`needs_user`)을 부른 쪽이 읽어 갔다. 읽은 뒤 글이 바뀌었으면(`updated`) 읽은 것이 아니다
+    pub(crate) fn voice_heard(&self, id: &str, updated: u64) -> Result<()> {
+        let c = self.conn.lock().unwrap();
+        c.execute(
+            "UPDATE voice_requests SET heard=1 WHERE id=?1 AND state='needs_user' AND updated_ms=?2",
+            params![id, updated],
+        )?;
+        Ok(())
+    }
+
+    /// 읽어 간 뒤 아직 다음 말이 없던 되읽기(새것부터)
+    pub(crate) fn voice_awaiting(&self, project: &str) -> Result<Vec<String>> {
+        let c = self.conn.lock().unwrap();
+        let mut q = c.prepare(
+            "SELECT id FROM voice_requests WHERE project=?1 AND state='needs_user' AND heard=1 ORDER BY updated_ms DESC",
+        )?;
+        Ok(q.query_map([project], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// 다음 말이 갔다: 그 뒤의 말은 앞 되읽기의 확인이 아니다
+    pub(crate) fn voice_spent(&self, ids: &[String]) -> Result<()> {
+        let c = self.conn.lock().unwrap();
+        for id in ids {
+            c.execute("UPDATE voice_requests SET heard=0 WHERE id=?1", [id])?;
+        }
+        Ok(())
+    }
+
+    /// 이 pane의 coordinator가 음성 답을 적은 적이 있다(안내를 안다)
+    pub(crate) fn voice_versed(&self, pane: &str) -> Result<bool> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM voice_requests WHERE pane=?1 AND state IS NOT NULL)",
+            [pane],
+            |r| r.get(0),
+        )?)
     }
 
     pub(crate) fn voice_last(&self) -> Result<Option<u64>> {

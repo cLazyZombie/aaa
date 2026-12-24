@@ -88,14 +88,30 @@ async fn admit(host: &Arc<Host>, h: &HeaderMap, peer: Option<Extension<ConnectIn
         tracing::warn!(code = "unauthorized", "음성 API 거절");
         return Err(refuse(StatusCode::UNAUTHORIZED, "unauthorized", "토큰이 없거나 틀렸거나 버린 것이다"));
     }
-    let (caller, port) = (host.clone(), host.web_port());
-    let judged =
-        tokio::task::spawn_blocking(move || caller.voice_caller(&aaa_common::tcp_peer::holders(peer.port(), port)))
-            .await
-            .unwrap_or(Err("부른 프로세스를 확인하지 못했다"));
-    judged.map_err(|why| {
+    judged(host, peer).await.map_err(|why| {
         host.db.audit("voice", "voice_refused", why);
         deny("aaa_process", why)
+    })
+}
+
+/// 연결한 프로세스가 aaa 밖인가
+async fn judged(host: &Arc<Host>, peer: SocketAddr) -> Result<(), &'static str> {
+    let SocketAddr::V4(peer) = peer else { return Err("부른 프로세스를 찾지 못했다") };
+    let (caller, port) = (host.clone(), host.web_port());
+    tokio::task::spawn_blocking(move || caller.voice_caller(&aaa_common::tcp_peer::holders(peer, port)))
+        .await
+        .unwrap_or(Err("부른 프로세스를 확인하지 못했다"))
+}
+
+/// 이 Mac의 화면에서 음성을 켜는 요청: 브라우저의 프로세스가 aaa 밖이어야 한다
+pub(super) async fn person(host: &Arc<Host>, peer: Option<Peer>) -> Result<(), ErrorBody> {
+    let judged = match peer {
+        Some(Peer(peer)) => judged(host, peer).await,
+        None => Err("부른 프로세스를 찾지 못했다"),
+    };
+    judged.map_err(|why| {
+        host.db.audit("voice", "voice_refused", why);
+        crate::err(ErrorCode::Forbidden, format!("음성 API를 켜지 않았다: {why}"))
     })
 }
 

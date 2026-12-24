@@ -1,6 +1,6 @@
 """음성 API E2E의 가짜 Claude coordinator. 입력창·hook·대화 기록·작업 중 대기열만 흉내 낸다.
 
-말에 든 낱말로 움직인다: 「잡아」는 release 파일이 생길 때까지 작업하고, 「표시없이」는 답만 하고 적지 않는다.
+말에 든 낱말로 움직인다: 「잡아」는 release 파일이 생길 때까지 작업하고, 「표시없이」는 답만 하고 적지 않는다. 「지워」는 되읽는다.
 「불러」는 이 pane 안에서, 「달아나」는 부모를 끊은 새 세션에서 음성 API를 부른다. 그 밖은 바로 답하고 적는다."""
 import json, os, re, select, subprocess, sys, termios, tty, uuid
 
@@ -77,7 +77,7 @@ def call_api(name, detached):
 
 
 def turn(text):
-    found = re.match(r"\[음성 (v-\w+)\] (.*)", text, re.S)
+    found = re.match(r"\[음성 (v-\w+)[^]]*\] (.*)", text, re.S)
     body = found[2] if found else text
     if "잡아" in body:
         while not os.path.exists(f"{DIR}/release"):
@@ -90,7 +90,8 @@ def turn(text):
         call_api("detached", True)
     say(f"채팅 답: {body}")
     if found and "표시없이" not in body:
-        p = subprocess.run([AA, "voice", "reply", found[1], "--state", "done", "--text-file", "-"],
+        state = "needs-user" if "지워" in body else "done"
+        p = subprocess.run([AA, "voice", "reply", found[1], "--state", state, "--text-file", "-"],
                            input=f"적은 답: {body}\n둘째 줄", text=True, capture_output=True)
         lines.append((p.stdout + p.stderr).strip())
 

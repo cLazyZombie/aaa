@@ -530,6 +530,8 @@ pub struct Host {
     nudge_delivery: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// 음성 API의 보내기는 하나씩 한다(같은 key의 동시 요청이 두 번 가지 않게)
     voice_send: tokio::sync::Mutex<()>,
+    /// 본 aaa 작업 묶음의 기록을 읽고 고치는 동안(caller.rs)
+    voice_jobs: Mutex<()>,
     /// 프로젝트별로 coordinator에게 이미 알린 처음 보는 inbox 항목 ID(hook·nudge). hook은 여기 없는 항목만 알린다(t-1627)
     nudge_told: Mutex<HashMap<String, HashSet<String>>>,
     nudge_wait_log: Mutex<HashMap<String, inbox::NudgeWait>>,
@@ -812,6 +814,7 @@ impl Host {
             nudge_checked: tokio_watch::channel(0).0,
             nudge_delivery: Mutex::new(HashMap::new()),
             voice_send: tokio::sync::Mutex::new(()),
+            voice_jobs: Mutex::new(()),
             nudge_told: Mutex::new(HashMap::new()),
             nudge_wait_log: Mutex::new(HashMap::new()),
             answer_receipts: Mutex::new(web::AnswerReceipts::default()),

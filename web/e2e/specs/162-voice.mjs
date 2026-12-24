@@ -67,6 +67,8 @@ export default async function ({ page }) {
     assert.deepEqual(health.conversations, [{ conversation_id: "demo", coordinator: "idle" }]);
     const key = randomUUID();
     const first = await send("열린 일이 뭐야", key);
+    // 음성 답을 적은 적이 없는 세션은 안내부터 읽는다
+    await until("첫 말", () => records().includes(`[음성 ${first.request_id} · 먼저 \`aaa guide voice\`] 열린 일이 뭐야`));
     assert.deepEqual([first.status, first.duplicate, first.confirmed], [202, false, true]);
     assert.equal((await state(first.request_id, "done")).answer, "적은 답: 열린 일이 뭐야\n둘째 줄");
     const again = await send("열린 일이 뭐야", key);
@@ -93,6 +95,20 @@ export default async function ({ page }) {
     const silent = (await send("표시없이 답해")).request_id;
     const got = await state(silent, "unclear");
     assert.deepEqual([got.answer, got.said], [null, "채팅 답: 표시없이 답해"]);
+  });
+
+  await step("되읽기: 읽어 간 뒤의 첫 말에만 확인 표시가 붙는다. 듣기 전에 보낸 「응」에는 없다", async () => {
+    const asked = (await send("브랜치를 지워 줘")).request_id;
+    const early = (await send("응 미리")).request_id;
+    await state(early, "done");
+    await state(asked, "needs_user");
+    const yes = (await send("맞다")).request_id;
+    await state(yes, "done");
+    const later = (await send("맞다 또")).request_id;
+    await state(later, "done");
+    for (const line of [`[음성 ${early}] 응 미리`, `[음성 ${yes} · 들은 확인 ${asked}] 맞다`, `[음성 ${later}] 맞다 또`]) {
+      assert.ok(records().includes(JSON.stringify(line).slice(1, -1)), line);
+    }
   });
 
   await step("사람이 입력창에 쓰던 글이 있으면 치지 않고, 비운 뒤 같은 key로 간다", async () => {

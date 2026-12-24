@@ -3,8 +3,11 @@
 //! 로컬 socket은 peer credential을 주지만 TCP는 주지 않는다. 연결의 두 포트로 그 socket을 가진 프로세스를 찾는다.
 //! 찾지 못하면 빈 목록이다: 부르는 쪽이 닫힌 쪽으로 정한다(다른 사용자의 프로세스는 읽지 못해 빈다). Windows는 지원하지 않는다.
 
-/// `client`(연결한 쪽 포트)에서 `server` 포트로 난 loopback 연결을 연 프로세스 모두. fd를 나눠 가졌으면 여럿이다.
-pub fn holders(client: u16, server: u16) -> Vec<u32> {
+use std::net::SocketAddrV4;
+
+/// `client`(연결한 쪽 주소)에서 `server` 포트로 난 loopback 연결을 연 프로세스 모두. fd를 나눠 가졌으면 여럿이다.
+/// 같은 포트라도 주소가 다르면 다른 연결이다(`127.0.0.2:P`로 남의 `127.0.0.1:P`인 척할 수 없다).
+pub fn holders(client: SocketAddrV4, server: u16) -> Vec<u32> {
     #[cfg(target_os = "macos")]
     {
         macos::holders(client, server)
@@ -42,6 +45,8 @@ pub fn job(pid: u32) -> Option<String> {
 
 #[cfg(target_os = "macos")]
 mod macos {
+    use std::net::SocketAddrV4;
+
     /// `<sys/proc_info.h>` `PROC_PIDFDSOCKETINFO`
     const FD_SOCKET: i32 = 3;
     /// `PROC_PIDCOALITIONINFO`: `{ u64 coalition_id[2]; u64 reserved[3] }`
@@ -84,7 +89,7 @@ mod macos {
         fds.into_iter().filter(|f| f.proc_fdtype == libc::PROX_FDTYPE_SOCKET as u32).map(|f| f.proc_fd).collect()
     }
 
-    fn matches(pid: u32, fd: i32, client: u16, server: u16) -> bool {
+    fn matches(pid: u32, fd: i32, client: SocketAddrV4, server: u16) -> bool {
         let mut buf = [0u64; SIZE / 8];
         // SAFETY: 버퍼 크기를 그대로 알린다
         let got = unsafe { libc::proc_pidfdinfo(pid as i32, fd, FD_SOCKET, buf.as_mut_ptr().cast(), SIZE as i32) };
@@ -97,13 +102,13 @@ mod macos {
         let port = |at: usize| u16::from_be_bytes([raw[at], raw[at + 1]]);
         int(KIND) == KIND_TCP
             && matches!(int(FAMILY), libc::AF_INET | libc::AF_INET6)
-            && port(LOCAL_PORT) == client
+            && port(LOCAL_PORT) == client.port()
             && port(REMOTE_PORT) == server
-            && raw[LOCAL_V4] == 127
+            && raw[LOCAL_V4..LOCAL_V4 + 4] == client.ip().octets()
             && raw[REMOTE_V4] == 127
     }
 
-    pub(super) fn holders(client: u16, server: u16) -> Vec<u32> {
+    pub(super) fn holders(client: SocketAddrV4, server: u16) -> Vec<u32> {
         pids().into_iter().filter(|p| sockets(*p).into_iter().any(|fd| matches(*p, fd, client, server))).collect()
     }
 
@@ -118,31 +123,42 @@ mod macos {
 
 #[cfg(target_os = "linux")]
 mod linux {
+    use std::net::SocketAddrV4;
+
     /// `/proc/net/tcp*` 한 줄에서 이 연결의 inode
-    pub(super) fn inode(line: &str, client: u16, server: u16) -> Option<&str> {
+    pub(super) fn inode(line: &str, client: SocketAddrV4, server: u16) -> Option<&str> {
         let cols: Vec<&str> = line.split_whitespace().collect();
         let end = |s: &str| {
             let (ip, port) = s.split_once(':')?;
-            // 주소는 네트워크 순서 바이트를 host 순서 32비트로 적는다: 127.x는 끝이 7F다(v4-mapped도 같다)
-            Some((ip.ends_with("7F"), u16::from_str_radix(port, 16).ok()?))
+            // 주소는 네트워크 순서 바이트를 host 순서 32비트로 적는다(v4-mapped는 끝 8자리)
+            let v4 = u32::from_str_radix(ip.get(ip.len().checked_sub(8)?..)?, 16).ok()?.to_ne_bytes();
+            Some((v4, u16::from_str_radix(port, 16).ok()?))
         };
         let (local, remote) = (end(cols.get(1)?)?, end(cols.get(2)?)?);
-        (local == (true, client) && remote == (true, server)).then_some(*cols.get(9)?).filter(|i| *i != "0")
+        let ours = local == (client.ip().octets(), client.port()) && remote.0[0] == 127 && remote.1 == server;
+        ours.then_some(*cols.get(9)?).filter(|i| *i != "0")
     }
 
-    pub(super) fn holders(client: u16, server: u16) -> Vec<u32> {
+    pub(super) fn holders(client: SocketAddrV4, server: u16) -> Vec<u32> {
         let tables = ["/proc/net/tcp", "/proc/net/tcp6"].map(|p| std::fs::read_to_string(p).unwrap_or_default());
-        let Some(inode) = tables.iter().flat_map(|t| t.lines().skip(1)).find_map(|l| inode(l, client, server)) else {
+        let want: Vec<String> = tables
+            .iter()
+            .flat_map(|t| t.lines().skip(1))
+            .filter_map(|l| inode(l, client, server))
+            .map(|i| format!("socket:[{i}]"))
+            .collect();
+        if want.is_empty() {
             return Vec::new();
-        };
-        let want = format!("socket:[{inode}]");
+        }
         let Ok(procs) = std::fs::read_dir("/proc") else { return Vec::new() };
         procs
             .flatten()
             .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
             .filter(|pid| {
                 std::fs::read_dir(format!("/proc/{pid}/fd")).is_ok_and(|fds| {
-                    fds.flatten().any(|fd| std::fs::read_link(fd.path()).is_ok_and(|l| l.as_os_str() == want.as_str()))
+                    fds.flatten().any(|fd| {
+                        std::fs::read_link(fd.path()).is_ok_and(|l| want.iter().any(|w| l.as_os_str() == w.as_str()))
+                    })
                 })
             })
             .collect()
@@ -151,7 +167,7 @@ mod linux {
 
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod tests {
-    use std::net::{TcpListener, TcpStream};
+    use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
 
     /// 실제 연결로 구조체 위치를 확인한다: 연결한 쪽만 찾고, 받은 쪽·닫은 연결·다른 포트는 찾지 않는다
     #[test]
@@ -159,10 +175,12 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let server = listener.local_addr().unwrap().port();
         let stream = TcpStream::connect(("127.0.0.1", server)).unwrap();
-        let client = stream.local_addr().unwrap().port();
+        let SocketAddr::V4(client) = stream.local_addr().unwrap() else { panic!("IPv4가 아니다") };
         let (_accepted, _) = listener.accept().unwrap();
         assert_eq!(super::holders(client, server), vec![std::process::id()]);
         assert!(super::holders(client, server.wrapping_add(1)).is_empty());
+        let twin = SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, 2), client.port());
+        assert!(super::holders(twin, server).is_empty(), "같은 포트의 다른 주소");
         drop(stream);
         assert!(super::holders(client, server).is_empty(), "닫은 연결");
     }

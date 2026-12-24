@@ -70,6 +70,8 @@ impl Host {
                 build: MachineBuild::default(),
             });
             m.colors = pushes;
+            // 새 연결의 pid는 곧 적힌다(`note_agent_pid`). 그 사이 앞 agent의 pid로 부른 쪽을 가르지 않는다
+            m.agent_pid = None;
             m.build = MachineBuild::of(hello);
             m.os = Some(hello.os.clone());
             m.boot_id = Some(hello.boot_id.clone());

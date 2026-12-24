@@ -5,7 +5,8 @@
 
 ## 켜고 끄기
 
-웹 설정 → 음성에서 조작 기기로 켠다. 공개 주소에서는 passkey로 확인한다. CLI·coordinator·thread·음성 API로는 켜지 못한다.
+웹 설정 → 음성에서 조작 기기로 켠다. 공개 주소에서는 passkey로 확인한다. host Mac에서 연 화면이면 브라우저가 aaa 밖의 프로세스인지
+본다. CLI·coordinator·thread·자동화·음성 API로는 켜지 못한다.
 
 - 켜면 토큰을 만들어 host 상태 폴더의 `voice-token`(본인만 읽기)에 둔다. DB에는 해시만 둔다. 화면에는 파일 경로만 보인다.
 - 「토큰 다시 만들기」는 앞 토큰을 바로 버린다. 끄면 토큰을 버리고 파일을 지운다. 다시 켜면 새 토큰이다.
@@ -53,8 +54,15 @@
 ## coordinator가 하는 일
 
 말은 `[음성 v-…] 글`로 입력창에 들어간다. coordinator는 요청마다 `aaa voice reply <요청> --state done|working|needs-user`로 답을 적는다.
-병합·배포·삭제·끝내기·force push·설정 변경은 한 문장으로 되읽고, 다음 말에서 맞다는 답을 들은 뒤에 한다. 자동화 승인·safety·profile은
-음성으로 하지 않는다. 자세한 규칙은 `aaa guide voice`에 있다. 되읽기는 coordinator 모델이 따르는 안내이고 host가 강제하지 않는다.
+병합·배포·삭제·끝내기·force push·설정 변경은 한 문장으로 되읽고(`needs-user`), 다음 말에서 맞다는 답을 들은 뒤에 한다. 자동화 승인·
+safety·profile은 음성으로 하지 않는다. 자세한 규칙은 `aaa guide voice`에 있다.
+
+- 되읽은 글을 `GET /requests/…`로 읽어 간 뒤의 첫 말에 host가 `[음성 v-2 · 들은 확인 v-1]`을 붙인다. coordinator는 이 표시가 있을 때만
+  「맞다」를 확인으로 본다. 되읽기 전에 줄 서 있던 「응」은 확인이 되지 않는다.
+- 음성 답을 적은 적이 없는 coordinator에는 표시에 「먼저 `aaa guide voice`」를 붙인다. 기능이 생기기 전에 띄운 세션도 규칙을 읽는다.
+- host가 coordinator로 연 pane에만 말을 치고, 그 pane의 답만 받는다. 같은 폴더에서 사람이 따로 켠 agent는 꺼진 것으로 본다.
+
+되읽기는 coordinator 모델이 따르는 안내다. host가 병합이나 배포를 막지는 않는다.
 
 ## 막는 것과 막지 못하는 것
 
@@ -62,12 +70,16 @@
 
 - Tailnet·프록시를 거친 요청: 상대 주소, 정확한 Host, 전달 머리로 본다.
 - 웹 페이지: Origin·`Sec-Fetch-*`·Cookie가 있거나 `X-AAA-Voice`가 없으면 거절한다. 바꿔 친 이름은 Host에서 걸린다.
-- aaa의 pane·자동화와 그 자손: 연결한 프로세스를 찾아 조상과 작업 묶음(macOS coalition, Linux cgroup)을 본다. 부모를 끊고 새 세션으로
-  달아난 프로세스도 거절한다.
+- aaa의 pane·자동화와 그 자손: 연결한 프로세스를 찾아 조상과 작업 묶음(macOS coalition, Linux cgroup)을 본다. host와 agent를 서비스로
+  따로 띄웠으면 부모를 끊고 새 세션으로 달아난 프로세스도 거절한다. 이 부팅에서 본 묶음은 agent를 갱신한 뒤에도 기억한다.
 
 같은 OS 사용자로 돌기 때문에 다음은 막지 못한다.
 
 - thread가 aaa 밖의 프로그램에게 대신 부르게 하는 것: `open`·`osascript`·`launchctl`, 이미 떠 있는 tmux 서버, `ssh localhost`, 다른 agent 앱과 그 프록시.
-- host와 agent를 한 터미널에서 띄운 개발 실행에서는 작업 묶음이 같아 조상과 세션만으로 가른다.
+- thread가 host DB나 토큰 해시를 직접 고치는 것.
+- 부르는 agent가 되읽은 글을 사용자에게 읽지 않고 스스로 「맞다」를 보내는 것.
+- host와 agent를 한 터미널에서 띄운 개발 실행은 작업 묶음이 같아 조상과 세션만으로 가른다. 터미널을 새로 만들어 달아나면 놓친다.
+
+말을 붙여넣고 Enter를 누르는 사이에 사람이 입력창에 글자를 치면 Enter를 보내지 않는다. 글은 입력창에 남고 상태는 `unconfirmed`다.
 
 Windows host는 부른 프로세스를 찾는 길이 없어 모든 요청을 거절한다.

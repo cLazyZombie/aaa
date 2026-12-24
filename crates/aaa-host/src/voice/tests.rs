@@ -56,7 +56,7 @@ fn finds_its_own_message_only() {
         message(ChatRole::User, "보고에 [음성 v-1] 이라고 적혀 있다", false),
         message(ChatRole::User, "[음성 v-1] 첫 말", false),
         message(ChatRole::Assistant, "하나", false),
-        message(ChatRole::User, "[음성 v-2] 둘째 말", true),
+        message(ChatRole::User, "[음성 v-2 · 들은 확인 v-1 · 먼저 `aaa guide voice`] 둘째 말", true),
         message(ChatRole::Assistant, "섞인 답", false),
     ];
     assert_eq!(heard(&messages, "v-1"), Some(Heard { pending: false, said: "하나".into() }));
@@ -130,4 +130,38 @@ async fn refused_sends_leave_nothing_and_replies_need_the_coordinator() {
         );
     }
     assert_eq!(l.0.voice_request("v-9").await.unwrap_err().status, 404);
+}
+
+/// 「맞다」는 되읽은 글을 읽어 간 뒤의 바로 다음 말일 때만 확인이다: 줄에 미리 서 있던 말·그다음 말에는 표시가 없다
+#[tokio::test]
+async fn only_the_next_message_after_a_read_question_can_confirm() {
+    let l = lab();
+    let db = &l.0.db;
+    let waiting = || db.voice_awaiting("demo").unwrap();
+    db.voice_insert("v-1", "k1", "demo", "", "p", 1).unwrap();
+    assert!(!db.voice_versed("p").unwrap());
+    db.voice_answer("v-1", "needs_user", "지울까요?", None, 5).unwrap();
+    assert!(db.voice_versed("p").unwrap() && waiting().is_empty(), "아직 읽어 가지 않았다");
+    assert_eq!(l.0.voice_request("v-1").await.unwrap()["answer"], "지울까요?");
+    assert_eq!(waiting(), ["v-1"]);
+    assert_eq!(mark("v-2", &waiting(), true), "[음성 v-2 · 들은 확인 v-1]");
+    db.voice_spent(&waiting()).unwrap();
+    assert!(waiting().is_empty(), "그다음 말은 확인이 아니다");
+    db.voice_heard("v-1", 5).unwrap();
+    db.voice_answer("v-1", "needs_user", "다른 것도 지울까요?", None, 9).unwrap();
+    assert!(waiting().is_empty(), "되읽은 글이 바뀌었다");
+    db.voice_heard("v-1", 5).unwrap();
+    assert!(waiting().is_empty(), "옛 글을 읽은 것");
+    l.0.voice_request("v-1").await.unwrap();
+    db.voice_answer("v-1", "done", "지웠다", None, 12).unwrap();
+    assert!(waiting().is_empty());
+}
+
+/// agent를 갱신해 묶음이 바뀌어도 앞 묶음을 잊지 않는다. 다른 부팅의 묶음 번호는 버린다
+#[test]
+fn seen_jobs_last_until_reboot() {
+    let l = lab();
+    l.0.db.set_meta("voice_jobs", r#"["다른 부팅",["9"]]"#).unwrap();
+    assert_eq!(l.0.remember_jobs(vec!["1".into(), "2".into()]).unwrap(), ["1", "2"]);
+    assert_eq!(l.0.remember_jobs(vec!["1".into(), "3".into()]).unwrap(), ["1", "2", "3"]);
 }

@@ -468,6 +468,7 @@ async fn app_badge(State(host): State<Arc<Host>>, headers: HeaderMap) -> Respons
 async fn call(
     State(host): State<Arc<Host>>,
     ingress: Option<Extension<RpcIngress>>,
+    peer: Option<Extension<axum::extract::ConnectInfo<voice::Peer>>>,
     headers: HeaderMap,
     Json(req): Json<FrontRequest>,
 ) -> Response {
@@ -476,7 +477,12 @@ async fn call(
     let Some((id, role)) = device(&host, &headers) else { return unauthorized() };
     let mut operation = operation_log::Operation::of(&req, role);
     // 공개 주소의 조작 기기: 승인 필요 동작은 passkey 승인(`/api/v1/passkey/approve`)으로만 한다(관리 GUI W7)
-    let gate = host.passkey_gate(&id, role, &origin(&host, &headers), &req);
+    let at = origin(&host, &headers);
+    let mut gate = host.passkey_gate(&id, role, &at, &req);
+    // 이 Mac에서 연 화면은 passkey가 없다: 자동화·thread가 스스로 짝지어 음성을 켜지 못하게 부른 프로세스를 본다
+    if gate.is_ok() && matches!(req, FrontRequest::VoiceSet { on: true, .. }) && crate::passkey::rp_of(&at).is_none() {
+        gate = voice::person(&host, peer.map(|Extension(p)| p.0)).await;
+    }
     let dispatched = std::time::Instant::now();
     let result = match gate {
         Ok(()) => {

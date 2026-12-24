@@ -44,13 +44,21 @@ fn internal(error: anyhow::Error) -> ErrorBody {
     err(ErrorCode::Internal, format!("{error:#}"))
 }
 
-fn mark(id: &str) -> String {
-    format!("[음성 {id}]")
+/// 말 머리의 표시. `heard`는 이 말 바로 앞에 사용자에게 읽어 준 되읽기다: 이것이 있어야 「맞다」가 확인이 된다
+fn mark(id: &str, heard: &[String], versed: bool) -> String {
+    let mut out = format!("[음성 {id}");
+    if !heard.is_empty() {
+        out += &format!(" · 들은 확인 {}", heard.join(" "));
+    }
+    if !versed {
+        out += " · 먼저 `aaa guide voice`";
+    }
+    out + "]"
 }
 
 /// 대화 글 머리의 표시에서 요청 번호를 읽는다
 fn marked(text: &str) -> Option<&str> {
-    let id = text.trim_start().strip_prefix("[음성 ")?.split_once(']')?.0;
+    let id = text.trim_start().strip_prefix("[음성 ")?.split_once(']')?.0.split(' ').next()?;
     id.starts_with("v-").then_some(id)
 }
 
@@ -177,7 +185,7 @@ impl Host {
         self.voice_view()
     }
 
-    /// 그 프로젝트의 coordinator pane: 대화를 읽을 수 있는 agent이고 thread가 아니다
+    /// host가 coordinator로 연 pane. 같은 폴더에서 사람이 따로 켠 agent에는 치지 않는다
     fn voice_coordinator(&self, project: &str) -> Result<Option<PaneView>, VoiceError> {
         let dir = self.project_directories().into_iter().find(|(name, _)| name == project).map(|(_, dir)| dir);
         let dir = dir.ok_or_else(|| fail(404, "not_found", "그 대화(프로젝트)가 없다"))?;
@@ -185,10 +193,10 @@ impl Host {
         panes.retain(|p| {
             p.agent.as_ref().is_some_and(|a| {
                 matches!(a.harness.as_str(), "claude" | "codex") && a.activity != AgentActivity::Exited
-            }) && self.thread_of_pane(&p.id).is_none()
+            }) && p.role == Some(aaa_proto::Role::Coordinator)
+                && self.thread_of_pane(&p.id).is_none()
         });
-        let main = panes.iter().position(|p| p.role == Some(aaa_proto::Role::Coordinator)).unwrap_or(0);
-        Ok((!panes.is_empty()).then(|| panes.swap_remove(main)))
+        Ok(panes.into_iter().next())
     }
 
     pub(crate) fn voice_health(&self) -> Value {
@@ -254,7 +262,8 @@ impl Host {
         self.db.voice_insert(&id, key, project, &sha, &pane.id, now_ms()).map_err(broken)?;
         // 글은 남기지 않고 길이만 남긴다
         self.db.audit("voice", "voice_send", &format!("{id} {project} {} bytes", text.len()));
-        let typed = format!("{} {text}", mark(&id));
+        let heard = self.db.voice_awaiting(project).map_err(broken)?;
+        let typed = format!("{} {text}", mark(&id, &heard, self.db.voice_versed(&pane.id).map_err(broken)?));
         let delivery = match self.send_voice(&pane.machine_id, &pane.id, &typed).await {
             Ok(true) => "sent",
             Ok(false) => "unknown",
@@ -265,6 +274,7 @@ impl Host {
             }
         };
         self.db.voice_delivery(&id, delivery).map_err(broken)?;
+        self.db.voice_spent(&heard).map_err(broken)?;
         Ok((json!({ "request_id": id, "duplicate": false, "confirmed": delivery == "sent" }), false))
     }
 
@@ -278,6 +288,9 @@ impl Host {
             if found.is_some() && !row.seen {
                 self.db.voice_seen(id).map_err(broken)?;
             }
+        }
+        if row.state.as_deref() == Some("needs_user") {
+            self.db.voice_heard(id, row.updated_ms).map_err(broken)?;
         }
         let coordinator = pane.as_ref().map(|p| (activity(p), same));
         let state = judge_state(&row, coordinator, found.as_ref(), now_ms());
@@ -339,8 +352,14 @@ impl Host {
         thread: Option<&str>,
         actor: &str,
     ) -> Result<(), ErrorBody> {
+        // 폴더만 같은 pane은 누구나 열 수 있다: host가 coordinator로 연 pane인지도 본다
+        let opened = actor
+            .rsplit_once('@')
+            .and_then(|(_, pane)| self.pane_view_of(pane, DeviceRole::Local))
+            .is_some_and(|pane| pane.role == Some(aaa_proto::Role::Coordinator));
         let project = self
             .coordinator_project_of_actor(actor)
+            .filter(|_| opened)
             .ok_or_else(|| err(ErrorCode::Forbidden, "음성 답은 그 프로젝트의 coordinator만 적는다"))?;
         let row = self.db.voice_by_id(id).map_err(internal)?.filter(|row| row.project == project);
         if row.is_none() {
