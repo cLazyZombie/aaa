@@ -1485,7 +1485,9 @@ async fn markdown_opened_as_a_document_is_a_page_and_every_other_answer_is_uncha
     assert!(lab.h.latest_library_link("demo", "doc").unwrap().last_opened_at_ms.is_some(), "꾸민 페이지도 열람이다");
 
     // 원본을 읽는 요청
-    let raw: &[(&str, &str, &str, &str, &str, &[(&str, &str)])] = &[
+    // 이름, method, 경로, Sec-Fetch-Mode, Sec-Fetch-Dest, 다른 머리
+    type Raw<'a> = (&'a str, &'a str, &'a str, &'a str, &'a str, &'a [(&'a str, &'a str)]);
+    let raw: &[Raw] = &[
         ("표지 없음", "GET", "docs/a.md", "", "", &[]),
         ("fetch", "GET", "docs/a.md", "cors", "empty", &[]),
         ("그림", "GET", "docs/a.md", "no-cors", "image", &[]),
