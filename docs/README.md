@@ -10,6 +10,7 @@ aaa 문서를 쓰는 사람에 따라 세 묶음으로 나눈다. 처음이면 [
 | [질문 카드](questions.md) · [검수](review.md) | 모델 선택, 답 정정과 철회, 작업별 auto mode |
 | [자동화](automation-v2.md) · [이전 규칙](automations.md) | 일정·사건 조건, 승인, 실행 기록 |
 | [보고서 운영](library.md) | 결과물·보관·공유 링크·웹 보고서 sandbox |
+| [음성 API](voice.md) | 이 Mac의 다른 agent가 말을 coordinator에 전하고 답을 읽는 입구 |
 | [머신별 workspace](workspace-access.md) | 머신마다 자동 배정할 저장소·작업 폴더 |
 | [머신 배정](machine-assignment.md) | 독점 예약·비중 |
 | [짧은 번호](short-ids.md) · [할 일 ID](task-ids.md) | `t-0001`·`d-0001` 같은 번호 |

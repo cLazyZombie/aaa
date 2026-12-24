@@ -8776,3 +8776,14 @@ rc·no2-engine·pt의 검증 셸은 동일한 `scripts/workspace_record.py`로 �
 - **남은 한계.** 다른 문서의 절로 가는 링크(`more.md#절`)는 그 문서의 맨 위로 연다. 같은 문서의 절 링크는 그 절로 간다. Navigation API가 없는 옛 브라우저에서는 웹 보고서 안에서 링크를 누른 뒤 닫기가 먹지 않을 수 있다(전부터 있던 문제, 브라우저 뒤로를 한 번 누르면 풀린다).
 - **계약.** FRONT_API·proto는 그대로다.
 - **검증.** [md 보기 검증](testing-md-viewer-t-3408.md).
+
+### 8.576 음성으로 coordinator와 이야기하는 로컬 API(12-24, t-3410)
+
+- **요청.** 아이폰의 ChatGPT 통화에서 studio의 로컬 작업을 거쳐 coordinator에 말을 전하고, 물을 때 결과를 듣는다. 사용자가 고른 것: aaa 안의 HTTP API, 토큰 하나로 인증하고 프로젝트별 권한은 나누지 않음, 되돌리기 어려운 승인은 한 번 더 말해 확인, 답은 원문 전체.
+- **입구.** `/api/v1/voice/`는 웹의 기기 인증을 쓰지 않는다. 이 Mac의 직접 연결 → 브라우저 아님 → 켜짐 → 토큰 → 부른 프로세스가 aaa 밖 순서로 본다. 같은 사용자의 thread도 토큰 파일을 읽을 수 있어 토큰만으로는 사용자 말과 가를 수 없다. 규격과 막지 못하는 것은 [음성 API](voice.md).
+- **부른 쪽.** loopback TCP에는 peer credential이 없어 연결의 두 주소로 프로세스를 찾는다. 부모를 끊고 달아난 프로세스는 launchd coalition(Linux는 cgroup)으로 가리고, 본 묶음은 부팅 동안 기억한다. CLI 판정(`judge`)은 바꾸지 않았다.
+- **답.** 바쁠 때 온 말은 한 턴에 섞이므로 다음 대화 글을 답으로 어림하지 않는다. coordinator가 `aaa voice reply`로 적은 것만 끝으로 친다. 새 coordinator를 열어도 남도록 host DB(`voice_requests`)에 둔다.
+- **되읽기.** 되읽은 글을 읽어 간 뒤의 첫 말에만 host가 확인 표시를 붙인다. 줄에 미리 서 있던 「응」이 확인이 되던 것을 리뷰에서 찾았다. 실행을 막는 것은 coordinator의 안내이고 host가 강제하지 않는다.
+- **입력창.** 음성은 inbox 알림처럼 빈 입력창에만 친다. 쓰던 글이 있거나 읽지 못하면 보내지 않았다고 답한다.
+- **계약.** FRONT_API 1.214(`voice`·`voice_set`·`voice_reply`). agent 프로토콜은 그대로다.
+- **검증.** [음성 API 검증](testing-voice-t-3410.md).

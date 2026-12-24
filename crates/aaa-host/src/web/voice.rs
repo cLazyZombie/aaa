@@ -74,24 +74,27 @@ fn direct(host: &Host, h: &HeaderMap, peer: Option<Peer>) -> Result<SocketAddr, 
     Ok(peer)
 }
 
-async fn admit(host: &Arc<Host>, h: &HeaderMap, peer: Option<Extension<ConnectInfo<Peer>>>) -> Result<(), Response> {
+/// 문을 차례로 본다. 거절하면 그 답이다
+async fn refused(host: &Arc<Host>, h: &HeaderMap, peer: Option<Extension<ConnectInfo<Peer>>>) -> Option<Response> {
     let deny = |code, message| {
         tracing::warn!(code, "음성 API 거절");
-        refuse(StatusCode::FORBIDDEN, code, message)
+        Some(refuse(StatusCode::FORBIDDEN, code, message))
     };
-    let peer = direct(host, h, peer.map(|Extension(ConnectInfo(p))| p)).map_err(|(c, m)| deny(c, m))?;
+    let peer = match direct(host, h, peer.map(|Extension(ConnectInfo(p))| p)) {
+        Ok(peer) => peer,
+        Err((code, message)) => return deny(code, message),
+    };
     if !host.voice_on() {
-        return Err(deny("voice_off", "음성 API가 꺼져 있다. aaa 웹 설정 → 음성에서 켠다"));
+        return deny("voice_off", "음성 API가 꺼져 있다. aaa 웹 설정 → 음성에서 켠다");
     }
     let token = h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
     if !token.is_some_and(|t| host.voice_token_ok(t.trim())) {
         tracing::warn!(code = "unauthorized", "음성 API 거절");
-        return Err(refuse(StatusCode::UNAUTHORIZED, "unauthorized", "토큰이 없거나 틀렸거나 버린 것이다"));
+        return Some(refuse(StatusCode::UNAUTHORIZED, "unauthorized", "토큰이 없거나 틀렸거나 버린 것이다"));
     }
-    judged(host, peer).await.map_err(|why| {
-        host.db.audit("voice", "voice_refused", why);
-        deny("aaa_process", why)
-    })
+    let why = judged(host, peer).await.err()?;
+    host.db.audit("voice", "voice_refused", why);
+    deny("aaa_process", why)
 }
 
 /// 연결한 프로세스가 aaa 밖인가
@@ -120,7 +123,7 @@ async fn health(
     peer: Option<Extension<ConnectInfo<Peer>>>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(refused) = admit(&host, &headers, peer).await {
+    if let Some(refused) = refused(&host, &headers, peer).await {
         return refused;
     }
     answer(Ok(host.voice_health()))
@@ -132,7 +135,7 @@ async fn request(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(refused) = admit(&host, &headers, peer).await {
+    if let Some(refused) = refused(&host, &headers, peer).await {
         return refused;
     }
     answer(host.voice_request(&id).await)
@@ -150,7 +153,7 @@ async fn messages(
     Path(project): Path<String>,
     Query(q): Query<After>,
 ) -> Response {
-    if let Err(refused) = admit(&host, &headers, peer).await {
+    if let Some(refused) = refused(&host, &headers, peer).await {
         return refused;
     }
     answer(host.voice_messages(&project, q.after.as_deref()).await)
@@ -168,7 +171,7 @@ async fn send(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    if let Err(refused) = admit(&host, &headers, peer).await {
+    if let Some(refused) = refused(&host, &headers, peer).await {
         return refused;
     }
     let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or("");
