@@ -80,7 +80,8 @@ fn hold(path: &Path) -> Result<Option<Option<fs::File>>> {
 fn thread_data() -> Result<(PathBuf, String)> {
     let data = std::env::var_os(ENV).map(PathBuf::from).context("작업 세션의 AAA_THREAD_TMP가 필요하다")?;
     let owner = slot_owner(&data)?;
-    Ok((data, owner))
+    // 환경의 표기는 자식용이다. 지울 때는 agent처럼 실제 경로를 써야 Windows의 `nul` 같은 이름도 다룬다.
+    Ok((data.canonicalize()?, owner))
 }
 
 fn register(work: Work) -> Result<(PathBuf, Artifact, RunLock)> {
@@ -107,7 +108,8 @@ fn register(work: Work) -> Result<(PathBuf, Artifact, RunLock)> {
     run.file.as_ref().context("산출물 실행 잠금이 없다")?.try_lock().context("산출물 실행 잠금을 얻지 못했다")?;
     let artifact = Artifact { owner, work, status: None };
     crate::journal::write(&path.join(NOTE), &artifact)?;
-    Ok((path, artifact, run))
+    // 이 경로는 Git 인자와 자식 환경으로 나간다.
+    Ok((crate::work_root::external(&path).to_path_buf(), artifact, run))
 }
 
 fn library_path(work_dir: &Path, output: &str) -> Result<PathBuf> {
@@ -219,7 +221,7 @@ pub fn verify_workspace(rev: &str, command: &[OsString], json: bool) -> Result<s
         return Ok(status);
     }
     keep_verification_logs(&cwd, &path)?;
-    if let Err(e) = reclaim_verify(&path, &artifact.work) {
+    if let Err(e) = path.canonicalize().map_err(Into::into).and_then(|path| reclaim_verify(&path, &artifact.work)) {
         eprintln!("검증 공간 정리 보류: {e:#}");
     }
     artifact.work = Work::Verify { git_dir, commit, done: true };
@@ -1032,4 +1034,47 @@ mod tests {
         assert_eq!(list.matches("worktree ").count(), 1, "{list}");
         fs::remove_dir_all(base).unwrap();
     }
+}
+
+// 필요: Git은 `\\?\` 인자로 worktree를 만들지 못한다(t-3421). 보통 꼴로 만든 checkout을 기록의 실제 경로로 회수하고,
+// 그 표기로만 지워지는 `nul` 파일이 있어도 정리가 끝난다.
+#[cfg(all(test, windows))]
+#[test]
+fn windows_worktree_made_with_a_plain_path_is_reclaimed_by_its_real_path() {
+    let base = std::env::temp_dir().join(format!("aaa-art-win-{}", new_id()));
+    let repo = base.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let run = |args: &[&str]| git(&repo, &args.iter().map(std::ffi::OsStr::new).collect::<Vec<_>>()).unwrap();
+    run(&["init", "-q", "-b", "main"]);
+    fs::write(repo.join("a.txt"), "a").unwrap();
+    run(&["add", "."]);
+    run(&["-c", "user.name=Demo", "-c", "user.email=demo@example.com", "commit", "-qm", "a"]);
+    let commit = revision(&repo, "HEAD").unwrap();
+    let repo_dir = git_dir(&repo).unwrap();
+    for expired in [false, true] {
+        let path = base.join(if expired { "expired" } else { "done" });
+        fs::create_dir(&path).unwrap();
+        let real = path.canonicalize().unwrap();
+        assert!(real.to_str().unwrap().starts_with(r"\\?\"));
+        let source = crate::work_root::external(&real).join(SOURCE);
+        run(&["worktree", "add", "-q", "--detach", source.to_str().unwrap(), "HEAD"]);
+        if expired {
+            fs::write(source.join("a.txt"), "changed").unwrap();
+        }
+        let work = Work::Verify { git_dir: repo_dir.clone(), commit: commit.clone(), done: !expired };
+        reclaim(&real, &Artifact { owner: "owner".into(), work, status: None }, expired).unwrap();
+        assert!(!source.exists());
+        assert_eq!(
+            String::from_utf8(run(&["worktree", "list", "--porcelain"])).unwrap().matches("worktree ").count(),
+            1
+        );
+    }
+    let capture = base.join("capture");
+    fs::create_dir_all(capture.join(RAW)).unwrap();
+    let real = capture.canonicalize().unwrap();
+    fs::write(real.join(RAW).join("nul"), "raw").unwrap();
+    let work = Work::Capture { output: "a.png".into(), sha256: None, delivered: false };
+    reclaim(&real, &Artifact { owner: "owner".into(), work, status: None }, false).unwrap();
+    assert!(!capture.join(RAW).exists());
+    fs::remove_dir_all(base).unwrap();
 }

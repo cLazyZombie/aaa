@@ -79,7 +79,7 @@ fn slot_path(root: &Path, slot: &Slot) -> Result<PathBuf> {
 }
 
 fn set_env(spec: &mut SpawnSpec, path: &Path) -> Result<()> {
-    // 기록은 실제 경로 그대로 두고 자식 환경에만 Git Bash·링커가 읽는 표기를 넘긴다.
+    // 기록은 실제 경로 그대로 두고 자식 환경에만 cmd·Git이 읽는 표기를 넘긴다.
     let path = crate::work_root::external(path);
     let path = path.to_str().context("임시 폴더 경로를 실행 환경으로 보낼 수 없다")?;
     let names = ["TMPDIR", "TMP", "TEMP", "CLAUDE_CODE_TMPDIR", ENV];
