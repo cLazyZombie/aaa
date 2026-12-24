@@ -203,6 +203,17 @@ WebKit의 휴대폰 크기 시험은 실제 iPhone의 출력 장치·소리 청�
 정책 근거: [CSP의 경로 제한과 redirect 규칙](https://www.w3.org/TR/CSP/),
 [Fetch의 opaque origin·CORS·credentials 규칙](https://fetch.spec.whatwg.org/).
 
+## 문서로 연 md
+
+주소창·새 탭·iframe처럼 브라우저가 문서로 연 `.md`·`.markdown`에는 꾸민 페이지를 준다(plan §8.575). 공유 주소의 md는 남이 쓴 글일 수 있어
+웹 보고서보다 좁게 가둔다.
+
+- 원본을 읽는 요청(fetch·HEAD·Range·`?download=1`·미리 읽기)과 `?raw=1`, 만료·폐기·없는 파일의 답은 원래 그대로다. 권한과 파일 검사를 마친 뒤에만 페이지로 바꾼다.
+- 본문의 HTML은 글자로 보인다. 링크는 http(s)·mailto와 같은 보고서 폴더의 파일만 되고, 바깥 그림은 읽지 않고 링크로 둔다.
+- 글은 `<`를 없앤 JSON 자료로 넣는다. CSP는 응답마다 다른 nonce가 붙은 script 하나만 허용하고 `unsafe-inline`·`unsafe-eval`을 script에 주지 않는다.
+  origin이 없는 sandbox이고 그림·읽기는 그 보고서 폴더만 된다.
+- `/f/`(파일 하나)와 기기 cookie로 읽는 첨부·질문 자료는 옆 파일을 읽을 권한이 없어 본문의 상대 링크·그림을 글자로 둔다. 앱 안 파일 보기에서는 열린다.
+
 ## 보관함과 사용자 보고
 
 일반 thread는 보고 첫 줄이 `[완료]`·`[알림]`·`[결정 필요]`·`[검수 대기]`·`[확인 필요]`이면 같은 사본으로 「내 보고서」에 안 봄으로 올라온다.

@@ -5290,3 +5290,4 @@ E2E 134의 Codex 초기 사용량 응답·native press 경합 대조와 수리�
 - [진행 목록 한도와 상태 점 검증(t-3294)](testing-progress-dots-t-3294.md)
 - [검증 원장 상한과 정리 검증(t-3383)](testing-verify-ledger-prune-t-3383.md)
 - [자동화 thread의 짧은 끝내기 검증(t-3392)](testing-automation-close-idle-t-3392.md)
+- [md 보기 검증(t-3408)](testing-md-viewer-t-3408.md)
