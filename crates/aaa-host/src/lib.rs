@@ -143,6 +143,7 @@ pub mod usage;
 mod usage_limit;
 mod watch;
 mod watch_event;
+mod voice;
 pub mod web;
 mod web_publication;
 mod workspace_access;
@@ -527,6 +528,8 @@ pub struct Host {
     nudge_checked: tokio_watch::Sender<u64>,
     /// hook과 pane이 같은 알림을 전달하지 않도록 마지막 선택과 전송을 직렬화한다.
     nudge_delivery: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// 음성 API의 보내기는 하나씩 한다(같은 key의 동시 요청이 두 번 가지 않게)
+    voice_send: tokio::sync::Mutex<()>,
     /// 프로젝트별로 coordinator에게 이미 알린 처음 보는 inbox 항목 ID(hook·nudge). hook은 여기 없는 항목만 알린다(t-1627)
     nudge_told: Mutex<HashMap<String, HashSet<String>>>,
     nudge_wait_log: Mutex<HashMap<String, inbox::NudgeWait>>,
@@ -808,6 +811,7 @@ impl Host {
             nudge_requested: tokio_watch::channel(0).0,
             nudge_checked: tokio_watch::channel(0).0,
             nudge_delivery: Mutex::new(HashMap::new()),
+            voice_send: tokio::sync::Mutex::new(()),
             nudge_told: Mutex::new(HashMap::new()),
             nudge_wait_log: Mutex::new(HashMap::new()),
             answer_receipts: Mutex::new(web::AnswerReceipts::default()),

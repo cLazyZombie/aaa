@@ -1,7 +1,7 @@
 // 설정은 오른쪽 본문을 채운다. 좁은 본문에서는 목록 → 쪽, 뒤로는 한 단계씩 돌아간다.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { Archive, ArrowLeft, Bell, Boxes, ChevronDown, ChevronRight, ChevronUp, Eye, EyeOff, FolderCog, FolderGit2, Gauge, Keyboard, KeyRound, MessageSquare, Palette, Plus, Rocket, Server, ShieldCheck, SlidersHorizontal, Smartphone, SquareTerminal, X, type LucideIcon } from "lucide-react";
+import { Archive, ArrowLeft, Bell, Boxes, ChevronDown, ChevronRight, ChevronUp, Eye, EyeOff, FolderCog, FolderGit2, Gauge, Keyboard, KeyRound, MessageSquare, Mic, Palette, Plus, Rocket, Server, ShieldCheck, SlidersHorizontal, Smartphone, SquareTerminal, X, type LucideIcon } from "lucide-react";
 import "./herdr/SettingsDialog.css";
 import type { DeviceRole, MachineView, PublishState } from "./gen/proto";
 import { call } from "./api";
@@ -12,6 +12,7 @@ import { AccountsPage } from "./AccountsPage";
 import { MachinesPage, PublishControls } from "./AdminPages";
 import { ModelsPage, ProfilesPage, SafetyPage } from "./SettingsAdminPages";
 import { LibrarySettings } from "./LibrarySettings";
+import { VoiceSettings } from "./VoiceSettings";
 import { DeployPage } from "./DeployPage";
 import { PhonePanel, phonePlan } from "./PhonePanel";
 import { isLoopbackHost } from "./herdr/phone";
@@ -767,7 +768,7 @@ function ShortcutsPage() {
   );
 }
 
-type SettingsPage = "library" | "appearance" | "chat" | "terminal" | "alerts" | "usage" | "accounts" | "safety" | "profiles" | "models" | "shortcuts" | "devices" | "machines" | "deploy" | "project" | "repos";
+type SettingsPage = "library" | "voice" | "appearance" | "chat" | "terminal" | "alerts" | "usage" | "accounts" | "safety" | "profiles" | "models" | "shortcuts" | "devices" | "machines" | "deploy" | "project" | "repos";
 
 /** 목록에 보이는 차례(참고 PAGES 198~210줄 가운데 aaa에 있는 쪽) */
 export const PAGES: readonly { id: SettingsPage; icon: LucideIcon; label: string }[] = [
@@ -778,6 +779,7 @@ export const PAGES: readonly { id: SettingsPage; icon: LucideIcon; label: string
   { id: "usage", icon: Gauge, label: "구독 사용량" },
   { id: "accounts", icon: KeyRound, label: "계정" },
   { id: "library", icon: Archive, label: "보고서" },
+  { id: "voice", icon: Mic, label: "음성" },
   { id: "safety", icon: ShieldCheck, label: "안전" },
   { id: "profiles", icon: SlidersHorizontal, label: "profile" },
   { id: "models", icon: Boxes, label: "모델" },
@@ -952,6 +954,8 @@ export function SettingsDialog({
         return <AccountsPage role={role} />;
       case "library":
         return <LibrarySettings role={role} />;
+      case "voice":
+        return <VoiceSettings role={role} />;
       case "safety":
         return <SafetyPage role={role} />;
       case "profiles":

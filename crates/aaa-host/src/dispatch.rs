@@ -225,6 +225,12 @@ impl Host {
         {
             return Err(err(ErrorCode::Forbidden, "구현 결정의 모델은 사람이 로그인한 웹에서 고른다"));
         }
+        // 음성 입구는 사용자 말과 같은 힘을 준다: 사람이 로그인한 웹에서만 켜고 끈다(CLI도 안 된다)
+        if matches!(&req, FrontRequest::VoiceSet { .. })
+            && (role != DeviceRole::Controller || !actor.starts_with("device:"))
+        {
+            return Err(err(ErrorCode::Forbidden, "음성 API는 사람이 웹 설정에서 켜고 끈다"));
+        }
         let (mut req, selected_account, pool_request) = match req {
             FrontRequest::ThreadStartAccount { account, start } => {
                 if !matches!(&*start, FrontRequest::ThreadStart { .. }) {
@@ -1220,6 +1226,11 @@ impl Host {
                     }
                     other => Err(err(ErrorCode::Internal, format!("예상하지 못한 응답: {other:?}"))),
                 }
+            }
+            FrontRequest::Voice => self.voice_view().map(FrontResponse::Voice),
+            FrontRequest::VoiceSet { on, renew } => self.voice_set(on, renew, actor).map(FrontResponse::Voice),
+            FrontRequest::VoiceReply { id, state, text, thread } => {
+                self.voice_reply(&id, state, &text, thread.as_deref(), actor).map(|()| FrontResponse::Done)
             }
             FrontRequest::PaneReadText { pane, source, lines, format } => {
                 self.pane_read_text(&pane, source, lines, format).await

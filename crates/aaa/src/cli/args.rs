@@ -131,6 +131,31 @@ pub(super) enum AccountPoolCmd {
 }
 
 #[derive(Subcommand)]
+pub(super) enum VoiceCmd {
+    /// `[음성 v-…]`로 온 말의 답과 상태. 뒤에 다시 적으면 앞의 것을 대신한다
+    Reply {
+        /// 말 머리에 있는 요청 번호(v-…)
+        id: String,
+        /// working은 아직 하는 중(맡긴 일 포함), needs-user는 사용자 말을 기다림, done은 끝남
+        #[arg(long, value_enum)]
+        state: VoiceState,
+        /// 답 전체를 담은 파일(`-`면 표준 입력)
+        #[arg(long)]
+        text_file: String,
+        /// 이 일을 맡긴 thread
+        #[arg(long)]
+        thread: Option<String>,
+    },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub(super) enum VoiceState {
+    Working,
+    NeedsUser,
+    Done,
+}
+
+#[derive(Subcommand)]
 pub(super) enum Cmd {
     /// host에 보관된 완료 보고·답한 질문·할 일 본문의 과거 판까지 찾는다
     Search {
@@ -183,6 +208,11 @@ pub(super) enum Cmd {
     Integration {
         #[command(subcommand)]
         cmd: IntegrationCmd,
+    },
+    /// 음성 API로 온 사용자 말의 답을 적는다(coordinator)
+    Voice {
+        #[command(subcommand)]
+        cmd: VoiceCmd,
     },
     /// 자료·알림·요청을 inbox에 남긴다. 기밀성 없음: 비밀값을 넣지 않는다
     Post(PostArgs),

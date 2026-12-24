@@ -1415,6 +1415,25 @@ pub enum FrontRequest {
         project: String,
         cap: String,
     },
+    /// FRONT_API 1.214. 음성 API가 켜졌는가와 주소·토큰 파일
+    Voice,
+    /// FRONT_API 1.214. 켜면 새 토큰을 만들고 끄면 버린다. 사람이 로그인한 웹에서만
+    VoiceSet {
+        on: bool,
+        /// 켜진 채 토큰을 새로 만든다
+        #[serde(default)]
+        #[ts(optional, as = "Option<bool>")]
+        renew: bool,
+    },
+    /// FRONT_API 1.214. coordinator가 음성으로 온 말의 답을 적는다
+    VoiceReply {
+        id: String,
+        state: VoiceReplyState,
+        text: String,
+        #[serde(default)]
+        #[ts(optional, as = "Option<String>")]
+        thread: Option<String>,
+    },
     LibraryUsage,
     /// FRONT_API 1.168. host 전체 보고서 보존 설정(조작 권한).
     LibraryRetention,
@@ -2200,6 +2219,7 @@ impl FrontRequest {
         !matches!(
             self,
             FrontRequest::AccountList
+                | FrontRequest::Voice
                 | FrontRequest::AccountPlans
                 | FrontRequest::AccountDefaults
                 | FrontRequest::AccountPool
@@ -2812,6 +2832,7 @@ pub enum FrontResponse {
     LibraryCompacted(LibraryCompaction),
     LibraryRotated,
     LibraryRetention(LibraryRetentionView),
+    Voice(VoiceView),
     LibraryUsage {
         /// FRONT_API 1.114. size·max_size에서 제외한 보관함 용량.
         #[serde(default)]
@@ -2843,6 +2864,39 @@ pub enum FrontResponse {
     },
     Evaluation(Box<EvaluationView>),
     Preferences(SharedPreferences),
+}
+
+/// 음성 API의 지금 상태(FRONT_API 1.214). 토큰 값은 싣지 않는다
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct VoiceView {
+    pub on: bool,
+    /// 이 Mac 안에서 부르는 주소
+    pub url: String,
+    /// 토큰을 둔 파일(host 머신, 본인만 읽는다)
+    pub token_file: String,
+    #[ts(type = "number | null")]
+    pub last_ms: Option<u64>,
+}
+
+/// coordinator가 적는 음성 답의 상태
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceReplyState {
+    /// 아직 하는 중(thread에 맡긴 일 포함)
+    Working,
+    /// 사용자가 정하거나 확인해야 한다
+    NeedsUser,
+    Done,
+}
+
+impl VoiceReplyState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Working => "working",
+            Self::NeedsUser => "needs_user",
+            Self::Done => "done",
+        }
+    }
 }
 
 /// host 전체 사본 보존 설정. host.local.toml이 덮으면 웹 고치기는 막는다.

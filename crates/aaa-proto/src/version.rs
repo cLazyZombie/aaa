@@ -384,7 +384,8 @@ pub const AGENT_LINK: Version = Version { major: 1, minor: 11 };
 //        (ThreadSummaryView.progress_start·dropped). 모두 선택 칸이라 옛 host·CLI와 함께 쓴다.
 // 1.213: 자동화 실행 목록(AutomationExecutions·RoutineRuns.executions)은 이력 없이 크기로 나누고(RoutineRuns.executions_next),
 //        실행 하나의 이력은 AutomationExecution.before·older로 나눠 읽는다. 같은 까닭의 대기는 AutomationRunEvent.repeat로 묶는다.
-pub const FRONT_API: Version = Version { major: 1, minor: 213 };
+// 1.214: 음성 API(`/api/v1/voice/`)의 켜기·끄기 `voice`·`voice_set`과 coordinator의 답 `voice_reply`. 옛 host는 모르는 요청으로 거절한다.
+pub const FRONT_API: Version = Version { major: 1, minor: 214 };
 /// agent ↔ session host(내부). 세션이 몇 주 이어질 수 있으므로 이전 session host와 호환해야 한다.
 /// 1.1: `SessionRequest::Detect`(harness 상태 감지 입력). agent는 1.0 session host에 보내지 않고 `Screen`을 쓴다.
 /// 1.2: `SessionRequest::Colors`(색 질의에 답할 화면 색, plan §8.187). agent는 1.1 이하 session host에 보내지 않는다.

@@ -427,6 +427,8 @@ pub fn typescript_bindings() -> String {
         LibraryPrunePlan::decl(&cfg),
         LibraryCompaction::decl(&cfg),
         LibraryRetentionView::decl(&cfg),
+        VoiceView::decl(&cfg),
+        VoiceReplyState::decl(&cfg),
         LibraryPruneEntry::decl(&cfg),
         LibrarySkip::decl(&cfg),
         FileKind::decl(&cfg),

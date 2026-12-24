@@ -195,6 +195,14 @@ impl Host {
         (result, timing)
     }
 
+    /// 음성 API의 말: 작업 중이면 harness가 줄 세운다. 사람이 쓰던 글이 있거나 치는 사이 다른 입력이 오면 섞지 않고 멈춘다.
+    pub(crate) async fn send_voice(self: &Arc<Self>, mid: &str, pane: &str, text: &str) -> Result<bool, SubmitErr> {
+        let id = aaa_common::util::new_id();
+        let mut submission = Submission::new(&id);
+        submission.voice = true;
+        self.submit_traced(mid, pane, Some(text), None, &mut submission).await
+    }
+
     /// 입력창에 남은 글을 Enter로만 보낸다(다시 치지 않는다). 받았다고 알리면 true.
     pub(crate) async fn send_enter(self: &Arc<Self>, mid: &str, pane: &str) -> Result<bool, String> {
         self.submit(mid, pane, None, None).await
@@ -261,7 +269,8 @@ impl Host {
         let before = |msg: String| SubmitErr { typed: false, msg };
         let after = |msg: String| SubmitErr { typed: true, msg };
         // 웹 제출이 먼저 쓰고 있으면 다음 판정으로 미룬다. 잠금 안에서 새로 빈 입력창을 확인한다.
-        let nudge_gate = if submission.nudge {
+        let exclusive = submission.nudge || submission.voice;
+        let nudge_gate = if exclusive {
             let gate = self.submission_gate(pane).map_err(|e| before(e.message))?;
             Some(gate.try_lock_owned().map_err(|_| {
                 submission.nudge_input.reason = Some("pane_submit_busy");
@@ -276,7 +285,7 @@ impl Host {
         // 친 글에 프로그램이 반응하고 Enter 뒤 harness가 받았다고 알리기까지 기다리는 시간(설정 `accept_wait_ms`, 기본 10초)
         let accept_wait = Duration::from_millis(self.cfg.projects.accept_wait_ms);
         // 선택 창에 글을 치면 Enter가 엉뚱한 선택지를 고른다(Claude 폴더 신뢰 창의 기본은 「No, exit」)
-        let nudge_watch = submission.nudge.then(|| conn.watch_input(pane, true));
+        let nudge_watch = exclusive.then(|| conn.watch_input(pane, true));
         let agy = self.pane_agent(pane).is_some_and(|a| a.harness == "agy")
             || self.inner.lock().unwrap().panes.get(pane).is_some_and(|p| p.info.harness.as_deref() == Some("agy"));
         let watch = nudge_watch.or_else(|| agy.then(|| conn.watch_input(pane, true)));
@@ -346,6 +355,12 @@ impl Host {
                 submission.nudge_input.reason =
                     Some(if screen.is_none() { "screen_unavailable_before_input" } else { "prompt_changed" });
                 return Err(before("알림을 보내기 전에 입력창이 바뀌었다".into()));
+            }
+        }
+        if submission.voice {
+            let agent = self.pane_agent(pane);
+            if !screen.as_ref().is_some_and(|s| crate::inbox::nudge_prompt_empty(s, agent.as_ref())) {
+                return Err(before("입력창이 비어 있지 않거나 읽을 수 없다".into()));
             }
         }
         let shown = screen.as_ref().map(|s| s.lines.as_slice());
@@ -435,7 +450,7 @@ impl Host {
         }
         let restart_input = submission.restart_input;
         let resume_session = restart_input.and_then(|(target, _)| target.codex_resume_session.as_deref());
-        let guard_input = submission.nudge || agy || restart_input.is_some();
+        let guard_input = exclusive || agy || restart_input.is_some();
         // 비동기 대기와 같은 시계다. 운영의 단조 시각은 그대로이며, 시험은
         // 실제 10초 받음 시한을 줄이지 않고 Tokio 시각으로 경계를 넘긴다.
         let mut deadline = tokio::time::Instant::now() + accept_wait;
@@ -698,7 +713,7 @@ impl Host {
                 AgentRequest::Input { session: pane.to_string(), data: B64(boundary) },
                 crate::REQUEST_TIMEOUT,
                 watch.as_ref(),
-                submission.nudge || restart_input.is_some(),
+                exclusive || restart_input.is_some(),
             )
             .await
             .map_err(|e| after(e.message))?

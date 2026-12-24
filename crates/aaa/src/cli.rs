@@ -1176,6 +1176,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
         ),
         Cmd::Image { cmd } => crate::image::run(json, cmd),
         Cmd::Review { cmd } => crate::review::run(json, cmd),
+        Cmd::Voice { cmd: VoiceCmd::Reply { id, state, text_file, thread } } => {
+            let state = match state {
+                VoiceState::Working => aaa_proto::VoiceReplyState::Working,
+                VoiceState::NeedsUser => aaa_proto::VoiceReplyState::NeedsUser,
+                VoiceState::Done => aaa_proto::VoiceReplyState::Done,
+            };
+            front(json, FrontRequest::VoiceReply { id, state, text: task_text(Some(&text_file))?, thread })
+        }
         Cmd::Post(args) => post_cmd(json, args),
         Cmd::Events { project, after, follow } => events_cmd(json, project, after, follow),
         Cmd::Migrate { cmd } => crate::migrate::run(json, cmd),

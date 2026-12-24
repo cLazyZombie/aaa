@@ -16,6 +16,7 @@ use pane_ws::*;
 mod operation_log;
 pub(crate) use operation_log::AnswerReceipts;
 mod static_files;
+mod voice;
 use static_files::*;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -113,7 +114,7 @@ pub(crate) fn start_bound(host: &Arc<Host>, listener: tokio::net::TcpListener) -
         async move {
             host.task_progress(crate::supervisor::Task::Web);
             // 오류의 원문은 외부 알림에 넣지 않는다. 정상 조기 종료도 supervisor가 이상으로 판정한다.
-            if let Err(error) = axum::serve(listener, router(host)).await {
+            if let Err(error) = axum::serve(listener, router(host).into_make_service_with_connect_info::<voice::Peer>()).await {
                 tracing::warn!(error = %aaa_common::diagnostic::Cause::capture(&error), "웹 서버 중단");
             }
         }
@@ -162,6 +163,7 @@ pub fn router(host: Arc<Host>) -> Router {
         .route("/api/v1/install-probe/{challenge}", get(install_probe))
         .route("/api/v1/me", get(me).delete(sign_out))
         .route("/api/v1/call", post(call))
+        .nest("/api/v1/voice", voice::router())
         .route("/api/v1/passkey/register/begin", post(passkey_register_begin))
         .route("/api/v1/passkey/register", post(passkey_register))
         .route("/api/v1/passkey/approve/begin", post(passkey_approve_begin))
@@ -246,6 +248,12 @@ struct PaneIngress {
 struct RpcIngress(std::time::Instant);
 
 async fn guard(State(host): State<Arc<Host>>, mut req: Request, next: Next) -> Response {
+    // 음성 API는 브라우저가 아닌 로컬 프로그램만 부른다: 아래 웹 규칙(같은 Origin) 대신 자기 문에서 더 좁게 본다
+    if req.uri().path().starts_with("/api/v1/voice/") {
+        let mut res = next.run(req).await;
+        res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return res;
+    }
     let started = std::time::Instant::now();
     let h = req.headers();
     // Host는 이 host의 두 주소 중 하나(포트까지), Origin은 그 주소와 정확히 같아야 한다: 같은 이름의 다른 포트

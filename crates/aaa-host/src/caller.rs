@@ -52,12 +52,80 @@ impl crate::Host {
         judge(pid, &panes, &trusted)
     }
 
+    /// 음성 API를 부른 프로세스가 aaa 밖인가. CLI 판정([`judge`])보다 좁다: 음성은 사용자 말로 전해지므로 모르면 거절한다.
+    /// - host·agent와 그 자손(자동화 명령)은 CLI에서는 밖이지만 여기서는 aaa다.
+    /// - host와 agent를 OS 감독자가 따로 띄웠으면(launchd·systemd) 그 작업 묶음도 본다: 부모를 끊고 달아난 자동화·thread의
+    ///   프로세스에 묶음이 남는다. 한 터미널에서 띄운 개발 실행은 묶음이 같아 가를 수 없으므로 앞의 판정만 쓴다.
+    pub(crate) fn voice_caller(&self, holders: &[u32]) -> Result<(), &'static str> {
+        let me = std::process::id();
+        let (panes, agents) = {
+            let i = self.inner.lock().unwrap();
+            let panes: Vec<(String, Option<u32>)> = i
+                .panes
+                .iter()
+                .filter(|(_, p)| p.info.state.is_running() && i.machines.get(&p.machine_id).is_some_and(|m| m.local))
+                .map(|(id, p)| (id.clone(), p.info.pid))
+                .collect();
+            let agents: Vec<u32> = i.machines.values().filter(|m| m.local).filter_map(|m| m.agent_pid).collect();
+            (panes, agents)
+        };
+        if holders.is_empty() {
+            return Err("부른 프로세스를 찾지 못했다");
+        }
+        if agents.is_empty() {
+            return Err("이 Mac의 agent를 아직 확인하지 못했다");
+        }
+        let Some(panes) = panes.into_iter().map(|(id, pid)| Some((id, pid?))).collect::<Option<Vec<_>>>() else {
+            return Err("프로세스를 모르는 pane이 있어 부른 쪽을 가를 수 없다");
+        };
+        let own: Vec<u32> = agents.iter().copied().chain([me]).collect();
+        let jobs = supervised_jobs(me, &agents, &panes);
+        for pid in holders {
+            outside(*pid, &panes, &own, &jobs)?;
+        }
+        Ok(())
+    }
+
     /// 로컬 agent 프로세스를 적어 둔다(로컬 socket peer credential)
     pub(crate) fn note_agent_pid(&self, machine_id: &str, pid: Option<u32>) {
         if let Some(m) = self.inner.lock().unwrap().machines.get_mut(machine_id) {
             m.agent_pid = pid;
         }
     }
+}
+
+/// aaa 작업 묶음. host와 agent의 묶음이 다를 때(따로 등록한 서비스)만 있다
+fn supervised_jobs(host: u32, agents: &[u32], panes: &[(String, u32)]) -> Vec<String> {
+    let job = aaa_common::tcp_peer::job;
+    let Some(mine) = job(host) else { return Vec::new() };
+    let mut jobs: Vec<String> = agents.iter().copied().filter_map(job).collect();
+    if jobs.is_empty() || jobs.contains(&mine) {
+        return Vec::new();
+    }
+    // agent를 갱신해도 session host는 앞 agent의 묶음에 남는다
+    jobs.extend(panes.iter().filter_map(|(_, pid)| job(*pid)));
+    jobs.push(mine);
+    jobs.sort();
+    jobs.dedup();
+    jobs
+}
+
+fn outside(pid: u32, panes: &[(String, u32)], own: &[u32], jobs: &[String]) -> Result<(), &'static str> {
+    const INSIDE: &str = "aaa가 띄운 프로세스에서는 부를 수 없다";
+    #[cfg(unix)]
+    if process::uid(pid).is_none() || process::uid(pid) != process::uid(std::process::id()) {
+        return Err("다른 사용자의 프로세스다");
+    }
+    if judge(pid, panes, &[]) != Caller::Outside {
+        return Err(INSIDE);
+    }
+    if own.contains(&pid) || process::ancestors(pid).iter().any(|p| own.contains(p)) {
+        return Err(INSIDE);
+    }
+    if !jobs.is_empty() && aaa_common::tcp_peer::job(pid).is_none_or(|job| jobs.contains(&job)) {
+        return Err(INSIDE);
+    }
+    Ok(())
 }
 
 #[cfg(all(test, unix))]
@@ -93,6 +161,30 @@ mod tests {
         let sid = process::session(me).unwrap();
         assert_eq!(judge(child.id(), &[], &[sid]), Caller::Outside);
         assert_eq!(judge(child.id(), &[("q".into(), me)], &[]), Caller::Pane("q".into()));
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    /// 음성: CLI에서는 밖인 host·agent 자손(자동화)과 aaa 작업 묶음에 남은 프로세스도 거절한다
+    #[test]
+    fn voice_refuses_automation_panes_and_leftover_jobs() {
+        let me = std::process::id();
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        let pid = child.id();
+        let sid = process::session(pid).unwrap();
+        let plain = judge(pid, &[], &[]);
+        assert_eq!(judge(pid, &[], &[sid]), Caller::Outside, "CLI는 자동화 명령을 밖으로 본다");
+        assert!(outside(pid, &[], &[me], &[]).is_err(), "agent의 자손");
+        assert!(outside(pid, &[], &[pid], &[]).is_err(), "agent 자신");
+        assert!(outside(pid, &[("p".into(), me)], &[], &[]).is_err(), "pane의 자손");
+        if plain == Caller::Outside {
+            assert_eq!(outside(pid, &[], &[], &[]), Ok(()));
+            assert_eq!(outside(pid, &[], &[], &["다른 묶음".into()]), Ok(()));
+        }
+        if let Some(job) = aaa_common::tcp_peer::job(pid) {
+            assert!(outside(pid, &[], &[], &[job]).is_err(), "aaa 묶음에 남은 프로세스");
+        }
+        assert!(supervised_jobs(me, &[pid], &[]).is_empty(), "묶음이 같은 개발 실행은 묶음으로 가르지 않는다");
         child.kill().unwrap();
         child.wait().unwrap();
     }

@@ -1912,7 +1912,11 @@ from_thread?: string, } | { "op": "library_archive", reports: Array<LibraryRef>,
 /**
  * 0.2의 t- 이름을 새 thread id와 구분해 가져올 때 쓴다.
  */
-prefix: string, } | { "op": "library_prune", project: string | null, older_than_days: number, } | { "op": "library_compact", project: string | null, dry_run: boolean, } | { "op": "library_restore", project?: string, source: string, dry_run: boolean, } | { "op": "library_prune_preview", project: string | null, older_than_days: number | null, } | { "op": "library_rotate" } | { "op": "library_upload_publish", project?: string, upload: string, name: string, files: number, to_user: boolean, title?: string, } | { "op": "record_search", query: RecordSearchQuery, } | { "op": "record_open", project: string, key: string, offset?: number, } | { "op": "library_reports", project: string | null, } | { "op": "library_read", project?: string, name: string, path: string, offset: number, } | { "op": "library_open", project?: string, name: string, } | { "op": "library_resolve", project?: string, cap: string, } | { "op": "library_usage" } | { "op": "library_retention" } | { "op": "library_retention_set", max_days: number, max_mb: number, expected: string, } | { "op": "thread_ack", project?: string, thread: string, } | { "op": "thread_resolve", project?: string, thread: string, keep_worktree: boolean,
+prefix: string, } | { "op": "library_prune", project: string | null, older_than_days: number, } | { "op": "library_compact", project: string | null, dry_run: boolean, } | { "op": "library_restore", project?: string, source: string, dry_run: boolean, } | { "op": "library_prune_preview", project: string | null, older_than_days: number | null, } | { "op": "library_rotate" } | { "op": "library_upload_publish", project?: string, upload: string, name: string, files: number, to_user: boolean, title?: string, } | { "op": "record_search", query: RecordSearchQuery, } | { "op": "record_open", project: string, key: string, offset?: number, } | { "op": "library_reports", project: string | null, } | { "op": "library_read", project?: string, name: string, path: string, offset: number, } | { "op": "library_open", project?: string, name: string, } | { "op": "library_resolve", project?: string, cap: string, } | { "op": "voice" } | { "op": "voice_set", on: boolean,
+/**
+ * 켜진 채 토큰을 새로 만든다
+ */
+renew?: boolean, } | { "op": "voice_reply", id: string, state: VoiceReplyState, text: string, thread?: string, } | { "op": "library_usage" } | { "op": "library_retention" } | { "op": "library_retention_set", max_days: number, max_mb: number, expected: string, } | { "op": "thread_ack", project?: string, thread: string, } | { "op": "thread_resolve", project?: string, thread: string, keep_worktree: boolean,
 /**
  * 끝낸 thread를 다시 연다(herdr-projects `thread resolve --reopen`). 아무것도 띄우지 않는다
  */
@@ -2147,7 +2151,7 @@ executions_next: string | null,
 /**
  * 파일 원문(FRONT_API 1.58). 임무 조건·깨진 파일·옛 host는 없다.
  */
-source: RoutineSource | null, } | { "kind": "record_search" } & RecordSearchPage | { "kind": "record_document" } & RecordDocument | { "kind": "library_chunk", data: B64, next: number | null, } | { "kind": "library" } & LibraryView | { "kind": "thread_diff", project: string, thread: string, diff: DiffView, } | { "kind": "library_link" } & LinkView | { "kind": "library_resolved", project: string, name: string, } | { "kind": "library_reports", reports: Array<LibraryReport>, } | { "kind": "library_imported", reports: Array<LibraryReport>, skipped: Array<LibrarySkip>, } | { "kind": "library_pruned", removed: Array<string>, } | { "kind": "library_prune_preview" } & LibraryPrunePlan | { "kind": "library_compacted" } & LibraryCompaction | { "kind": "library_rotated" } | { "kind": "library_retention" } & LibraryRetentionView | { "kind": "library_usage",
+source: RoutineSource | null, } | { "kind": "record_search" } & RecordSearchPage | { "kind": "record_document" } & RecordDocument | { "kind": "library_chunk", data: B64, next: number | null, } | { "kind": "library" } & LibraryView | { "kind": "thread_diff", project: string, thread: string, diff: DiffView, } | { "kind": "library_link" } & LinkView | { "kind": "library_resolved", project: string, name: string, } | { "kind": "library_reports", reports: Array<LibraryReport>, } | { "kind": "library_imported", reports: Array<LibraryReport>, skipped: Array<LibrarySkip>, } | { "kind": "library_pruned", removed: Array<string>, } | { "kind": "library_prune_preview" } & LibraryPrunePlan | { "kind": "library_compacted" } & LibraryCompaction | { "kind": "library_rotated" } | { "kind": "library_retention" } & LibraryRetentionView | { "kind": "voice" } & VoiceView | { "kind": "library_usage",
 /**
  * FRONT_API 1.114. size·max_size에서 제외한 보관함 용량.
  */
@@ -3635,6 +3639,18 @@ restored: Array<string>,
 skipped: Array<LibrarySkip>, };
 
 export type LibraryRetentionView = { max_days: number, max_mb: number, rev: string, editable: boolean, };
+
+export type VoiceView = { on: boolean,
+/**
+ * 이 Mac 안에서 부르는 주소
+ */
+url: string,
+/**
+ * 토큰을 둔 파일(host 머신, 본인만 읽는다)
+ */
+token_file: string, last_ms: number | null, };
+
+export type VoiceReplyState = "working" | "needs_user" | "done";
 
 export type LibraryPruneEntry = { project: string, name: string, size: number,
 /**

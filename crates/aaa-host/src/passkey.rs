@@ -115,6 +115,7 @@ pub(crate) fn needs_uv(req: &FrontRequest, device: &str) -> bool {
         | R::AutomationApprove { .. }
         | R::RoutineApprove { .. }
         | R::LibraryRetentionSet { .. }
+        | R::VoiceSet { .. }
         | R::SafetySet { .. }
         | R::ProfileApply { .. }
         | R::WorkRootSet { .. }
@@ -440,6 +441,7 @@ fn req_op(req: &FrontRequest) -> &'static str {
         R::RoutineApprove { .. } => "routine_approve",
         R::LibraryRetentionSet { .. } => "library_retention_set",
         R::SafetySet { .. } => "safety_set",
+        R::VoiceSet { .. } => "voice_set",
         R::ProfileApply { .. } => "profile_apply",
         R::WorkRootSet { .. } => "work_root_set",
         R::HookSet { .. } => "hook_set",

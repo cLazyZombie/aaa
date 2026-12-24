@@ -1,0 +1,113 @@
+//! 음성 API로 온 말과 coordinator가 적은 답.
+
+use super::*;
+
+/// 이보다 오래된 요청은 새 요청을 넣을 때 지운다
+const KEEP_MS: u64 = 30 * 24 * 3600 * 1000;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct VoiceRow {
+    pub id: String,
+    pub project: String,
+    pub sha: String,
+    /// 보낸 coordinator pane
+    pub pane: String,
+    /// `sending`·`sent`·`unknown`(쳤지만 받았는지 모른다)
+    pub delivery: String,
+    /// 대화 기록에서 한 번이라도 봤다
+    pub seen: bool,
+    /// coordinator가 적은 상태와 답
+    pub state: Option<String>,
+    pub answer: Option<String>,
+    pub thread: Option<String>,
+    pub created_ms: u64,
+    pub updated_ms: u64,
+}
+
+const COLS: &str = "id,project,sha,pane,delivery,seen,state,answer,thread,created_ms,updated_ms";
+
+fn row(r: &rusqlite::Row) -> rusqlite::Result<VoiceRow> {
+    Ok(VoiceRow {
+        id: r.get(0)?,
+        project: r.get(1)?,
+        sha: r.get(2)?,
+        pane: r.get(3)?,
+        delivery: r.get(4)?,
+        seen: r.get(5)?,
+        state: r.get(6)?,
+        answer: r.get(7)?,
+        thread: r.get(8)?,
+        created_ms: r.get(9)?,
+        updated_ms: r.get(10)?,
+    })
+}
+
+impl Db {
+    pub(crate) fn voice_by_key(&self, key: &str) -> Result<Option<VoiceRow>> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.query_row(&format!("SELECT {COLS} FROM voice_requests WHERE key=?1"), [key], row).optional()?)
+    }
+
+    pub(crate) fn voice_by_id(&self, id: &str) -> Result<Option<VoiceRow>> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.query_row(&format!("SELECT {COLS} FROM voice_requests WHERE id=?1"), [id], row).optional()?)
+    }
+
+    /// 치기 전에 적는다: 치는 중 host가 끝나도 같은 key가 다시 가지 않는다
+    pub(crate) fn voice_insert(
+        &self,
+        id: &str,
+        key: &str,
+        project: &str,
+        sha: &str,
+        pane: &str,
+        now: u64,
+    ) -> Result<()> {
+        let c = self.conn.lock().unwrap();
+        c.execute("DELETE FROM voice_requests WHERE created_ms<?1", [now.saturating_sub(KEEP_MS)])?;
+        c.execute(
+            "INSERT INTO voice_requests(id,key,project,sha,pane,delivery,created_ms,updated_ms)
+             VALUES(?1,?2,?3,?4,?5,'sending',?6,?6)",
+            params![id, key, project, sha, pane, now],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn voice_delivery(&self, id: &str, delivery: &str) -> Result<()> {
+        let c = self.conn.lock().unwrap();
+        c.execute("UPDATE voice_requests SET delivery=?2 WHERE id=?1", [id, delivery])?;
+        Ok(())
+    }
+
+    pub(crate) fn voice_seen(&self, id: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute("UPDATE voice_requests SET seen=1 WHERE id=?1", [id])?;
+        Ok(())
+    }
+
+    /// 한 글자도 치지 않은 요청을 거둔다(같은 key로 다시 보낼 수 있다)
+    pub(crate) fn voice_forget(&self, id: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute("DELETE FROM voice_requests WHERE id=?1", [id])?;
+        Ok(())
+    }
+
+    pub(crate) fn voice_answer(
+        &self,
+        id: &str,
+        state: &str,
+        answer: &str,
+        thread: Option<&str>,
+        now: u64,
+    ) -> Result<()> {
+        let c = self.conn.lock().unwrap();
+        c.execute(
+            "UPDATE voice_requests SET state=?2,answer=?3,thread=COALESCE(?4,thread),updated_ms=?5 WHERE id=?1",
+            params![id, state, answer, thread, now],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn voice_last(&self) -> Result<Option<u64>> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.query_row("SELECT MAX(created_ms) FROM voice_requests", [], |r| r.get(0))?)
+    }
+}

@@ -120,6 +120,10 @@ impl Db {
              CREATE TABLE IF NOT EXISTS asks(
                project TEXT NOT NULL, id TEXT NOT NULL, kind TEXT NOT NULL, subject TEXT NOT NULL,
                done_ms INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(project, id));
+             CREATE TABLE IF NOT EXISTS voice_requests(
+               id TEXT PRIMARY KEY, key TEXT NOT NULL UNIQUE, project TEXT NOT NULL, sha TEXT NOT NULL, pane TEXT NOT NULL,
+               delivery TEXT NOT NULL, seen INTEGER NOT NULL DEFAULT 0, state TEXT, answer TEXT, thread TEXT,
+               created_ms INTEGER NOT NULL, updated_ms INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS machine_setups(id TEXT PRIMARY KEY, data TEXT NOT NULL, updated INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS push_subs(
                endpoint TEXT PRIMARY KEY, p256dh TEXT NOT NULL, auth TEXT NOT NULL, device TEXT NOT NULL,

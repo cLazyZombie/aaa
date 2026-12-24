@@ -30,6 +30,8 @@ struct Submission<'a> {
     id: &'a str,
     message_thread: Option<(&'a str, &'a str)>,
     nudge: bool,
+    /// 음성 API의 말. 작업 중에도 줄 세우되, 빈 입력창에만 쓰고 다른 입력이 끼면 멈춘다
+    voice: bool,
     nudge_input: NudgeInput,
     previous_message: PreviousMessage,
     input: MessageInput,
@@ -56,6 +58,7 @@ impl<'a> Submission<'a> {
             id,
             message_thread: None,
             nudge: false,
+            voice: false,
             nudge_input: NudgeInput::default(),
             previous_message: PreviousMessage::None,
             input: MessageInput::NotWritten,
