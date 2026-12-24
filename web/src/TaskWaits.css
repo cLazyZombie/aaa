@@ -7,6 +7,8 @@
 /* 칩은 넓은 목록에서 다른 칩들 앞, 좁은 목록에서 제목 줄 오른쪽 끝에 둔다: 어느 폭에서도 줄이 늘지 않는다 */
 .task-row.is-stopped[data-kind] { grid-template-columns: 16px minmax(0, 1fr) max-content minmax(28px, max-content); }
 .task-row.is-stopped[data-kind] > .task-menu-button, .task-row.is-stopped[data-kind] > .task-steps { grid-column: 4; }
+/* 상위 경로는 칩만큼 좁아져도 한 줄이다 */
+.task-row.is-stopped[data-kind] .task-crumb { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-wait-cell { display: flex; grid-column: 3; grid-row: 1; align-items: center; align-self: center; gap: var(--space-1); }
 .task-chip.task-wait-chip { position: relative; gap: 5px; overflow: visible; border-color: color-mix(in srgb, var(--notice) 60%, transparent); color: var(--notice); font-variant-numeric: tabular-nums; }
 .task-wait-chip.is-gone { border-style: dashed; }

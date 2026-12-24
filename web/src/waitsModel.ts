@@ -14,8 +14,8 @@ export interface WaitCause {
   root: TaskView | null;
   /** 막힌 할 일의 표시 ID(지워졌어도 있다) */
   label: string;
-  /** 이 예약이 바로 기다리는 앞 할 일 ID(그만 기다리면 이것을 뺀다) */
-  direct: string;
+  /** 이 예약이 바로 기다리는 앞 할 일 가운데 이 까닭에 닿는 것(그만 기다리면 모두 뺀다) */
+  direct: string[];
   /** 막힌 할 일부터 바로 앞 할 일까지. 서로 기다림이면 나머지 할 일들 */
   path: TaskView[];
 }
@@ -60,6 +60,29 @@ export function taskWaits(board: TaskBoard | null, groups: ThreadGroups): TaskWa
   const pending = new Map(queue.map((q) => [q.task_id, q]));
   const started = new Set((board?.queue ?? []).filter((q) => q.state === "starting" || q.state === "running").map((q) => q.task_id));
 
+  const direct = new Map(queue.map((q) => [q.task_id, predecessors(q)]));
+  const walk = (from: string, next: (id: string) => readonly string[]): Set<string> => {
+    const seen = new Set<string>();
+    const todo = [...next(from)];
+    for (let id = todo.pop(); id !== undefined; id = todo.pop()) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      todo.push(...next(id));
+    }
+    return seen;
+  };
+  const above = (t: TaskView): TaskView[] => {
+    const out: TaskView[] = [];
+    for (let p = t.parent === null ? undefined : byLine.get(t.parent); p && !out.includes(p); p = p.parent === null ? undefined : byLine.get(p.parent)) out.push(p);
+    return out;
+  };
+  /** 따로 예약하지 않은 하위는 예약된 가장 가까운 상위가 시작하면 함께 맡는다. 그 상위가 이 하위를 기다리면 아니다 */
+  const heir = (id: string): readonly string[] => {
+    const t = byId.get(id);
+    const up = t && !pending.has(id) && taskState(t, groups) === "wait" ? above(t).find((p) => !!p.id && pending.has(p.id)) : undefined;
+    return up && !walk(up.id!, (x) => direct.get(x) ?? []).has(id) ? [up.id!] : [];
+  };
+
   const running = (t: TaskView): boolean => {
     const state = taskState(t, groups);
     // 완료 체크는 host가 곧 보관한다
@@ -75,23 +98,18 @@ export function taskWaits(board: TaskBoard | null, groups: ThreadGroups): TaskWa
     if (s === "parked") return "parked";
     // 상위 할 일은 하위가 진행되는 동안 기다리면 된다. 하위가 막힌 것은 그 하위의 줄이 알린다
     if (board && [...descendants(board, t)].some((l) => { const k = byLine.get(l); return !!k && (running(k) || (!!k.id && pending.has(k.id))); })) return "running";
+    if (t.id && heir(t.id).length) return "reserved";
     if (t.owner === "me") return "mine";
     return ownerLabel(t) !== null && !unassigned(t) ? "person" : "unreserved";
   };
 
-  const direct = new Map(queue.map((q) => [q.task_id, predecessors(q)]));
-  /** 앞으로 따라가 닿는 예약 */
-  const reach = (from: readonly string[]): Set<string> => {
-    const seen = new Set<string>();
-    const todo = [...from];
-    for (let id = todo.pop(); id !== undefined; id = todo.pop()) {
-      if (seen.has(id) || !pending.has(id)) continue;
-      seen.add(id);
-      todo.push(...(direct.get(id) ?? []));
-    }
+  /** 앞으로 따라가 닿는 할 일 전부(예약 안 된 것·지워진 것까지) */
+  const reached = new Map<string, Set<string>>();
+  const reach = (id: string): Set<string> => {
+    let seen = reached.get(id);
+    if (!seen) reached.set(id, (seen = walk(id, (x) => direct.get(x) ?? heir(x))));
     return seen;
   };
-  const reached = new Map(queue.map((q) => [q.task_id, reach(direct.get(q.task_id)!)]));
 
   const wait = (id: string, after: readonly string[], q: TaskReservation | undefined): Waiting => {
     const causes = new Map<string, WaitCause>();
@@ -108,7 +126,9 @@ export function taskWaits(board: TaskBoard | null, groups: ThreadGroups): TaskWa
       return out;
     };
     const add = (why: WaitWhy, at: string, key: string, label: string, path = line(at)) => {
-      if (!causes.has(key)) causes.set(key, { why, key, root: byId.get(at) ?? null, label, direct: line(at).at(-1)!, path: path.flatMap((x) => byId.get(x) ?? []) });
+      const ids = key.split(",");
+      const drop = after.filter((a) => ids.includes(a) || ids.some((x) => reach(a).has(x)));
+      if (!causes.has(key)) causes.set(key, { why, key, root: byId.get(at) ?? null, label, direct: drop, path: path.flatMap((x) => byId.get(x) ?? []) });
     };
     step(id, after);
     for (let p = todo.shift(); p !== undefined; p = todo.shift()) {
@@ -129,11 +149,16 @@ export function taskWaits(board: TaskBoard | null, groups: ThreadGroups): TaskWa
         continue;
       }
       const s = state(t);
+      const who = next.get(p)!;
+      const waiter = byId.get(who);
       if (s === "reserved") {
-        const mine = reached.get(p)!;
-        if (mine.has(p) && !mine.has(id)) add("cycle", p, [...mine].filter((x) => reached.get(x)!.has(p!)).sort().join(), label);
+        const mine = reach(p);
+        if (mine.has(p) && !mine.has(id)) add("cycle", p, [...mine].filter((x) => reach(x).has(p!)).sort().join(), label);
         else calm.unshift(t);
-        step(p, direct.get(p)!);
+        step(p, direct.get(p) ?? heir(p));
+      } else if (waiter && !running(t) && above(waiter).includes(t)) {
+        // 상위는 하위가 끝나야 보관된다: 하위가 상위를 기다리면 둘 다 끝나지 않는다
+        add("cycle", p, [who, p].sort().join(), label);
       } else if (s === "running") calm.unshift(t);
       else add(s, p, p, label);
     }
@@ -150,7 +175,7 @@ export function taskWaits(board: TaskBoard | null, groups: ThreadGroups): TaskWa
     of.set(q.task_id, w);
     for (const c of w.causes) {
       // 막힌 할 일을 바로 기다리는(서로 기다림은 그 안의) 첫 예약만 알린다. 뒤로 이어진 예약은 조용히 멈춘 표지만 단다
-      const near = c.why === "cycle" ? c.key.split(",").includes(q.task_id) : c.path.length === 1 || (c.why === "gone" && after.includes(c.key));
+      const near = c.why === "cycle" ? c.key.split(",").includes(q.task_id) : after.includes(c.key);
       if (!near || told.has(c.key)) continue;
       told.add(c.key);
       leads.set(q.task_id, [...(leads.get(q.task_id) ?? []), c]);
@@ -163,10 +188,7 @@ export function taskWaits(board: TaskBoard | null, groups: ThreadGroups): TaskWa
     state,
     stopped: (id) => queue.filter((q) => of.get(q.task_id)?.causes.some((c) => c.why !== "cycle" && c.key === id)).map((q) => view(q.task_id)),
     waiters: (ids) => queue.filter((q) => !ids.has(q.task_id) && direct.get(q.task_id)!.some((p) => ids.has(p))),
-    behind: (id) => queue.filter((q) => {
-      const chain = reached.get(q.task_id)!;
-      return q.task_id !== id && (direct.get(q.task_id)!.includes(id) || [...chain].some((x) => direct.get(x)!.includes(id)));
-    }).length,
+    behind: (id) => queue.filter((q) => q.task_id !== id && reach(q.task_id).has(id)).length,
     preview: (id, after) => wait(id, after, undefined),
   };
 }

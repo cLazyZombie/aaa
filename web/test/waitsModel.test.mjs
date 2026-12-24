@@ -45,7 +45,7 @@ describe("앞 할 일을 기다리는 예약", () => {
     assert.deepEqual(leads(w), { "0002": ["d-0001"] });
     assert.deepEqual(causes(w, "0003"), [["unreserved", "d-0001"]]);
     assert.deepEqual(w.of.get("0003").causes[0].path.map((t) => t.id), ["0001", "0002"]);
-    assert.equal(w.of.get("0003").causes[0].direct, "0002", "그만 기다리면 바로 앞 할 일을 뺀다");
+    assert.deepEqual(w.of.get("0003").causes[0].direct, ["0002"], "그만 기다리면 바로 앞 할 일을 뺀다");
     assert.deepEqual(w.stopped("0001").map((t) => t.id), ["0003", "0002", "0004"]);
     assert.equal(w.behind("0001"), 3);
     assert.equal(w.behind("0002"), 1);
@@ -93,6 +93,39 @@ describe("앞 할 일을 기다리는 예약", () => {
     const kid = { parent: 1, raw: "  - [ ] 하위" };
     assert.deepEqual(causes(look([T("0001"), T("0005", { ...kid, thread: "t-0001" }), T("0002")], [["0002", ["0001"]]]), "0002"), []);
     assert.deepEqual(causes(look([T("0001"), T("0005", kid), T("0002")], [["0002", ["0001"]]]), "0002"), [["unreserved", "d-0001"]]);
+  });
+
+  it("예약된 상위가 함께 맡을 하위는 정상이다. 그 상위가 하위를 기다리면 아니다", () => {
+    const tasks = [T("0001"), T("0005", { parent: 1, raw: "  - [ ] 하위" }), T("0002")];
+    const w = look(tasks, [["0001", []], ["0002", ["0005"]]]);
+    assert.deepEqual(causes(w, "0002"), []);
+    assert.deepEqual(w.of.get("0002").calm.map((t) => t.id), ["0001", "0005"]);
+    // 상위가 막히면 그 하위를 기다리는 예약도 멈춘다
+    const stuck = look([...tasks, T("0009")], [["0001", ["0009"]], ["0002", ["0005"]]]);
+    assert.deepEqual(causes(stuck, "0002"), [["unreserved", "d-0009"]]);
+    assert.deepEqual(leads(stuck), { "0001": ["d-0009"] });
+    assert.deepEqual(causes(look(tasks, [["0001", ["0005"]]]), "0001"), [["unreserved", "d-0005"]]);
+  });
+
+  it("자기 상위를 기다리는 하위 예약은 서로 기다림이다", () => {
+    const tasks = [T("0001"), T("0005", { parent: 1, raw: "  - [ ] 하위" })];
+    const w = look(tasks, [["0005", ["0001"]]]);
+    assert.deepEqual(causes(w, "0005"), [["cycle", "d-0001"]]);
+    assert.deepEqual(leads(w), { "0005": ["d-0001"] });
+    assert.deepEqual(look(tasks, []).preview("0005", ["0001"]).causes.map((c) => c.why), ["cycle"]);
+    // 상위가 진행 중이면 그 thread가 하위도 맡는다
+    assert.deepEqual(causes(look([T("0001", { thread: "t-0001" }), tasks[1]], [["0005", ["0001"]]]), "0005"), []);
+  });
+
+  it("지워진 앞 할 일은 뒤 예약이 앞 차례여도 바로 기다리는 예약이 알린다", () => {
+    const gone = { state: "check", reason: "앞 할 일 d-0009이 활성 목록과 완료 보관에 없다 · 예약 갱신 필요" };
+    const w = look([T("0002"), T("0003")], [["0003", ["0002"]], ["0002", ["0009"], gone]]);
+    assert.deepEqual(leads(w), { "0002": ["d-0009"] });
+  });
+
+  it("그만 기다리기는 같은 까닭에 닿는 앞 할 일을 모두 뺀다", () => {
+    const w = look(["0001", "0002", "0003", "0004", "0005"].map((x) => T(x, x === "0005" ? { thread: "t-0001" } : {})), [["0002", ["0001"]], ["0003", ["0001"]], ["0004", ["0002", "0003", "0005"]]]);
+    assert.deepEqual(w.of.get("0004").causes.map((c) => c.direct), [["0002", "0003"]]);
   });
 
   it("예약 확인: 고른 앞 할 일로 예약하면 막히는지 미리 본다", () => {

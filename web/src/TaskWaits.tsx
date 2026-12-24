@@ -86,14 +86,15 @@ export function WaitStatus({ t, q, board, waits, waiting, actions, busy, onPick 
     const resume = c.why === "parked" ? actions.resume(root) : null;
     return resume ? [{ id: `resume-${c.label}`, label: label("이어 하기", "이어 하기"), result: "보류한 일을 다시 시작", run: resume }] : [];
   });
-  const drop = [...new Set(causes.map((c) => c.direct))];
+  const drop = [...new Set(causes.flatMap((c) => c.direct))];
   const kept = predecessors(q).filter((id) => !drop.includes(id));
   if (actions) items.push({ id: "release", label: "그만 기다리기", result: kept.length ? "남은 앞 할 일이 끝나면 시작" : "자리 나면 바로 시작", run: () => actions.release(t, q, drop) });
   const cycle = causes.length === 1 && causes[0]!.why === "cycle" && causes[0]!.key.split(",").includes(q.task_id) ? causes[0]! : null;
   const waitsFor = (x: TaskView) => {
     const row = board.queue?.find((r) => r.task_id === x.id);
     const after = (row ? predecessors(row) : []).filter((id) => cycle!.key.split(",").includes(id)).map(name);
-    return `「${after.join("」·「")}」 기다림`;
+    // 예약이 아닌 상위는 하위인 이 할 일이 끝나기를 기다린다
+    return `「${after.length ? after.join("」·「") : t.title}」 기다림`;
   };
   // 길이 겹치면 한 번만 적는다
   const seen = new Set<number>();
@@ -157,7 +158,7 @@ export function BehindStatus({ t, waits, actions, busy, onPick }: { t: TaskView;
 export function ReserveNotes({ task, waits, queue }: { task: TaskView; waits: TaskWaits; queue: Queue }) {
   const { causes } = waits.preview(task.id ?? "", queue.after);
   return <>
-    {causes.map((c) => { const [a, b, z] = waitWords(c); return <p key={c.key} className="task-wait-note" role="status" data-testid="task-reserve-note"><TriangleAlert aria-hidden="true" /><span>{a}<b>{b}</b>{z} · 이대로면 시작하지 않음</span></p>; })}
+    {causes.map((c) => { const [a, b, z] = waitWords(c); return <p key={c.key} className="task-wait-note" role="status" data-testid="task-reserve-note"><TriangleAlert aria-hidden="true" /><span>{a}<b>{b}</b>{z}{queue.also.includes(c.key) ? " · 같이 예약함" : " · 이대로면 시작하지 않음"}</span></p>; })}
     {causes.filter((c) => c.why === "unreserved" && c.root).map((c) => (
       <label key={c.key} className="task-wait-also">
         <input type="checkbox" checked={queue.also.includes(c.key)} disabled={queue.busy} data-testid={`task-reserve-also-${c.label}`} onChange={(e) => queue.setAlso(e.target.checked ? [...queue.also, c.key] : queue.also.filter((x) => x !== c.key))} />

@@ -1,13 +1,14 @@
 // 앞 할 일이 막혀 시작하지 못하는 예약(t-3407): 줄을 늘리지 않는 칩, 할 일 창의 까닭과 단추, 끝내기·지우기·예약 풀기의 알림을 실제 host에서 확인한다.
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { aaa, step, browser, webkit, pairPage, domIs, root, shot, until } from "../lib/harness.mjs";
+import { aaa, step, browser, webkit, pairPage, domIs, root, shot, until, finishFixtureFollowups } from "../lib/harness.mjs";
 
 const work = (title) => `- [ ] ${title} (fake@labA) [작업 폴더]\n  ${title} 범위\n`;
 const md = `## Backlog\n${["시안", "구현", "시험", "앞 일", "뒤 일", "자리 일"].map(work).join("")}- [ ] 문구 정하기 (me)\n${work("문구 넣기")}- [ ] 묶음\n  - [ ] 묶음 하위\n${work("묶음 뒤")}`;
 const entry = (id) => aaa("task", "queue").entries.find((q) => q.task_id === id);
 
 export default async function () {
+  let thread;
   await step("기다림 화면 준비", async () => {
     aaa("project", "create", "demo");
     aaa("project", "set", "demo", "thread_profile", "fake");
@@ -17,7 +18,10 @@ export default async function () {
     fs.writeFileSync(`${root}/projects/demo/TASKS.md`, `## Backlog\n${work("자리 채우기")}`);
     const busy = aaa("task", "list").tasks[0];
     const th = aaa("thread", "start", "demo", "--from-task", busy.short_id, "--kind", "dir");
-    await until("자리 채움", () => aaa("thread", "show", th.id).status === "open");
+    thread = th.id;
+    await until("자리 채움", () => aaa("thread", "show", th.id).status === "open" && aaa("thread", "show", th.id).report_hash);
+    // 후속이 남은 thread의 할 일은 host가 완료를 거부한다
+    finishFixtureFollowups(thread);
   }, { always: true });
   const wk = await webkit.launch({ headless: true });
   try {
@@ -42,6 +46,9 @@ export default async function () {
           await p.locator(".task-detail").waitFor({ state: "detached" });
         };
         const menu = async (t, item) => {
+          // 휴대폰에서는 앞 단계의 알림이 아래쪽 줄을 덮는다
+          const old = p.getByTestId("task-wait-note");
+          if (await old.count()) await old.getByRole("button", { name: "닫기" }).click();
           await row(t).locator(".task-menu-button").click();
           // 휴대폰은 메뉴가 아래 시트다
           await p.locator(".row-menu, .row-sheet").getByRole(width < 640 ? "button" : "menuitem", { name: item }).click();
@@ -103,6 +110,26 @@ export default async function () {
           assert.equal(entry(ids["뒤 일"].id).state, "queued");
           assert.match(entry(ids["뒤 일"].id).reason, /완료 대기/);
 
+          // 끝낸 것을 되돌리면 그 할 일의 예약도 같은 차례로 돌아온다
+          reserve("앞 일");
+          aaa("task", "queue-move", ids["앞 일"].id, "1");
+          await chip("뒤 일").waitFor({ state: "detached" });
+          const queued = () => aaa("task", "queue").entries.filter((q) => q.state === "queued").map((q) => q.task_id);
+          const kept = queued();
+          await row("앞 일").locator(".task-pick").click();
+          await p.locator('.task-detail[aria-label="할 일 앞 일"]').waitFor();
+          await p.getByTestId("task-detail-more").click();
+          await p.locator(".row-menu, .row-sheet").getByRole(width < 640 ? "button" : "menuitem", { name: "끝남으로 지우기" }).click();
+          await p.getByTestId("task-wait-dialog-finish").click();
+          await ask.waitFor({ state: "detached" });
+          aaa("ticker", "tick");
+          await row("앞 일").waitFor({ state: "detached" });
+          await p.getByTestId("task-wait-undo").click();
+          await note.waitFor({ state: "detached" });
+          assert.deepEqual(queued(), kept);
+          aaa("task", "unreserve", ids["앞 일"].id);
+          await chip("뒤 일").waitFor();
+
           // 끝냈음: 보관하고 뒤 할 일이 차례에 든다
           await menu("앞 일", "끝남으로 지우기");
           await p.getByTestId("task-wait-dialog-finish").click();
@@ -113,7 +140,9 @@ export default async function () {
           assert.equal(entry(ids["뒤 일"].id).state, "queued");
           await chip("뒤 일").waitFor({ state: "detached" });
 
-          // 하위가 있으면 함께 끝낸다. 되돌리면 둘 다 돌아오고 예약은 다시 기다린다
+          // 하위가 있으면 함께 끝낸다. 되돌리면 상위 관계와 thread 연결까지 돌아오고 예약은 다시 기다린다
+          aaa("task", "edit", ids["묶음"].short_id, "--thread", thread);
+          await row("묶음").getByText(thread).waitFor();
           await menu("묶음", /지우기/);
           await p.getByTestId("task-wait-dialog-finish").click();
           await ask.waitFor({ state: "detached" });
@@ -130,7 +159,8 @@ export default async function () {
             const now = aaa("task", "list").tasks;
             return now.find((t) => t.title === "묶음 하위").parent === now.find((t) => t.title === "묶음").line;
           });
-          await chip("묶음 뒤").waitFor();
+          await until("thread 연결", () => aaa("task", "list").tasks.find((t) => t.title === "묶음").thread === thread);
+          await note.waitFor({ state: "detached" });
 
           // 내 일에 막힌 예약의 창에서 바로 끝낸다
           await row("문구 넣기").locator(".task-pick").click();
@@ -153,6 +183,7 @@ export default async function () {
           const also = p.getByTestId(`task-reserve-also-${ids["시안"].short_id}`);
           assert.equal(await also.isChecked(), false);
           await also.check();
+          await p.getByTestId("task-reserve-note").getByText("같이 예약함").waitFor();
           await shot(p, `160-task-waits-reserve-${name}-${width}`);
           await p.getByTestId("task-reserve-go").click();
           await p.getByTestId("task-reserve-confirm").waitFor({ state: "hidden" });

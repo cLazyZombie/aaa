@@ -16,12 +16,16 @@ const words: Record<QueueState, string> = { queued: "예약됨 · 자리 나면 
 /** 목록이 연 예약(끌어 놓기·⋯ 「자리 나면 시작 예약」): 내용 확인을 바로 열고, 예약한 뒤 그 차례(host 순번, 없으면 맨 뒤)로 옮긴다 */
 export type ReserveRequest = { position: number | null };
 
-/** 확인 창 없이 지금 할 일 그대로 예약한다(함께 예약·되돌리기·그만 기다리기). `position`이 있으면 그 차례로 옮긴다 */
-export async function reserveTask(project: string, task: TaskView, o: { after: string[]; account?: string; position?: number }): Promise<void> {
+/**
+ * 확인 창 없이 지금 할 일 그대로 예약한다(함께 예약·되돌리기·그만 기다리기). `position`이 있으면 그 차례로 옮긴다.
+ * `like`는 되살리거나 고치는 예약이다: 그때 승인한 내용·모델과 달라졌으면 다시 예약하지 않는다
+ */
+export async function reserveTask(project: string, task: TaskView, o: { after: string[]; like?: TaskReservation; position?: number }): Promise<void> {
   const name = task.short_id ?? task.title;
   const p = await call({ op: "thread_start_preview", project, from_task: name, task_block: task.block_sha256, omit_task: true });
   if (p.kind !== "thread_start_preview") throw new Error(`예상하지 못한 응답: ${p.kind}`);
-  await call({ op: "task_queue", project, action: { op: "reserve", task: name, block: p.task_block, profile: p.profile, profile_revision: p.profile_revision, account: o.account, after_all: o.after } });
+  if (o.like && (p.task_block !== o.like.approved_block || p.profile !== o.like.profile || p.profile_revision !== o.like.profile_revision)) throw new Error(`「${task.title}」의 내용이나 모델이 예약할 때와 다르다. 예약을 다시 확인한다`);
+  await call({ op: "task_queue", project, action: { op: "reserve", task: name, block: p.task_block, profile: p.profile, profile_revision: p.profile_revision, account: o.like?.account, after_all: o.after } });
   if (o.position !== undefined && task.id) await call({ op: "task_queue", project, action: { op: "move", task_id: task.id, position: o.position } });
 }
 
@@ -169,7 +173,7 @@ export function QueueStatus({ task, board, queue, waits, actions, busy = false, 
   const stuck = !!waiting?.causes.length;
   const afterWait = q.state === "queued" && !stuck && !!waiting?.calm.length;
   // 앞 할 일을 기다리는 것은 차례로 보인다. 머신 연결 대기처럼 다른 까닭만 글로 적는다
-  const why = pending && !stuck && !q.reason.startsWith("앞 할 일") ? queueWhy(q) : null;
+  const why = pending && !stuck && !(q.state === "queued" && q.reason.startsWith("앞 할 일")) ? queueWhy(q) : null;
   return <section className={`task-queue-controls${pending ? " is-reserved" : ""}${waiting ? " task-wait" : ""}`} data-testid="task-queue-controls" data-state={q.state}>
     {stuck ? <WaitStatus t={task} q={q} board={board} waits={waits} waiting={waiting!} actions={actions} busy={busy || queue.busy} onPick={onPick} /> : <p className="task-queue-status" data-testid="task-queue-status">{pending && <span className={`task-reserved-dot${q.state === "check" ? " is-check" : ""}`} aria-hidden="true" />}<ThreadStageBadge stage={q.stage} /><span className="task-queue-word">{afterWait ? "예약됨 · 앞 할 일이 끝나면 저절로 시작" : words[q.state]}</span>{q.thread && ` · ${q.thread}`}</p>}
     {afterWait && <CalmSteps t={task} waits={waits} waiting={waiting!} onPick={onPick} />}

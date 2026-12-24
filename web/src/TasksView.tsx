@@ -302,7 +302,7 @@ export function TasksView({
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [undo, setUndo] = useState<{ title: string; logId: number; behind: number } | null>(null);
   // 뒤에 기다리는 예약이 있는 할 일을 끝내거나 예약을 풀었을 때의 알림(되돌리기)
-  const [waitNote, setWaitNote] = useState<{ text: string; undo: () => Promise<void> } | null>(null);
+  const [waitNote, setWaitNote] = useState<{ text: string; undo?: () => Promise<void> } | null>(null);
   const [finishing, setFinishing] = useState(false);
   const [frontApi, setFrontApi] = useState<string | null>(null);
   const listScroll = useRef<HTMLDivElement>(null);
@@ -585,6 +585,8 @@ export function TasksView({
     const gone = new Set(family(t).flatMap((x) => x.id ?? []));
     const ready = waitersOf(t).filter((q) => predecessors(q).every((id) => gone.has(id) || !board?.tasks.some((x) => x.id === id)) && !waits.of.get(q.task_id)?.causes.some((c) => c.why === "gone")).length;
     const mark = (list: TaskView[], done: boolean): TaskOp[] => list.map((x) => ({ op: "update", at: anchorOf(x), title: null, owner: null, person: false, profile: null, machine: null, notes: null, thread: null, done, repo: null }));
+    // 끝내면 그 할 일의 예약도 끝난다: 되돌릴 때 함께 살린다
+    const kept = (board?.queue ?? []).filter((q) => q.state === "queued" && gone.has(q.task_id)).map((q) => ({ q, at: order.indexOf(q.task_id) }));
     const r = await edit(mark(all, true), null);
     if (!r?.saved) return;
     if (picked?.line === t.line) setPicked(null);
@@ -597,12 +599,20 @@ export function TasksView({
         if (open.length) await edit(mark(open, false), null);
         const archived = all.filter((x) => x.id && !now?.tasks.some((n) => n.id === x.id));
         for (const x of archived) await call({ op: "task_archive", project, restore: x.id! });
-        // 보관은 상위를 적지 않는다: 원래 상위 밑으로 다시 붙인다(상위부터)
+        // 보관은 상위와 thread 연결을 되살리지 않는다: 원래대로 다시 붙인다(상위부터)
         let latest = await onReload();
+        for (const x of archived) {
+          const back = x.thread ? latest?.tasks.find((n) => n.id === x.id) : undefined;
+          if (back) latest = (await edit([linkOp(back, x.thread!)], null))?.board ?? null;
+        }
         for (const x of archived) {
           const parentId = x.parent === null ? undefined : byLine.get(x.parent)?.id;
           const kid = latest?.tasks.find((n) => n.id === x.id), parent = latest?.tasks.find((n) => n.id === parentId);
           if (parentId && kid && parent) latest = (await edit([{ op: "move", at: anchorOf(kid), to_list: parent.list, before: null, parent: anchorOf(parent) }], null))?.board ?? null;
+        }
+        for (const { q, at } of kept) {
+          const back = (await onReload())?.tasks.find((n) => n.id === q.task_id);
+          if (back) await reserveTask(project, back, { after: predecessors(q), like: q, position: at < 0 ? undefined : at + 1 });
         }
       },
     });
@@ -625,11 +635,12 @@ export function TasksView({
     setUndo(null);
     setWaitNote({
       text: `「${t.title}」 예약 풀림 · 뒤에 ${behind}개가 멈춤`,
-      undo: async () => {
+      // 확인이 필요하던 예약은 되돌리기로 다시 승인하지 않는다
+      undo: q.state !== "queued" ? undefined : async () => {
         const now = (await onReload())?.tasks.find((x) => x.id === t.id);
         if (!now) throw new Error(`「${t.title}」가 목록에 없다`);
         const at = order.indexOf(t.id!);
-        await reserveTask(project, now, { after: predecessors(q), account: q.account, position: at < 0 ? undefined : at + 1 });
+        await reserveTask(project, now, { after: predecessors(q), like: q, position: at < 0 ? undefined : at + 1 });
       },
     });
   };
@@ -681,7 +692,7 @@ export function TasksView({
     },
     release: (t, q, out) => {
       setOpError(null);
-      void reserveTask(project, t, { after: predecessors(q).filter((id) => !out.includes(id)), account: q.account }).catch(failed);
+      void reserveTask(project, t, { after: predecessors(q).filter((id) => !out.includes(id)), like: q }).catch(failed);
     },
   };
   const reservedItems = (r: Extract<TaskListRow, { kind: "reserved" }>): RowMenuItem[] => {
@@ -1101,9 +1112,9 @@ export function TasksView({
       {waitNote && shown && (
         <div className="task-undo is-wait" role="status" data-testid="task-wait-note">
           <span className="task-undo-text">{waitNote.text}</span>
-          <button type="button" className="btn btn-ghost" disabled={finishing} data-testid="task-wait-undo" onClick={() => runFinish(async () => { await waitNote.undo(); setWaitNote(null); })}>
+          {waitNote.undo && <button type="button" className="btn btn-ghost" disabled={finishing} data-testid="task-wait-undo" onClick={() => runFinish(async () => { await waitNote.undo!(); setWaitNote(null); })}>
             되돌리기
-          </button>
+          </button>}
           <button type="button" className="task-undo-close" aria-label="닫기" onClick={() => setWaitNote(null)}>
             <X aria-hidden="true" />
           </button>
