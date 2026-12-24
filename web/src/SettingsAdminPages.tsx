@@ -195,7 +195,7 @@ export function SafetyPage({ role }: { role: DeviceRole }) {
       {yolo && view && (
         <ConfirmDialog
           title={`${scope === "global" ? "모든 프로젝트" : view.project}의 yolo를 켤까요?`}
-          body={`${yolo === "default" ? "이 표의 yolo를 지우면 아래 층 값(on)을 따라 켜진다. " : ""}thread를 묻지 않고 시작하고, thread·coordinator agent와 새 pane의 Codex를 harness의 권한 건너뛰기 인자로 띄운다. agent가 묻지 않고 명령을 실행하고 파일을 고친다. 이미 도는 agent는 다시 띄울 때까지 옛 인자다.`}
+          body={`${yolo === "default" ? "이 표의 yolo를 지우면 아래 층 값(on)을 따라 켜진다. " : ""}thread를 묻지 않고 시작하고, thread·coordinator agent와 새 pane의 Codex를 harness의 권한 건너뛰기 인자로 띄운다. agent가 묻지 않고 명령을 실행하고 파일을 고친다. 이미 도는 agent는 새로 띄울 때까지 옛 인자다.`}
           confirmLabel="yolo 켜기"
           onConfirm={async () => {
             await set("yolo", yolo === "default" ? null : "on");

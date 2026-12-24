@@ -199,11 +199,22 @@ pub fn apply_yolo(yolo: bool, harness: &str, args: &[String]) -> Vec<String> {
 /// 사람이 실행 명령이나 인자에 권한을 따로 적었으면([`codex_sets_permissions`]) 그 값을 존중해 그대로 둔다.
 pub fn codex_pane_args(command: &[String], args: &[String]) -> Vec<String> {
     let mut out = args.to_vec();
-    if !codex_sets_permissions(command) && !codex_sets_permissions(args) {
+    if !codex_sets_permissions(codex_command_args(command)) && !codex_sets_permissions(args) {
         let end = out.iter().position(|a| a == "--").unwrap_or(out.len());
         out.splice(end..end, yolo_flags("codex").unwrap_or_default().iter().map(|f| f.to_string()));
     }
     out
+}
+
+/// 실행 명령에서 Codex가 받는 인자. `env -- codex …`·`caffeinate -s codex …`처럼 감싼 프로그램의 `--`와 인자는 Codex 것이 아니다.
+/// Codex가 보이지 않으면(감싼 스크립트) 첫 낱말 뒤를 모두 본다.
+fn codex_command_args(command: &[String]) -> &[String] {
+    let codex = |word: &String| {
+        let name = word.rsplit(['/', '\\']).next().unwrap_or(word).to_ascii_lowercase();
+        matches!(name.as_str(), "codex" | "codex.exe" | "codex.cmd")
+    };
+    let program = command.iter().position(codex).unwrap_or(0);
+    command.get(program + 1..).unwrap_or_default()
 }
 
 /// Codex 인자가 sandbox·승인을 이미 정했나. Codex(0.180.0)는 건너뛰기 인자가 두 번 오거나(`--yolo`는 같은 인자의 다른 이름)
@@ -213,7 +224,7 @@ fn codex_sets_permissions(args: &[String]) -> bool {
     const APPROVAL: &[&str] = &["untrusted", "on-failure", "on-request", "never"];
     let config = |v: &str| {
         let key = v.split('=').next().unwrap_or_default().trim();
-        matches!(key, "sandbox_mode" | "approval_policy")
+        matches!(key, "sandbox_mode" | "approval_policy" | "default_permissions")
     };
     let mut args = args.iter().map(String::as_str).take_while(|a| *a != "--").peekable();
     while let Some(arg) = args.next() {
@@ -700,7 +711,14 @@ mod tests {
         for other in [&["-c", "model_reasoning_effort=high"][..], &["--add-dir", "/work"], &["--sandboxed"]] {
             assert_eq!(codex_pane_args(&codex, &s(other)).last().unwrap(), skip, "{other:?}");
         }
-        assert_eq!(codex_pane_args(&s(&["arch", "-arm64", "codex"]), &[]), s(&[skip]));
+        // 감싼 프로그램의 인자와 `--`는 Codex 것이 아니다
+        for wrapper in [&["arch", "-arm64"][..], &["caffeinate", "-s"], &["env", "--"], &["mise", "exec", "--"]] {
+            let command = [s(wrapper), s(&["/opt/bin/codex"])].concat();
+            assert_eq!(codex_pane_args(&command, &[]), s(&[skip]), "{command:?}");
+            let command = [command, s(&["--sandbox", "read-only"])].concat();
+            assert!(codex_pane_args(&command, &[]).is_empty(), "{command:?}");
+        }
+        assert!(codex_pane_args(&s(&["codex-wrapper", "--yolo"]), &[]).is_empty());
         // 이미 있거나 사람이 권한을 따로 적었다: 그대로
         for written in [
             &[skip][..],
@@ -719,6 +737,7 @@ mod tests {
             &["-csandbox_mode=read-only"],
             &["--config", "approval_policy = \"never\""],
             &["--config=sandbox_mode=read-only"],
+            &["-c", "default_permissions=\":read-only\""],
         ] {
             let args = s(written);
             assert_eq!(codex_pane_args(&codex, &args), args);

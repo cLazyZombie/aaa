@@ -4,6 +4,7 @@
 
 - aaa-config `codex_pane_skips_permissions_once_and_keeps_written_ones`: 인자를 한 번만, prompt를 가르는 `--` 앞에 넣는다.
   이미 있거나 sandbox·승인을 따로 적은 꼴(긴 이름, 짧은 이름, 붙여 쓴 값, `-c`)은 실행 명령에 있든 인자에 있든 그대로 둔다.
+  감싼 프로그램(`env --`·`caffeinate -s`)의 인자는 Codex 것으로 보지 않는다.
 - aaa-host `pane_yolo_follows_the_one_project_then_the_default`: 프로젝트 표가 기본 표를 덮고, 프로젝트가 없으면 기본 표,
   다른 이름의 표는 무시, 프로젝트가 둘이면 꺼짐.
 - aaa-host `readers_cannot_open_a_pane_that_skips_permissions`: 보기 기기·thread·평가자·떼어 낸 프로세스는 yolo가 켜져도 거부.
