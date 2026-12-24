@@ -8,7 +8,7 @@
 - `aaa-host task_queue::tests::multiple_predecessors_are_fixed_deduplicated_and_cycle_checked_on_every_branch`: 두 번째 간선의 순환·자기 참조·없는 ID가 이전 승인을 훼손하지 않아야 한다. 중복 ID, 다이아몬드, 구판 저장 자료·구판 갱신 거부, 조건 해제 때 차례 보존과 다중 조건 취소 후 완료·재시작도 검사한다.
 - `aaa-host task_queue::tests::multiple_predecessors_wait_through_failure_park_restart_and_detect_deleted_branch`: 일부 완료·실패·보류·재시작으로 합류를 풀지 않아야 한다. 완료 복원과 다른 선행 삭제가 겹치면 삭제 경고를 숨기지 않으며 대기 중 새 thread를 만들지 않는다.
 - `aaa --test m13 task_dependencies::multiple_predecessors_start_once_after_all_archives_and_capacity_across_restart`: 실제 CLI·host·agent로 여러 값/반복 옵션, 일부 완료 및 기동 직후 재시작, 독립 예약 통과, 전체 완료 뒤에도 한도 대기, 자리 반환 후 단일 pane, 중복 tick을 검증한다.
-- 웹 E2E `116-task-dependencies`: Chromium·WebKit 각각 데스크톱·휴대폰에서 체크박스 선택, 모든 대기 ID 표시, 다시 연 확인의 선택 보존, 한 조건 해제의 실제 저장을 검사한다.
+- 웹 E2E `116-task-dependencies`: Chromium·WebKit 각각 데스크톱·휴대폰에서 체크박스 선택, 막힌 앞 할 일마다의 까닭 표시, 다시 연 확인의 선택 보존, 한 조건 해제의 실제 저장을 검사한다.
 
 기존 예약 owner의 취소와 선점 경합, 기동 응답 유실 대조, 기동 전 중단과 재시작, 동시 자리 한도 검사를 함께 유지한다. 고정 sleep·재시도·시한 연장은 추가하지 않았다.
 

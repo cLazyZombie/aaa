@@ -2413,6 +2413,63 @@ async fn reservation_after_waits_for_the_previous_task_archive_without_blocking_
     assert!(queued(&lab.h.db.queue_list("demo").unwrap(), "다른 일").reason.contains("머신 연결"));
 }
 
+/// 앞 할 일이 완료 없이 지워져 멈춘 예약은 되살리면 갱신 없이 다시 기다리고, 끝내면 차례에 든다(t-3407).
+/// 앞 할 일과 무관한 확인 필요는 그대로 갱신을 기다린다.
+#[tokio::test]
+async fn restored_predecessor_releases_the_stopped_reservation() {
+    let lab = Lab::new();
+    lab.write("## Backlog\n- [ ] 앞 일 (claude@mac-offline) [작업 폴더]\n  앞 범위\n- [ ] 뒤 일 (claude@mac-offline) [작업 폴더]\n  뒤 범위\n- [ ] 바뀐 일 (claude@mac-offline) [작업 폴더]\n  바뀔 범위\n");
+    reserve_after(&lab, "뒤 일", Some("앞 일")).await.unwrap();
+    reserve_after(&lab, "바뀐 일", Some("앞 일")).await.unwrap();
+    lab.write(&lab.text().replace("바뀔 범위", "바뀐 범위"));
+    let front = |lab: &Lab| lab.h.task_board("demo").unwrap().tasks.into_iter().find(|t| t.title == "앞 일").unwrap();
+    let edit = |op: TaskOp| lab.h.task_edit("demo", vec![op], None, None, "device:user");
+
+    edit(TaskOp::Delete { at: at(&front(&lab)) }).await.unwrap();
+    lab.h.queue_pass("demo").await.unwrap();
+    let rows = lab.h.db.queue_list("demo").unwrap();
+    assert_eq!(queued(&rows, "뒤 일").state, S::Check);
+    let changed = queued(&rows, "바뀐 일").clone();
+    assert_eq!(changed.state, S::Check);
+    assert!(changed.reason.contains("내용이 바뀌었다"), "{changed:#?}");
+    // 지워진 채로는 몇 번을 다시 봐도 같은 까닭이다.
+    let stopped = queued(&rows, "뒤 일").clone();
+    lab.h.queue_pass("demo").await.unwrap();
+    let again = queued(&lab.h.db.queue_list("demo").unwrap(), "뒤 일").clone();
+    assert_eq!((again.reason, again.updated_ms), (stopped.reason, stopped.updated_ms));
+
+    let log_id = lab.h.db.task_log_list("demo", None, 500, Some(aaa_proto::TaskLogFilter::Deleted)).unwrap()[0].id;
+    edit(TaskOp::Restore { log_id, list: None }).await.unwrap();
+    lab.h.queue_pass("demo").await.unwrap();
+    let rows = lab.h.db.queue_list("demo").unwrap();
+    assert_eq!(queued(&rows, "뒤 일").state, S::Queued);
+    assert!(queued(&rows, "뒤 일").reason.contains("완료 대기"));
+    assert_eq!(queued(&rows, "바뀐 일").state, S::Check, "내용이 바뀐 예약은 저절로 풀지 않는다");
+
+    // 화면의 「끝냈음」은 완료 체크다. 정리가 보관하고 뒤 예약이 차례에 든다.
+    edit(TaskOp::Update {
+        at: at(&front(&lab)),
+        title: None,
+        owner: None,
+        person: false,
+        profile: None,
+        machine: None,
+        review: None,
+        notes: None,
+        thread: None,
+        done: Some(true),
+        repo: None,
+    })
+    .await
+    .unwrap();
+    lab.h.task_clean_pass("demo", &lab.h.project_dir("demo").unwrap());
+    lab.h.queue_pass("demo").await.unwrap();
+    assert!(lab.h.task_board("demo").unwrap().tasks.iter().all(|t| t.title != "앞 일"));
+    let rows = lab.h.db.queue_list("demo").unwrap();
+    assert_eq!(queued(&rows, "뒤 일").state, S::Queued);
+    assert!(queued(&rows, "뒤 일").reason.contains("머신 연결"), "{rows:#?}");
+}
+
 async fn reserve_many(lab: &Lab, title: &str, after: &[&str]) -> Result<FrontResponse, ErrorBody> {
     let t = lab.h.task_board("demo").unwrap().tasks.into_iter().find(|t| t.title == title).unwrap();
     lab.h

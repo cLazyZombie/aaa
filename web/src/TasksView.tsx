@@ -33,11 +33,12 @@ import {
   Pencil,
   Plus,
   Trash2,
+  TriangleAlert,
   Undo2,
   X,
   type LucideIcon,
 } from "lucide-react";
-import type { MachineView, OwnerChoice, QueueOp, TaskBoard, TaskConflict, TaskLogEntry, TaskOp, TaskThread, TaskView, ThreadStage, ThreadView } from "./gen/proto";
+import type { MachineView, OwnerChoice, QueueOp, TaskReservation, TaskBoard, TaskConflict, TaskLogEntry, TaskOp, TaskThread, TaskView, ThreadStage, ThreadView } from "./gen/proto";
 import { ApiError, call, me, onTasksChanged, readTaskBoard } from "./api";
 import { DrawerToggle, HeadMore, HeadNote } from "./drawer";
 import { StateDot, useThreadState } from "./ThreadState";
@@ -47,7 +48,10 @@ import { useMediaQuery } from "./herdr/useMediaQuery";
 import { StateIcon, TaskDetail, ThreadChip, WhoChips, type SaveResult } from "./TaskDetail";
 import { ConflictDialog, RawEditor, type MyEdit } from "./TaskDialogs";
 import { DocAddDialog, LinkDialog, StartDialog } from "./TaskStart";
-import { type ReserveRequest } from "./TaskQueue";
+import { reserveTask, type ReserveRequest } from "./TaskQueue";
+import { FinishDialog, WaitChip, WaitMark, type WaitActions } from "./TaskWaits";
+import { predecessors, taskWaits, type WaitCause } from "./waitsModel.ts";
+import { UnparkDialog } from "./ThreadActions";
 import { AccountWaits } from "./AccountPoolPanel";
 import { TaskArchiveView } from "./TaskArchiveView";
 import { TaskFilterChips, TaskSearchInput } from "./TaskHistoryTools";
@@ -57,6 +61,7 @@ import {
   TASK_FILTERS,
   TASK_STATE_LABEL,
   anchorOf,
+  descendants,
   dropOp,
   emptyDraft,
   pendingQueue,
@@ -217,7 +222,9 @@ type Dialog =
   | { kind: "raw" }
   | { kind: "start"; task: TaskView }
   | { kind: "link"; thread: TaskThread }
-  | { kind: "doc-add"; link: TaskAttachment };
+  | { kind: "doc-add"; link: TaskAttachment }
+  | { kind: "finish"; task: TaskView }
+  | { kind: "unpark"; thread: ThreadView };
 
 /** 할 일 화면 밖에서 여는 새 task: 명령 팔레트 「할 일 더하기」(link 없음), 보고서·thread 결과물 「할 일에 추가」(그 문서, plan §8.327) */
 export type TaskAddRequest = { seq: number; link: TaskAttachment | null };
@@ -293,7 +300,10 @@ export function TasksView({
   const [saves, setSaves] = useState(0);
   const [menu, setMenu] = useState<Menu | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
-  const [undo, setUndo] = useState<{ title: string; logId: number } | null>(null);
+  const [undo, setUndo] = useState<{ title: string; logId: number; behind: number } | null>(null);
+  // 뒤에 기다리는 예약이 있는 할 일을 끝내거나 예약을 풀었을 때의 알림(되돌리기)
+  const [waitNote, setWaitNote] = useState<{ text: string; undo: () => Promise<void> } | null>(null);
+  const [finishing, setFinishing] = useState(false);
   const [frontApi, setFrontApi] = useState<string | null>(null);
   const listScroll = useRef<HTMLDivElement>(null);
   const positionBeforeCapabilities = useRef<CapabilityListPosition | null>(null);
@@ -444,6 +454,7 @@ export function TasksView({
   const repoOn = repo !== null && choices.some((c) => c.key === repo) ? repo : null;
   const model = useMemo(() => (board ? sortActiveTasks(taskList(board, filter, query, repoOn, groups), board, sort, groups) : null), [board, filter, query, repoOn, groups, sort]);
   const order = useMemo(() => pendingQueue(board).map((q) => q.task_id), [board]);
+  const waits = useMemo(() => taskWaits(board, groups), [board, groups]);
   const found = findTask(board, picked);
   // 손댄 폼(상세가 알린다): 그 task가 파일에서 빠져도 닫지 않는다(다른 기기·coordinator가 지우거나 제목을 바꿈)
   const [formDirty, setFormDirty] = useState(false);
@@ -465,7 +476,9 @@ export function TasksView({
   const afterApi = apiAtLeast(frontApi, [1, 113]);
   // 할 일·thread별 auto mode(FRONT_API 1.201): 옛 host는 모르는 요청을 거부하므로 1.201부터 칸을 그린다
   const autoModeApi = apiAtLeast(frontApi, [1, 201]);
+  const afterAllApi = apiAtLeast(frontApi, [1, 150]);
   const pick = (t: TaskView) => {
+    setWaitNote(null);
     if (target !== null) onTarget?.(t.short_id);
     setCreating(null);
     setPicked({ title: t.title, line: t.line });
@@ -545,12 +558,80 @@ export function TasksView({
     if (!r) return null;
     return { board: r.board, task: r.board?.tasks.find((x) => x.title === mine?.title) ?? null };
   };
-  const remove = async (t: TaskView) => {
+  /** 그 할 일과 하위(지우거나 끝내면 함께 빠진다) */
+  const family = (t: TaskView): TaskView[] => {
+    if (!board) return [t];
+    const kids = descendants(board, t);
+    return [t, ...board.tasks.filter((x) => kids.has(x.line))];
+  };
+  const waitersOf = (t: TaskView) => waits.waiters(new Set(family(t).flatMap((x) => x.id ?? [])));
+  const drop = async (t: TaskView) => {
+    const behind = waitersOf(t).length;
     const r = await edit([{ op: "delete", at: anchorOf(t) }], null);
     if (!r?.saved) return;
     setPicked(null);
     const logId = r.log_ids.at(-1);
-    if (logId !== undefined) setUndo({ title: t.title, logId });
+    setWaitNote(null);
+    if (logId !== undefined) setUndo({ title: t.title, logId, behind });
+  };
+  // 뒤에 기다리는 예약이 있으면 끝낸 것인지 먼저 묻는다. 지우기만 하면 그 예약은 시작하지 못한다
+  const remove = async (t: TaskView) => {
+    if (afterAllApi && waitersOf(t).length > 0) setDialog({ kind: "finish", task: t });
+    else await drop(t);
+  };
+  /** 완료로 표시한다. host가 보관하면 뒤 예약이 차례에 든다 */
+  const finish = async (t: TaskView) => {
+    const all = family(t).filter((x) => !x.done);
+    const gone = new Set(family(t).flatMap((x) => x.id ?? []));
+    const ready = waitersOf(t).filter((q) => predecessors(q).every((id) => gone.has(id) || !board?.tasks.some((x) => x.id === id)) && !waits.of.get(q.task_id)?.causes.some((c) => c.why === "gone")).length;
+    const mark = (list: TaskView[], done: boolean): TaskOp[] => list.map((x) => ({ op: "update", at: anchorOf(x), title: null, owner: null, person: false, profile: null, machine: null, notes: null, thread: null, done, repo: null }));
+    const r = await edit(mark(all, true), null);
+    if (!r?.saved) return;
+    if (picked?.line === t.line) setPicked(null);
+    setUndo(null);
+    setWaitNote({
+      text: `「${t.title}」 끝냄${ready ? ` · 자리 나면 ${ready}개 시작` : ""}`,
+      undo: async () => {
+        const now = await onReload();
+        const open = (now?.tasks ?? []).filter((x) => x.done && all.some((a) => a.id === x.id));
+        if (open.length) await edit(mark(open, false), null);
+        const archived = all.filter((x) => x.id && !now?.tasks.some((n) => n.id === x.id));
+        for (const x of archived) await call({ op: "task_archive", project, restore: x.id! });
+        // 보관은 상위를 적지 않는다: 원래 상위 밑으로 다시 붙인다(상위부터)
+        let latest = await onReload();
+        for (const x of archived) {
+          const parentId = x.parent === null ? undefined : byLine.get(x.parent)?.id;
+          const kid = latest?.tasks.find((n) => n.id === x.id), parent = latest?.tasks.find((n) => n.id === parentId);
+          if (parentId && kid && parent) latest = (await edit([{ op: "move", at: anchorOf(kid), to_list: parent.list, before: null, parent: anchorOf(parent) }], null))?.board ?? null;
+        }
+      },
+    });
+  };
+  const runFinish = (run: () => Promise<void>) => {
+    if (finishing) return;
+    setFinishing(true);
+    setOpError(null);
+    void run().catch((e: unknown) => setOpError(e instanceof Error ? e.message : String(e))).finally(() => {
+      setFinishing(false);
+      setDialog((d) => (d?.kind === "finish" ? null : d));
+    });
+  };
+  /** 예약을 푼 뒤: 원래 자리를 잠깐 알리고, 뒤에 기다리는 예약이 있으면 몇 개가 멈췄는지와 되돌리기를 보인다 */
+  const unreserved = (t: TaskView, q: TaskReservation) => {
+    if (!t.id) return;
+    setFlash(t.id);
+    const behind = waits.behind(t.id);
+    if (!behind || !afterAllApi) return;
+    setUndo(null);
+    setWaitNote({
+      text: `「${t.title}」 예약 풀림 · 뒤에 ${behind}개가 멈춤`,
+      undo: async () => {
+        const now = (await onReload())?.tasks.find((x) => x.id === t.id);
+        if (!now) throw new Error(`「${t.title}」가 목록에 없다`);
+        const at = order.indexOf(t.id!);
+        await reserveTask(project, now, { after: predecessors(q), account: q.account, position: at < 0 ? undefined : at + 1 });
+      },
+    });
   };
   const restore = async (logId: number, title: string) => {
     const r = await edit([{ op: "restore", log_id: logId, list: null }], null);
@@ -568,9 +649,10 @@ export function TasksView({
   const queueAct = (action: QueueOp, t?: TaskView) => {
     if (!board) return;
     setOpError(null);
+    const q = action.op === "cancel" ? board.queue?.find((x) => x.task_id === action.task_id) : undefined;
     void call({ op: "task_queue", project: board.project, action }).then(
       () => {
-        if (action.op === "cancel" && t?.id) setFlash(t.id);
+        if (t && q) unreserved(t, q);
       },
       (e: unknown) => setOpError(e instanceof Error ? e.message : String(e)),
     );
@@ -587,7 +669,20 @@ export function TasksView({
   const startReserve = (t: TaskView, position: number | null) => {
     setCreating(null);
     setPicked({ title: t.title, line: t.line });
-    setReserveReq((r) => ({ seq: (r?.seq ?? 0) + 1, position }));
+    setReserveReq({ position });
+  };
+  const failed = (e: unknown) => setOpError(e instanceof Error ? e.message : String(e));
+  const waitActions: WaitActions = {
+    reserve: (t) => startReserve(t, null),
+    finish: (t) => runFinish(() => finish(t)),
+    resume: (t) => {
+      const thread = threads.find((x) => x.id === t.thread && x.project === project);
+      return thread ? () => setDialog({ kind: "unpark", thread }) : null;
+    },
+    release: (t, q, out) => {
+      setOpError(null);
+      void reserveTask(project, t, { after: predecessors(q).filter((id) => !out.includes(id)), account: q.account }).catch(failed);
+    },
   };
   const reservedItems = (r: Extract<TaskListRow, { kind: "reserved" }>): RowMenuItem[] => {
     const id = r.q.task_id;
@@ -709,6 +804,7 @@ export function TasksView({
     const qid = reserved ? r.q.task_id : null;
     const key = qid ? `q:${qid}` : `t:${t.line}`;
     const menuKey = qid ? `queue:${qid}` : `task:${t.line}`;
+    const waiting = qid ? waits.of.get(qid) : undefined;
     const steps = qid
       ? { up: reservedStep(qid, "up") !== null, down: reservedStep(qid, "down") !== null }
       : r.kind === "active" ? { up: false, down: false }
@@ -726,6 +822,8 @@ export function TasksView({
       stage: t.thread ? stages.get(t.thread) : undefined,
       depth: r.kind === "reserved" || r.kind === "active" ? 0 : r.depth,
       state: taskState(t, groups),
+      stopped: waiting?.causes.length ? (waits.leads.get(qid!) ?? []) : null,
+      onBlocker: pick,
       selected: !(reserved && r.missing) && current?.line === t.line,
       groups,
       canEdit,
@@ -794,7 +892,7 @@ export function TasksView({
             }>
                 {TASK_FILTERS.filter((f) => (f.id !== "reserved" || queueApi) && (f.id !== "parked" || parkApi)).map((f) => (
                   <button key={f.id} type="button" className={`task-chip tasks-filter tasks-filter-${f.id}${filter === f.id ? " is-on" : ""}`} aria-pressed={filter === f.id} data-testid={`tasks-filter-${f.id}`} onClick={() => setFilter(f.id)}>
-                    {f.id === "reserved" && <span className="task-reserved-dot is-small" aria-hidden="true" />}
+                    {f.id === "reserved" && (waits.leads.size > 0 ? <TriangleAlert className="task-wait-stop" role="img" aria-label={`시작 못 함 ${waits.leads.size}`} /> : <span className="task-reserved-dot is-small" aria-hidden="true" />)}
                     {f.label}
                     {model && <span className="tasks-count">{model.counts[f.id]}</span>}
                   </button>
@@ -960,13 +1058,16 @@ export function TasksView({
               repoApi={repoApi}
               queueApi={queueApi}
               afterApi={afterApi}
-              afterAllApi={apiAtLeast(frontApi, [1, 150])}
+              afterAllApi={afterAllApi}
               accountApi={apiAtLeast(frontApi, [1, 164])}
               reviewApi={apiAtLeast(frontApi, [1, 194])}
               autoModeApi={autoModeApi}
               reserveRequest={reserveReq}
+              onReserveRequested={() => setReserveReq(null)}
               onQueueStep={manual ? (t, dir) => t.id && stepReserved(t.id, dir) : undefined}
-              onUnreserved={(t) => t.id && setFlash(t.id)}
+              onUnreserved={unreserved}
+              waits={waits}
+              waitActions={canEdit && afterAllApi ? waitActions : undefined}
               onChangeNotes={changeTaskNotes}
               onOpenAttachment={
                 onOpenAttachment
@@ -997,7 +1098,18 @@ export function TasksView({
           )}
         </div>
       )}
-      {!undo && autoNews[0] && shown && (
+      {waitNote && shown && (
+        <div className="task-undo is-wait" role="status" data-testid="task-wait-note">
+          <span className="task-undo-text">{waitNote.text}</span>
+          <button type="button" className="btn btn-ghost" disabled={finishing} data-testid="task-wait-undo" onClick={() => runFinish(async () => { await waitNote.undo(); setWaitNote(null); })}>
+            되돌리기
+          </button>
+          <button type="button" className="task-undo-close" aria-label="닫기" onClick={() => setWaitNote(null)}>
+            <X aria-hidden="true" />
+          </button>
+        </div>
+      )}
+      {!undo && !waitNote && autoNews[0] && shown && (
         <div className="task-undo task-auto-clean" role="status" data-testid="task-auto-clean" data-log-id={autoNews[0].id}>
           <span className="task-undo-text">
             자동 정리: 「{autoNews[0].title}」{autoNews[0].thread ? `(${autoNews[0].thread} 완료)` : ""}
@@ -1026,7 +1138,7 @@ export function TasksView({
       )}
       {undo && shown && (
         <div className="task-undo" role="status" data-testid="task-undo">
-          <span className="task-undo-text">「{undo.title}」를 지웠다</span>
+          <span className="task-undo-text">「{undo.title}」를 지웠다{undo.behind > 0 && ` · 뒤에 ${undo.behind}개가 멈춤`}</span>
           <button type="button" className="btn btn-ghost" data-testid="task-undo-restore" onClick={() => void restore(undo.logId, undo.title).catch((e: unknown) => setOpError(e instanceof Error ? e.message : String(e)))}>
             되살리기
           </button>
@@ -1096,6 +1208,11 @@ export function TasksView({
           }}
         />
       )}
+      {dialog?.kind === "finish" && (
+        <FinishDialog waiters={waitersOf(dialog.task)} busy={finishing} onClose={() => setDialog(null)}
+          onFinish={() => runFinish(() => finish(dialog.task))} onDelete={() => runFinish(() => drop(dialog.task))} />
+      )}
+      {dialog?.kind === "unpark" && <UnparkDialog t={dialog.thread} onClose={() => setDialog(null)} />}
       {dialog?.kind === "raw" && board && (
         <RawEditor
           text={board.text}
@@ -1146,6 +1263,10 @@ type RowProps = {
   stage?: ThreadStage;
   depth: number;
   state: TaskState;
+  /** 앞 할 일에서 막힌 예약: 이 줄이 알리는 까닭(다른 줄이 알리면 비었다). 막히지 않았으면 null */
+  stopped: WaitCause[] | null;
+  /** 막은 할 일 칩을 눌렀다 */
+  onBlocker: (t: TaskView) => void;
   selected: boolean;
   groups: ThreadGroups;
   canEdit: boolean;
@@ -1169,16 +1290,18 @@ type RowProps = {
 };
 
 /** 한 목록의 행: 예약은 숫자·까닭 글 없이 보라 표지(확인 필요는 노랑)만, 하위만 예약했으면 상위 경로를 붙인다. 일반 행은 상태 아이콘 */
-function TaskRow({ t, row, compact, stage, depth, state, selected, groups, canEdit, ordering, steps, onStep, draggable, dragging, drop, flash, menuOpen, onPick, onThread, onMenu, onDragStart, onDragEnd, onDragOver, onDrop }: RowProps) {
+function TaskRow({ t, row, compact, stage, depth, state, stopped, onBlocker, selected, groups, canEdit, ordering, steps, onStep, draggable, dragging, drop, flash, menuOpen, onPick, onThread, onMenu, onDragStart, onDragEnd, onDragOver, onDrop }: RowProps) {
   const attachments = attachmentsOf(t.notes.join("\n")).length;
   const reserved = row.kind === "reserved";
   const check = reserved && row.q.state === "check";
+  const lead = !!stopped?.length;
+  const notes = compact && withoutAttachments(t.notes.join("\n")) !== "" ? <span className="task-notes-mobile" role="img" aria-label="메모 있음" title="메모 있음">≡</span> : null;
   const crumb = row.kind === "reserved" || row.kind === "active" ? row.crumb : null;
   // 상위 thread가 함께 맡은 하위: 흐린 진행 중 표지와 그 thread 칩
   const heir = row.kind === "under" || row.kind === "task" ? row.heir : null;
   return (
     <li
-      className={`task-row is-${state}${reserved ? " is-reserved" : ""}${row.kind === "under" ? " is-under" : ""}${row.kind === "active" ? " is-active" : ""}${heir ? " is-heir" : ""}${selected ? " is-selected" : ""}${t.done ? " is-done" : ""}${dragging ? " is-dragging" : ""}${drop ? ` is-drop-${drop}` : ""}${flash ? " is-flash" : ""}`}
+      className={`task-row is-${state}${reserved ? " is-reserved" : ""}${lead ? " is-stopped" : ""}${row.kind === "under" ? " is-under" : ""}${row.kind === "active" ? " is-active" : ""}${heir ? " is-heir" : ""}${selected ? " is-selected" : ""}${t.done ? " is-done" : ""}${dragging ? " is-dragging" : ""}${drop ? ` is-drop-${drop}` : ""}${flash ? " is-flash" : ""}`}
       style={{ "--task-depth": depth } as CSSProperties}
       data-task-state={state}
       data-kind={row.kind}
@@ -1206,15 +1329,16 @@ function TaskRow({ t, row, compact, stage, depth, state, selected, groups, canEd
           onStep(e.key === "ArrowUp" ? "up" : "down");
         }}
       >
-        {reserved ? <span className={`task-reserved-dot${check ? " is-check" : ""}`} role="img" aria-label={check ? "예약 · 확인 필요" : "예약됨"} title={check ? "예약 · 확인 필요(상세에 까닭)" : "예약됨 · 자리 나면 시작"} /> : heir ? <CircleDot className="task-state is-run is-heir" aria-hidden="true" /> : <StateIcon state={state} />}
+        {stopped ? <WaitMark lead={lead} /> : reserved ? <span className={`task-reserved-dot${check ? " is-check" : ""}`} role="img" aria-label={check ? "예약 · 확인 필요" : "예약됨"} title={check ? "예약 · 확인 필요(상세에 까닭)" : "예약됨 · 자리 나면 시작"} /> : heir ? <CircleDot className="task-state is-run is-heir" aria-hidden="true" /> : <StateIcon state={state} />}
         <span className="task-id-cell">{t.short_id && <ListId id={t.short_id} testId="task-short-id" />}</span>
         <span className="task-title" title={t.title}>
-          <span className="sr-only">{reserved ? (check ? "예약 · 확인 필요" : "예약") : heir ? "상위에서 진행 중" : TASK_STATE_LABEL[state]}: </span>
+          <span className="sr-only">{stopped ? "예약" : reserved ? (check ? "예약 · 확인 필요" : "예약") : heir ? "상위에서 진행 중" : TASK_STATE_LABEL[state]}: </span>
           {crumb && <span className="task-crumb" data-testid="task-crumb">{crumb.short_id ?? ""} {crumb.title} › </span>}
           {t.title}
         </span>
-        {compact && withoutAttachments(t.notes.join("\n")) !== "" && <span className="task-notes-mobile" role="img" aria-label="메모 있음" title="메모 있음">≡</span>}
+        {!lead && notes}
       </button>
+      {lead && <span className="task-wait-cell"><WaitChip causes={stopped} onPick={onBlocker} />{notes}</span>}
       <div className="task-row-chips">
         <span className="task-stage-chips"><ThreadStageBadge stage={stage} /><ThreadAutoModeBadge on={t.auto_mode} /></span>
         {reserved && row.missing && <span className="task-chip task-problem">연결된 할 일 없음</span>}

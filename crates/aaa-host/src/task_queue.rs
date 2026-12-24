@@ -44,6 +44,12 @@ pub(crate) fn identify(text: &str) -> Result<String, ErrorBody> {
     }
     Ok(out)
 }
+/// 앞 할 일이 완료 없이 지워진 예약의 까닭 끝말. 되살리거나 끝내면 다시 판정한다.
+const AFTER_MISSING: &str = "이 활성 목록과 완료 보관에 없다 · 예약 갱신 필요";
+fn judged(r: &TaskReservation) -> bool {
+    r.state == S::Queued || (r.state == S::Check && r.reason.ends_with(AFTER_MISSING))
+}
+
 fn at(t: &TaskView) -> TaskAnchor {
     TaskAnchor { list: t.list.clone(), title: t.title.clone(), block_sha256: t.block_sha256.clone(), line: t.line }
 }
@@ -1083,8 +1089,7 @@ impl Host {
         if rows.is_empty() {
             return Ok(());
         }
-        let owners =
-            if rows.iter().any(|r| r.state == S::Queued) { self.assignable(project).await } else { Vec::new() };
+        let owners = if rows.iter().any(judged) { self.assignable(project).await } else { Vec::new() };
         // 앞 예약이 한도 부족으로 멈춘 머신은 같은 순회의 뒤 예약이 추월하지 못하게 잠근다.
         // 다른 여유 머신을 쓰는 예약은 그대로 진행한다.
         let mut exhausted_machines: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -1141,7 +1146,8 @@ impl Host {
                 }
                 continue;
             }
-            if row.state != S::Queued {
+            // 지워진 앞 할 일은 되살릴 수 있다. 그 까닭의 확인 필요만 다시 판정하고, 나머지는 예약 갱신을 기다린다.
+            if !judged(&row) {
                 continue;
             }
             let tasks = self.task_list_cached(project, &mut listed)?;
@@ -1177,7 +1183,7 @@ impl Host {
                     project,
                     &row.task_id,
                     S::Check,
-                    &format!("앞 할 일 {}이 활성 목록과 완료 보관에 없다 · 예약 갱신 필요", missing.join(", ")),
+                    &format!("앞 할 일 {}{AFTER_MISSING}", missing.join(", ")),
                 )?;
                 continue;
             }
@@ -1189,6 +1195,9 @@ impl Host {
                     &format!("앞 할 일 {} 완료 대기", waiting.join(", ")),
                 )?;
                 continue;
+            }
+            if row.state == S::Check {
+                self.queue_status(project, &row.task_id, S::Queued, "자리 대기")?;
             }
             if !self.known_profiles(project).contains(&row.profile) {
                 self.queue_status(project, &row.task_id, S::Check, "알려지지 않은 모델")?;

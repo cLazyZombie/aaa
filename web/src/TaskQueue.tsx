@@ -9,10 +9,21 @@ import { call } from "./api";
 import type { AccountView, QueueOp, QueueState, TaskBoard, TaskReservation, TaskView, ThreadStartPreview } from "./gen/proto";
 import { queueWhy, unreserveHome } from "./tasksModel";
 import { ThreadAutoModeCheck, setThreadAutoMode } from "./ThreadAutoMode";
+import { CalmSteps, ReserveNotes, WaitStatus, type WaitActions } from "./TaskWaits";
+import { waitStateWord, type TaskWaits } from "./waitsModel.ts";
 const words: Record<QueueState, string> = { queued: "예약됨 · 자리 나면 시작", check: "예약 · 확인 필요", starting: "시작 중", running: "진행", finished: "resolve 완료", cancelled: "예약 풀림" };
 
 /** 목록이 연 예약(끌어 놓기·⋯ 「자리 나면 시작 예약」): 내용 확인을 바로 열고, 예약한 뒤 그 차례(host 순번, 없으면 맨 뒤)로 옮긴다 */
-export type ReserveRequest = { seq: number; position: number | null };
+export type ReserveRequest = { position: number | null };
+
+/** 확인 창 없이 지금 할 일 그대로 예약한다(함께 예약·되돌리기·그만 기다리기). `position`이 있으면 그 차례로 옮긴다 */
+export async function reserveTask(project: string, task: TaskView, o: { after: string[]; account?: string; position?: number }): Promise<void> {
+  const name = task.short_id ?? task.title;
+  const p = await call({ op: "thread_start_preview", project, from_task: name, task_block: task.block_sha256, omit_task: true });
+  if (p.kind !== "thread_start_preview") throw new Error(`예상하지 못한 응답: ${p.kind}`);
+  await call({ op: "task_queue", project, action: { op: "reserve", task: name, block: p.task_block, profile: p.profile, profile_revision: p.profile_revision, account: o.account, after_all: o.after } });
+  if (o.position !== undefined && task.id) await call({ op: "task_queue", project, action: { op: "move", task_id: task.id, position: o.position } });
+}
 
 export interface Queue {
   q: TaskReservation | undefined;
@@ -30,6 +41,9 @@ export interface Queue {
   setAccount: (account: string) => void;
   after: string[];
   setAfter: (after: string[]) => void;
+  /** 함께 예약할 앞 할 일(예약 안 된 것, 처음은 비어 있다) */
+  also: string[];
+  setAlso: (also: string[]) => void;
   /** 예약 확인의 auto mode 칸(처음은 할 일의 지금 값). 예약할 때 바뀌었으면 먼저 저장한다 */
   autoMode: boolean;
   setAutoMode: (on: boolean) => void;
@@ -40,7 +54,7 @@ export interface Queue {
 }
 
 /** 한 task의 예약 상태와 조작. task가 없으면(새 task) 아무것도 하지 않는다 */
-export function useQueue({ task, board, canEdit, afterApi, afterAllApi, accountApi, autoModeApi, request, onUnreserved }: {
+export function useQueue({ task, board, canEdit, afterApi, afterAllApi, accountApi, autoModeApi, request, onRequested, onUnreserved }: {
   task: TaskView | null;
   board: TaskBoard;
   canEdit: boolean;
@@ -51,8 +65,10 @@ export function useQueue({ task, board, canEdit, afterApi, afterAllApi, accountA
   /** host가 할 일·thread별 auto mode를 안다(FRONT_API 1.201) */
   autoModeApi?: boolean;
   request?: ReserveRequest | null;
-  /** 예약을 풀었다(목록이 원래 자리에서 잠깐 알린다) */
-  onUnreserved?: (t: TaskView) => void;
+  /** 요청을 받았다: 목록이 지워 다음에 연 할 일에서 다시 열리지 않게 한다 */
+  onRequested?: () => void;
+  /** 예약을 풀었다(목록이 원래 자리에서 잠깐 알리고, 뒤에 기다리는 예약이 있으면 되돌리기를 보인다) */
+  onUnreserved?: (t: TaskView, q: TaskReservation) => void;
 }): Queue {
   const [preview, setPreview] = useState<ThreadStartPreview | null>(null);
   const [position, setPosition] = useState<number | null>(null);
@@ -64,6 +80,7 @@ export function useQueue({ task, board, canEdit, afterApi, afterAllApi, accountA
   const [account, setAccount] = useState("");
   const [accounts, setAccounts] = useState<AccountView[]>([]);
   const [after, setAfter] = useState<string[]>([]);
+  const [also, setAlso] = useState<string[]>([]);
   const [autoMode, setMode] = useState(false);
   async function action(action: QueueOp) {
     if (busy || !task) return;
@@ -71,7 +88,7 @@ export function useQueue({ task, board, canEdit, afterApi, afterAllApi, accountA
     try {
       await call({ op: "task_queue", project: board.project, action });
       setPreview(null);
-      if (action.op === "cancel") onUnreserved?.(task);
+      if (action.op === "cancel" && q) onUnreserved?.(task, q);
     }
     catch (e) { setError(String(e)); }
     finally { setBusy(false); }
@@ -88,7 +105,7 @@ export function useQueue({ task, board, canEdit, afterApi, afterAllApi, accountA
         setAccounts(list.accounts.filter((a) => a.harness === resolved.profile.harness));
         setAccount(pending ? q?.account ?? "" : "");
       }
-      if (r.kind === "thread_start_preview") { setAfter(pending ? (q?.after_all ?? (q?.after ? [q.after] : [])) : []); setMode(!!task.auto_mode); setPreview(r); }
+      if (r.kind === "thread_start_preview") { setAfter(pending ? (q?.after_all ?? (q?.after ? [q.after] : [])) : []); setAlso([]); setMode(!!task.auto_mode); setPreview(r); }
     } catch (e) { setError(String(e)); } finally { setBusy(false); }
   }
   async function reserve() {
@@ -96,6 +113,13 @@ export function useQueue({ task, board, canEdit, afterApi, afterAllApi, accountA
     setBusy(true); setError("");
     try {
       const p = preview;
+      // 앞 할 일부터 예약한다: 여기서 막히면 이 할 일은 아직 예약하지 않았다
+      for (const id of also) {
+        const t = board.tasks.find((x) => x.id === id);
+        if (!t || board.queue?.some((x) => x.task_id === id && ["queued", "check", "starting", "running"].includes(x.state))) continue;
+        try { await reserveTask(board.project, t, { after: [] }); }
+        catch (e) { throw new Error(`「${t.title}」 예약: ${e instanceof Error ? e.message : String(e)}`); }
+      }
       if (autoModeApi && autoMode !== !!task.auto_mode) await setThreadAutoMode(board.project, task.short_id ?? task.title, autoMode);
       const r = await call({ op: "task_queue", project: board.project, action: { op: "reserve", task: task.short_id ?? task.title, block: p.task_block, profile: p.profile, profile_revision: p.profile_revision, ...(accountApi ? { account: account || undefined } : {}), ...(afterAllApi ? { after_all: after } : afterApi && after.length ? { after: after[0] } : {}) } });
       // 예약은 맨 뒤에 붙는다. 끌어 놓은 자리가 있으면 그 차례로 옮긴다
@@ -106,10 +130,11 @@ export function useQueue({ task, board, canEdit, afterApi, afterAllApi, accountA
     } catch (e) { setError(String(e)); } finally { setBusy(false); }
   }
   // 목록이 연 예약: 같은 요청은 한 번만
-  const asked = useRef(0);
+  const asked = useRef<ReserveRequest | null>(null);
   useEffect(() => {
-    if (!request || request.seq === asked.current || !canEdit) return;
-    asked.current = request.seq;
+    if (!request || request === asked.current || !canEdit) return;
+    asked.current = request;
+    onRequested?.();
     void inspect(request.position);
   }, [request, canEdit]); // eslint-disable-line react-hooks/exhaustive-deps
   return {
@@ -124,7 +149,9 @@ export function useQueue({ task, board, canEdit, afterApi, afterAllApi, accountA
     accounts,
     setAccount,
     after,
-    setAfter,
+    setAfter: (ids) => { setAfter(ids); setAlso([]); },
+    also,
+    setAlso,
     autoMode,
     setAutoMode: setMode,
     inspect: () => void inspect(null),
@@ -134,15 +161,19 @@ export function useQueue({ task, board, canEdit, afterApi, afterAllApi, accountA
   };
 }
 
-/** 예약 상태(본문 위): 상태 글·모델/머신·앞 할 일, 특별한 까닭, 풀면 돌아갈 자리 */
-export function QueueStatus({ task, board, queue }: { task: TaskView; board: TaskBoard; queue: Queue }) {
+/** 예약 상태(본문 위): 상태 글과 앞뒤 차례, 막혔으면 까닭과 단추, 모델/머신, 특별한 까닭, 풀면 돌아갈 자리 */
+export function QueueStatus({ task, board, queue, waits, actions, busy = false, onPick }: { task: TaskView; board: TaskBoard; queue: Queue; waits: TaskWaits; actions?: WaitActions; busy?: boolean; onPick: (t: TaskView) => void }) {
   const { q, pending } = queue;
   if (!q) return null;
-  const why = pending ? queueWhy(q) : null;
-  const afterWait = q.state === "queued" && (!!q.after_all?.length || !!q.after) && q.reason.startsWith("앞 할 일");
-  return <section className={`task-queue-controls${pending ? " is-reserved" : ""}`} data-testid="task-queue-controls" data-state={q.state}>
-    <p className="task-queue-status" data-testid="task-queue-status">{pending && <span className={`task-reserved-dot${q.state === "check" ? " is-check" : ""}`} aria-hidden="true" />}<ThreadStageBadge stage={q.stage} /><span className="task-queue-word">{afterWait ? "예약됨 · 앞 할 일 완료 뒤 시작" : words[q.state]}</span>{q.thread && ` · ${q.thread}`}</p>
-    <p className="task-queue-meta">{q.profile} {q.model} · effort {q.effort || "기본"} · 계정 {q.account ?? "자동"} · 머신 {q.machine ?? "자동"}{(q.after_all?.length || q.after) && <span data-testid="task-queue-after"> · {(q.after_all_short_ids ?? q.after_all ?? [q.after_short_id ?? q.after]).join(", ")} 완료 뒤 시작</span>}</p>
+  const waiting = pending ? waits.of.get(q.task_id) : undefined;
+  const stuck = !!waiting?.causes.length;
+  const afterWait = q.state === "queued" && !stuck && !!waiting?.calm.length;
+  // 앞 할 일을 기다리는 것은 차례로 보인다. 머신 연결 대기처럼 다른 까닭만 글로 적는다
+  const why = pending && !stuck && !q.reason.startsWith("앞 할 일") ? queueWhy(q) : null;
+  return <section className={`task-queue-controls${pending ? " is-reserved" : ""}${waiting ? " task-wait" : ""}`} data-testid="task-queue-controls" data-state={q.state}>
+    {stuck ? <WaitStatus t={task} q={q} board={board} waits={waits} waiting={waiting!} actions={actions} busy={busy || queue.busy} onPick={onPick} /> : <p className="task-queue-status" data-testid="task-queue-status">{pending && <span className={`task-reserved-dot${q.state === "check" ? " is-check" : ""}`} aria-hidden="true" />}<ThreadStageBadge stage={q.stage} /><span className="task-queue-word">{afterWait ? "예약됨 · 앞 할 일이 끝나면 저절로 시작" : words[q.state]}</span>{q.thread && ` · ${q.thread}`}</p>}
+    {afterWait && <CalmSteps t={task} waits={waits} waiting={waiting!} onPick={onPick} />}
+    <p className="task-queue-meta">{q.profile} {q.model} · effort {q.effort || "기본"} · 계정 {q.account ?? "자동"} · 머신 {q.machine ?? "자동"}</p>
     {pending && q.approved_block === task.block_sha256 && q.content_refreshed_ms !== undefined && <p className="task-queue-meta" data-testid="task-queue-content-refresh">내용 바뀜 (자동 갱신)</p>}
     {why && <div className="task-queue-why" role="note" data-testid="task-queue-why"><b>기다리는 까닭: {why}</b></div>}
     {pending && <p className="task-queue-home" data-testid="task-queue-home">풀면 돌아갈 자리: {unreserveHome(board, task)}</p>}
@@ -150,7 +181,7 @@ export function QueueStatus({ task, board, queue }: { task: TaskView; board: Tas
 }
 
 /** 예약 확인(상세 아래 고정 줄 자리): 모델·머신·저장소 한 줄, 앞 할 일, 예약·취소 */
-export function ReservePanel({ task, board, afterApi, afterAllApi, accountApi, autoModeApi, queue }: { task: TaskView; board: TaskBoard; afterApi?: boolean; afterAllApi?: boolean; accountApi?: boolean; autoModeApi?: boolean; queue: Queue }) {
+export function ReservePanel({ task, board, afterApi, afterAllApi, accountApi, autoModeApi, queue, waits }: { task: TaskView; board: TaskBoard; afterApi?: boolean; afterAllApi?: boolean; accountApi?: boolean; autoModeApi?: boolean; queue: Queue; waits: TaskWaits }) {
   const { preview, position, busy, after, q } = queue;
   if (!preview) return null;
   const choices = board.tasks.filter((t) => t.id && t.id !== task.id && !t.done);
@@ -175,7 +206,8 @@ export function ReservePanel({ task, board, afterApi, afterAllApi, accountApi, a
       </label>)}
       {choices.map((t) => <label key={t.id}>
         <input type="checkbox" checked={after.includes(t.id!)} onChange={(e) => queue.setAfter(e.target.checked ? [...after, t.id!] : after.filter((id) => id !== t.id))} />
-        {t.short_id ? `${t.short_id} · ` : ""}{t.title}
+        <span>{t.short_id ? `${t.short_id} · ` : ""}{t.title}</span>
+        {(() => { const s = waitStateWord(waits.state(t), t); return <span className={`task-wait-word${s.need ? " is-need" : ""}`} aria-hidden="true">{s.word}</span>; })()}
       </label>)}
       {!choices.length && !after.length && <span>앞 할 일 없음</span>}
     </fieldset> : afterApi && <label className="task-reserve-after"><span>앞 할 일</span>
@@ -185,6 +217,7 @@ export function ReservePanel({ task, board, afterApi, afterAllApi, accountApi, a
         {choices.map((t) => <option key={t.id} value={t.id!}>{t.short_id ? `${t.short_id} · ` : ""}{t.title}</option>)}
       </select>
     </label>}
+    {afterAllApi && after.length > 0 && <ReserveNotes task={task} waits={waits} queue={queue} />}
     {autoModeApi && <ThreadAutoModeCheck checked={queue.autoMode} disabled={busy} onChange={queue.setAutoMode} testid="task-reserve-auto-mode" />}
     {!ready && <p className="task-reserve-need" role="alert">먼저 메모와 저장소(또는 작업 폴더)를 저장한다.</p>}
     <div className="task-detail-actions">

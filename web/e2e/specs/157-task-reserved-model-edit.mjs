@@ -11,10 +11,10 @@ fs.writeFileSync(config, fs.readFileSync(config, "utf8")
   + `\n[profiles.fake-claude]\nagent = "claude"\ncommand = ["/bin/sh", "${root}/fake.sh"]\n`
   + `\n[profiles.fake-claude2]\nagent = "claude"\ncommand = ["/bin/sh", "${root}/fake.sh"]\n`);
 
-const status = () => document.querySelector('[data-testid="task-queue-status"]')?.textContent ?? "";
 const reserved = (want) => {
   const meta = document.querySelector(".task-queue-meta")?.textContent ?? "";
-  return (document.querySelector('[data-testid="task-queue-status"]')?.textContent ?? "").includes("예약됨") && meta.startsWith(`${want} `);
+  // 앞 일은 예약하지 않아 상태 글은 「시작 못 함」이다. 예약이 그대로인지는 host 상태로 본다
+  return document.querySelector('[data-testid="task-queue-controls"]')?.dataset.state === "queued" && meta.startsWith(`${want} `);
 };
 
 export default async function () {
