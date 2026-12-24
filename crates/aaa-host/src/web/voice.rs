@@ -92,30 +92,37 @@ async fn refused(host: &Arc<Host>, h: &HeaderMap, peer: Option<Extension<Connect
         tracing::warn!(code = "unauthorized", "음성 API 거절");
         return Some(refuse(StatusCode::UNAUTHORIZED, "unauthorized", "토큰이 없거나 틀렸거나 버린 것이다"));
     }
-    let why = judged(host, peer).await.err()?;
+    let (_, why) = judged(host, peer, false).await.err()?;
     host.db.audit("voice", "voice_refused", why);
     deny("aaa_process", why)
 }
 
-/// 연결한 프로세스가 aaa 밖인가
-async fn judged(host: &Arc<Host>, peer: SocketAddr) -> Result<(), &'static str> {
-    let SocketAddr::V4(peer) = peer else { return Err("부른 프로세스를 찾지 못했다") };
+/// 연결한 프로세스가 aaa 밖인가. 아니면 (그 프로세스를 찾았는가, 까닭)
+async fn judged(host: &Arc<Host>, peer: SocketAddr, browser: bool) -> Result<(), (bool, &'static str)> {
+    let SocketAddr::V4(peer) = peer else { return Err((false, "부른 프로세스를 찾지 못했다")) };
     let (caller, port) = (host.clone(), host.web_port());
-    tokio::task::spawn_blocking(move || caller.voice_caller(&aaa_common::tcp_peer::holders(peer, port)))
-        .await
-        .unwrap_or(Err("부른 프로세스를 확인하지 못했다"))
+    tokio::task::spawn_blocking(move || {
+        let holders = aaa_common::tcp_peer::holders(peer, port);
+        caller.voice_caller(&holders, browser).map_err(|why| (!holders.is_empty(), why))
+    })
+    .await
+    .unwrap_or(Err((true, "부른 프로세스를 확인하지 못했다")))
 }
 
-/// 이 Mac의 화면에서 음성을 켜는 요청: 브라우저의 프로세스가 aaa 밖이어야 한다
-pub(super) async fn person(host: &Arc<Host>, peer: Option<Peer>) -> Result<(), ErrorBody> {
+/// 음성을 켜는 요청을 보낸 프로세스가 aaa 밖인가. `passkey`는 공개 주소의 승인이다: tailscale이 다른 사용자로 돌면 연결한
+/// 프로세스가 보이지 않으므로 찾은 것만 가른다(이 Mac의 자동화가 전달 머리를 흉내 내 직접 부르면 보인다)
+pub(super) async fn person(host: &Arc<Host>, peer: Option<Peer>, passkey: bool) -> Result<(), ErrorBody> {
     let judged = match peer {
-        Some(Peer(peer)) => judged(host, peer).await,
-        None => Err("부른 프로세스를 찾지 못했다"),
+        Some(Peer(peer)) => judged(host, peer, true).await,
+        None => Err((false, "부른 프로세스를 찾지 못했다")),
     };
-    judged.map_err(|why| {
-        host.db.audit("voice", "voice_refused", why);
-        crate::err(ErrorCode::Forbidden, format!("음성 API를 켜지 않았다: {why}"))
-    })
+    match judged {
+        Err((found, why)) if found || !passkey => {
+            host.db.audit("voice", "voice_refused", why);
+            Err(crate::err(ErrorCode::Forbidden, format!("음성 API를 켜지 않았다: {why}")))
+        }
+        _ => Ok(()),
+    }
 }
 
 async fn health(

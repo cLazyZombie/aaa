@@ -56,7 +56,7 @@ impl crate::Host {
     /// - host·agent와 그 자손(자동화 명령)은 CLI에서는 밖이지만 여기서는 aaa다.
     /// - host와 agent를 OS 감독자가 따로 띄웠으면(launchd·systemd) 그 작업 묶음도 본다: 부모를 끊고 달아난 자동화·thread의
     ///   프로세스에 묶음이 남는다. 한 터미널에서 띄운 개발 실행은 묶음이 같아 가를 수 없으므로 앞의 판정만 쓴다.
-    pub(crate) fn voice_caller(&self, holders: &[u32]) -> Result<(), &'static str> {
+    pub(crate) fn voice_caller(&self, holders: &[u32], browser: bool) -> Result<(), &'static str> {
         let me = std::process::id();
         let (panes, agents) = {
             let i = self.inner.lock().unwrap();
@@ -85,7 +85,7 @@ impl crate::Host {
             jobs = self.remember_jobs(jobs)?;
         }
         for pid in holders {
-            outside(*pid, &panes, &own, &jobs)?;
+            outside(*pid, &panes, &own, &jobs, browser)?;
         }
         Ok(())
     }
@@ -145,7 +145,9 @@ fn supervised_jobs(host: u32, agents: &[u32], panes: &[(String, u32)]) -> Result
     Ok(jobs)
 }
 
-fn outside(pid: u32, panes: &[(String, u32)], own: &[u32], jobs: &[String]) -> Result<(), &'static str> {
+/// `browser`: 음성을 켜는 화면의 연결. Safari는 launchd가 따로 띄운 세션 머리(WebKit Networking)가 연결을 열어 떼어 낸 프로세스와
+/// 같아 보인다. 작업 묶음이 aaa와 다르다고 확인될 때만 받는다
+fn outside(pid: u32, panes: &[(String, u32)], own: &[u32], jobs: &[String], browser: bool) -> Result<(), &'static str> {
     const INSIDE: &str = "aaa가 띄운 프로세스에서는 부를 수 없다";
     #[cfg(unix)]
     if process::uid(pid).is_none() || process::uid(pid) != process::uid(std::process::id()) {
@@ -153,7 +155,7 @@ fn outside(pid: u32, panes: &[(String, u32)], own: &[u32], jobs: &[String]) -> R
     }
     match judge(pid, panes, &[]) {
         Caller::Pane(_) => return Err(INSIDE),
-        Caller::Detached if !from_app(pid) => return Err(INSIDE),
+        Caller::Detached if !from_app(pid) && !(browser && !jobs.is_empty()) => return Err(INSIDE),
         _ => {}
     }
     if own.contains(&pid) || process::ancestors(pid).iter().any(|p| own.contains(p)) {
@@ -218,12 +220,12 @@ mod tests {
         let sid = process::session(pid).unwrap();
         let plain = judge(pid, &[], &[]);
         assert_eq!(judge(pid, &[], &[sid]), Caller::Outside, "CLI는 자동화 명령을 밖으로 본다");
-        assert!(outside(pid, &[], &[me], &[]).is_err(), "agent의 자손");
-        assert!(outside(pid, &[], &[pid], &[]).is_err(), "agent 자신");
-        assert!(outside(pid, &[("p".into(), me)], &[], &[]).is_err(), "pane의 자손");
+        assert!(outside(pid, &[], &[me], &[], false).is_err(), "agent의 자손");
+        assert!(outside(pid, &[], &[pid], &[], false).is_err(), "agent 자신");
+        assert!(outside(pid, &[("p".into(), me)], &[], &[], false).is_err(), "pane의 자손");
         if plain == Caller::Outside {
-            assert_eq!(outside(pid, &[], &[], &[]), Ok(()));
-            assert_eq!(outside(pid, &[], &[], &["다른 묶음".into()]), Ok(()));
+            assert_eq!(outside(pid, &[], &[], &[], false), Ok(()));
+            assert_eq!(outside(pid, &[], &[], &["다른 묶음".into()], false), Ok(()));
         }
         // Codex처럼 앱이 새 세션으로 띄운 명령: 앱까지 이어질 때만 밖이다
         use std::os::unix::process::CommandExt;
@@ -234,12 +236,36 @@ mod tests {
         }
         let mut leader = leader.arg("30").spawn().unwrap();
         assert_eq!(judge(leader.id(), &[], &[]), Caller::Detached);
-        assert_eq!(outside(leader.id(), &[], &[], &[]).is_ok(), from_app(leader.id()));
-        assert!(outside(leader.id(), &[], &[me], &[]).is_err(), "자동화가 새 세션으로 띄운 것");
+        assert_eq!(outside(leader.id(), &[], &[], &[], false).is_ok(), from_app(leader.id()));
+        assert!(outside(leader.id(), &[], &[me], &[], false).is_err(), "자동화가 새 세션으로 띄운 것");
+        // 부모가 끝나 launchd에 붙은 세션 머리: Safari의 연결 프로세스 꼴이다. 켜는 화면은 남의 묶음일 때만 받는다
+        let mut top = Command::new("sh");
+        top.args(["-c", "echo $$; exec sleep 30 >/dev/null 2>&1"]).stdin(Stdio::null()).stdout(Stdio::piped());
+        // SAFETY: fork 뒤 async-signal-safe한 fork·_exit·setsid만 부른다. 부모는 바로 끝나고 자식이 새 세션으로 남는다
+        unsafe {
+            top.pre_exec(|| match libc::fork() {
+                0 if libc::setsid() >= 0 => Ok(()),
+                n if n > 0 => libc::_exit(0),
+                _ => Err(std::io::Error::last_os_error()),
+            });
+        }
+        let mut top = top.spawn().unwrap();
+        let mut line = String::new();
+        BufReader::new(top.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        top.wait().unwrap();
+        let orphan: u32 = line.trim().parse().unwrap();
+        assert_eq!(judge(orphan, &[], &[]), Caller::Detached);
+        let job = aaa_common::tcp_peer::job(orphan).unwrap();
+        assert!(outside(orphan, &[], &[], &["다른 묶음".into()], false).is_err(), "말은 받지 않는다");
+        assert_eq!(outside(orphan, &[], &[], &["다른 묶음".into()], true), Ok(()));
+        assert!(outside(orphan, &[], &[], &[job], true).is_err(), "aaa 묶음에서 달아난 것");
+        assert!(outside(orphan, &[], &[], &[], true).is_err(), "묶음을 모르는 개발 실행");
+        // SAFETY: 위에서 띄운 sleep의 pid다
+        unsafe { libc::kill(orphan as i32, libc::SIGKILL) };
         leader.kill().unwrap();
         leader.wait().unwrap();
         if let Some(job) = aaa_common::tcp_peer::job(pid) {
-            assert!(outside(pid, &[], &[], &[job]).is_err(), "aaa 묶음에 남은 프로세스");
+            assert!(outside(pid, &[], &[], &[job], false).is_err(), "aaa 묶음에 남은 프로세스");
         }
         assert_eq!(supervised_jobs(me, &[pid], &[]), Ok(vec![]), "묶음이 같은 개발 실행은 묶음으로 가르지 않는다");
         assert!(supervised_jobs(me, &[u32::MAX - 1], &[]).is_err(), "묶음을 모르는 agent");

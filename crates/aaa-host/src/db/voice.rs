@@ -100,7 +100,8 @@ impl Db {
     ) -> Result<()> {
         let c = self.conn.lock().unwrap();
         c.execute(
-            "UPDATE voice_requests SET state=?2,answer=?3,thread=COALESCE(?4,thread),updated_ms=?5,heard=0 WHERE id=?1",
+            "UPDATE voice_requests SET state=?2,answer=?3,thread=COALESCE(?4,thread),updated_ms=?5,
+             heard=CASE heard WHEN 2 THEN 2 ELSE 0 END WHERE id=?1",
             params![id, state, answer, thread, now],
         )?;
         Ok(())
@@ -110,28 +111,51 @@ impl Db {
     pub(crate) fn voice_heard(&self, id: &str, updated: u64) -> Result<()> {
         let c = self.conn.lock().unwrap();
         c.execute(
-            "UPDATE voice_requests SET heard=1 WHERE id=?1 AND state='needs_user' AND updated_ms=?2",
+            "UPDATE voice_requests SET heard=1 WHERE id=?1 AND state='needs_user' AND updated_ms=?2 AND heard=0",
             params![id, updated],
         )?;
         Ok(())
     }
 
-    /// 읽어 간 뒤 아직 다음 말이 없던 되읽기(새것부터)
-    pub(crate) fn voice_awaiting(&self, project: &str) -> Result<Vec<String>> {
+    /// 읽어 간 뒤 아직 다음 말이 없던 되읽기와 그 글을 적은 때(새것부터)
+    pub(crate) fn voice_awaiting(&self, project: &str) -> Result<Vec<(String, u64)>> {
         let c = self.conn.lock().unwrap();
         let mut q = c.prepare(
-            "SELECT id FROM voice_requests WHERE project=?1 AND state='needs_user' AND heard=1 ORDER BY updated_ms DESC",
+            "SELECT id,updated_ms FROM voice_requests WHERE project=?1 AND state='needs_user' AND heard=1
+             ORDER BY updated_ms DESC",
         )?;
-        Ok(q.query_map([project], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+        Ok(q.query_map([project], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// 다음 말이 갔다: 그 뒤의 말은 앞 되읽기의 확인이 아니다
-    pub(crate) fn voice_spent(&self, ids: &[String]) -> Result<()> {
+    /// 다음 말에 확인 표시로 쓴다(`heard=2`). 다시 읽어도 되살아나지 않는다. 그 사이 글이 바뀌었거나 이미 쓴 것은 빠진다
+    pub(crate) fn voice_spend(&self, asked: Vec<(String, u64)>) -> Result<Vec<String>> {
+        let c = self.conn.lock().unwrap();
+        let mut spent = Vec::new();
+        for (id, updated) in asked {
+            let hit = c.execute(
+                "UPDATE voice_requests SET heard=2 WHERE id=?1 AND state='needs_user' AND heard=1 AND updated_ms=?2",
+                params![id, updated],
+            )?;
+            if hit == 1 {
+                spent.push(id);
+            }
+        }
+        Ok(spent)
+    }
+
+    /// 한 글자도 치지 않았다: 표시를 다음 말에 쓸 수 있게 되돌린다
+    pub(crate) fn voice_unspend(&self, ids: &[String]) -> Result<()> {
         let c = self.conn.lock().unwrap();
         for id in ids {
-            c.execute("UPDATE voice_requests SET heard=0 WHERE id=?1", [id])?;
+            c.execute("UPDATE voice_requests SET heard=1 WHERE id=?1 AND state='needs_user' AND heard=2", [id])?;
         }
         Ok(())
+    }
+
+    /// 이 되읽기는 이미 다음 말의 확인 표시로 나갔다
+    pub(crate) fn voice_is_spent(&self, id: &str) -> Result<bool> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.query_row("SELECT heard=2 FROM voice_requests WHERE id=?1", [id], |r| r.get(0))?)
     }
 
     /// 이 pane의 coordinator가 음성 답을 적은 적이 있다(안내를 안다)

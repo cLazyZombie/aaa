@@ -132,7 +132,8 @@ async fn refused_sends_leave_nothing_and_replies_need_the_coordinator() {
     assert_eq!(l.0.voice_request("v-9").await.unwrap_err().status, 404);
 }
 
-/// 「맞다」는 되읽은 글을 읽어 간 뒤의 바로 다음 말일 때만 확인이다: 줄에 미리 서 있던 말·그다음 말에는 표시가 없다
+/// 「맞다」는 되읽은 글을 읽어 간 뒤의 바로 다음 말일 때만 확인이다: 줄에 미리 서 있던 말·그다음 말에는 표시가 없고,
+/// 다시 읽어도 되살아나지 않는다
 #[tokio::test]
 async fn only_the_next_message_after_a_read_question_can_confirm() {
     let l = lab();
@@ -143,18 +144,22 @@ async fn only_the_next_message_after_a_read_question_can_confirm() {
     db.voice_answer("v-1", "needs_user", "지울까요?", None, 5).unwrap();
     assert!(db.voice_versed("p").unwrap() && waiting().is_empty(), "아직 읽어 가지 않았다");
     assert_eq!(l.0.voice_request("v-1").await.unwrap()["answer"], "지울까요?");
-    assert_eq!(waiting(), ["v-1"]);
-    assert_eq!(mark("v-2", &waiting(), true), "[음성 v-2 · 들은 확인 v-1]");
-    db.voice_spent(&waiting()).unwrap();
-    assert!(waiting().is_empty(), "그다음 말은 확인이 아니다");
-    db.voice_heard("v-1", 5).unwrap();
+    let first = waiting();
+    assert_eq!(first, [("v-1".to_string(), 5)]);
     db.voice_answer("v-1", "needs_user", "다른 것도 지울까요?", None, 9).unwrap();
-    assert!(waiting().is_empty(), "되읽은 글이 바뀌었다");
+    assert!(waiting().is_empty() && db.voice_spend(first).unwrap().is_empty(), "되읽은 글이 바뀌었다");
     db.voice_heard("v-1", 5).unwrap();
     assert!(waiting().is_empty(), "옛 글을 읽은 것");
     l.0.voice_request("v-1").await.unwrap();
+    let spent = db.voice_spend(waiting()).unwrap();
+    assert_eq!(mark("v-2", &spent, true), "[음성 v-2 · 들은 확인 v-1]");
+    db.voice_unspend(&spent).unwrap();
+    assert_eq!(db.voice_spend(waiting()).unwrap(), ["v-1"], "치지 못한 말은 표시를 쓰지 않는다");
+    l.0.voice_request("v-1").await.unwrap();
+    assert!(waiting().is_empty(), "다시 읽어도 그다음 말은 확인이 아니다");
+    assert!(db.voice_is_spent("v-1").unwrap(), "이 번호에는 새 되읽기를 적지 못한다");
     db.voice_answer("v-1", "done", "지웠다", None, 12).unwrap();
-    assert!(waiting().is_empty());
+    assert!(waiting().is_empty() && db.voice_is_spent("v-1").unwrap());
 }
 
 /// agent를 갱신해 묶음이 바뀌어도 앞 묶음을 잊지 않는다. 다른 부팅의 묶음 번호는 버린다

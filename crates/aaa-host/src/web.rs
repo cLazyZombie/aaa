@@ -481,7 +481,7 @@ async fn call(
     let mut gate = host.passkey_gate(&id, role, &at, &req);
     // 이 Mac에서 연 화면은 passkey가 없다: 자동화·thread가 스스로 짝지어 음성을 켜지 못하게 부른 프로세스를 본다
     if gate.is_ok() && matches!(req, FrontRequest::VoiceSet { on: true, .. }) && crate::passkey::rp_of(&at).is_none() {
-        gate = voice::person(&host, peer.map(|Extension(p)| p.0)).await;
+        gate = voice::person(&host, peer.map(|Extension(p)| p.0), false).await;
     }
     let dispatched = std::time::Instant::now();
     let result = match gate {
@@ -555,10 +555,16 @@ async fn passkey_register(
 
 async fn passkey_approve_begin(
     State(host): State<Arc<Host>>,
+    peer: Option<Extension<axum::extract::ConnectInfo<voice::Peer>>>,
     headers: HeaderMap,
     Json(req): Json<FrontRequest>,
 ) -> Response {
     let Some((id, role)) = device(&host, &headers) else { return unauthorized() };
+    if matches!(req, FrontRequest::VoiceSet { on: true, .. })
+        && let Err(refused) = voice::person(&host, peer.map(|Extension(p)| p.0), true).await
+    {
+        return Json(Outcome::<()>::Err(refused)).into_response();
+    }
     Json(Outcome::from(host.passkey_approve_begin(&id, role, &origin(&host, &headers), req))).into_response()
 }
 
