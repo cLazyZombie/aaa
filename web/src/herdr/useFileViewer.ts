@@ -51,13 +51,27 @@ export function filePreviewEntry(state: unknown): FilePreview | true | null {
     shown[key] = ref;
   }
   if (value.view !== undefined) {
-    if (typeof value.view !== "string" || !value.view.startsWith("/v/")) return null;
+    if (typeof value.view !== "string" || !/^\/(?:v|api\/v1\/projects)\/[^/]/.test(value.view)) return null;
     shown.view = value.view;
   }
   for (const key of ["anchor", "from"] as const) if (typeof value[key] === "string") shown[key] = value[key];
   if (Number.isInteger(value.depth) && (value.depth as number) > 1) shown.depth = value.depth as number;
   if (typeof value.top === "number" && value.top > 0) shown.top = value.top;
   return shown;
+}
+
+/**
+ * 이 창이 쌓은 칸만 `steps`만큼 물러난다. 보고서 iframe 안에서 옮겨 다닌 칸도 같은 방문 기록에 쌓여 `history.go`의 수가 어긋나므로,
+ * 창의 칸만 세는 Navigation API로 자리를 짚는다. 없는 브라우저는 `history.go`다
+ */
+function rewind(steps: number): void {
+  type Navigation = { currentEntry: { index: number } | null; entries: () => { key: string }[]; traverseTo: (key: string) => { committed: Promise<unknown>; finished: Promise<unknown> } };
+  const navigation = (window as { navigation?: Navigation }).navigation;
+  const key = navigation?.currentEntry ? navigation.entries()[navigation.currentEntry.index - steps]?.key : undefined;
+  if (navigation === undefined || key === undefined) return window.history.go(-steps);
+  const moved = navigation.traverseTo(key);
+  // 그사이 다른 이동이 이기면 거절된다: 화면은 그 이동의 popstate를 따른다
+  for (const done of [moved.committed, moved.finished]) done.catch(() => {});
 }
 
 function restorablePreview(state: unknown): FilePreview | null {
@@ -74,6 +88,9 @@ export function useFileViewer() {
 
   useEffect(() => {
     const onPop = (event: PopStateEvent): void => {
+      const entry = filePreviewEntry(event.state);
+      // 닫는 중인데 아직 이 창의 칸이면(iframe 칸이 끼었다) 마저 물러난다
+      if (closing.current && entry !== null) return rewind(entry === true ? 1 : entry.depth ?? 1);
       closing.current = false;
       // 서버 파일은 앞으로 가거나 새로고침해도 원래 위치에서 다시 연다.
       const shown = restorablePreview(event.state);
@@ -107,11 +124,11 @@ export function useFileViewer() {
     if (entry !== null) {
       closing.current = true;
       // X, Escape and scrim clicks consume every entry this preview pushed.
-      window.history.go(-(entry === true ? 1 : entry.depth ?? 1));
+      rewind(entry === true ? 1 : entry.depth ?? 1);
     } else setViewing(null);
   }, []);
 
-  const backFile = useCallback(() => { if (!closing.current) window.history.back(); }, []);
+  const backFile = useCallback(() => { if (!closing.current) rewind(1); }, []);
 
   return { viewing, openFile, closeFile, backFile, raw, setRaw };
 }

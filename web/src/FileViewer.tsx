@@ -83,6 +83,8 @@ const kindOfMime = (mime: string): FileInfo["kind"] =>
 /** 보기 경로의 파일: 목록 없이 그 주소의 HEAD로 종류·크기를 읽는다(열람 기록은 문서 탐색만 남는다, host `report_navigation`) */
 async function viewFile(base: string, path: string): Promise<Found> {
   const rel = path.replace(/^\/+/, "");
+  // 브라우저가 주소의 `..`를 풀어 보기 경로 밖(앱 API)을 읽는다: 여기서 막는다
+  if (rel.split("/").some((part) => part === ".." || part === ".")) throw notFound(rel);
   const url = base + encodePath(rel);
   const res = await fetch(url, { method: "HEAD", credentials: "same-origin" });
   if (res.status === 404) throw notFound(rel);
@@ -229,6 +231,8 @@ export function FileViewer({ path: asked, source: from, place, onClose, onOpen: 
   // 결과물 페이지(보기 경로)·Markdown의 그림을 누르면 크게(plan §8.353)
   const lightbox = useLightbox();
   const page = useRef<HTMLIFrameElement>(null);
+  const closeLightbox = lightbox.close;
+  useEffect(() => closeLightbox(), [path, closeLightbox]);
   useEffect(() => setSource(target.line !== null), [path, target.line]);
 
   useEffect(() => {
@@ -330,8 +334,12 @@ export function FileViewer({ path: asked, source: from, place, onClose, onOpen: 
     onOpenRef.current = onOpen;
   });
   const openLink = useCallback((href: string) => {
-    if (documentPath !== null) onOpenRef.current(resolveFromDocument(documentPath, href));
-  }, [documentPath]);
+    if (documentPath === null) return;
+    // 결과물 문서의 링크는 주소라 `%20`을 푼다. pane 파일은 디스크 경로 그대로다
+    let target = href;
+    if (isLibrary) try { target = decodeURIComponent(href); } catch { /* 깨진 %는 글자 그대로 찾는다 */ }
+    onOpenRef.current(resolveFromDocument(documentPath, target));
+  }, [documentPath, isLibrary]);
   // Markdown의 그림도 파일처럼 이 pane의 파일 보기로 읽는다(허용 폴더 안만). 읽기 경로는 그림마다 받는다
   const imagePreview = useCallback((src: string) => {
     if (documentPath === null) return Promise.resolve(null);
@@ -360,6 +368,8 @@ export function FileViewer({ path: asked, source: from, place, onClose, onOpen: 
   // (host VIEW_CSP: 제 폴더의 형제 파일을 읽는다)
   const htmlPage = textFile && info.mime === "text/html";
   const pageUrl = url === null ? null : isLibrary ? url : `${url}?render=1`;
+  // 할 일 첨부의 원문은 브라우저가 오래 둔다: 새 탭이 그 원문 대신 host의 꾸민 페이지를 받게 다른 주소로 연다
+  const tabUrl = (at: string): string => (htmlPage && !source ? (pageUrl ?? at) : markdown && at.startsWith("/api/") ? `${at}?page=1` : at);
   useFrameImages(page, htmlPage && !source && isLibrary ? pageUrl : null, lightbox.open);
   const view = markdown && mode === "preview" ? "markdown" : "code";
   // 소스는 보이는 대로의 글(잘린 앞부분은 마지막 줄바꿈 뒤 줄 없이)이다. VIRTUAL_SOURCE_LINES를 넘으면 가상화한 줄로, 작으면
@@ -583,12 +593,12 @@ export function FileViewer({ path: asked, source: from, place, onClose, onOpen: 
             )}
             {/* host 확인 전의 로컬 blob은 img 안에서만 연다. */}
             {url === null && docShape ? <div className="file-viewer-group">{SPACER}{!narrow && <>{SPACER}{SPACER}</>}</div> : url !== null && image === null && narrow && (markdown || htmlPage) ? (
-              <MoreActions href={htmlPage && !source ? (pageUrl ?? url) : url} download={`${url}?download=1`} name={info?.name ?? ""} text={loaded !== null && !loaded.truncated ? loaded.text : null} />
+              <MoreActions href={tabUrl(url)} download={`${url}?download=1`} name={info?.name ?? ""} text={loaded !== null && !loaded.truncated ? loaded.text : null} />
             ) : url !== null && image === null && (
               <div className="file-viewer-group">
                 <a
                   className="icon-button file-viewer-action"
-                  href={htmlPage && !source ? (pageUrl ?? url) : url}
+                  href={tabUrl(url)}
                   target="_blank"
                   rel="noopener"
                   aria-label="새 탭에서 열기"

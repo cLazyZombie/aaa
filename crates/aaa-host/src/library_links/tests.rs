@@ -1425,9 +1425,13 @@ fn capacity_never_leaves_latest_alias_pointing_at_an_older_archived_version() {
     assert!(lab.h.report_library("demo", second.report_id.as_deref().unwrap(), None, false).is_err());
 }
 
+/// 웹 자산 없이 빌드한 host에는 꾸민 페이지가 없다.
 /// 문서로 연 md만 꾸민 페이지로 바뀐다(plan §8.575). 원본을 읽는 다른 요청과 만료·폐기·없는 파일·폴더 밖의 답은 원문 그대로다.
 #[tokio::test]
 async fn markdown_opened_as_a_document_is_a_page_and_every_other_answer_is_unchanged() {
+    if !std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/dist/index.html").is_file() {
+        return;
+    }
     let lab = Lab::new();
     let md = "# 제목\n<script>steal()</script>\n[밖](../../secret.md)\n";
     let source = lab.state.join("input");

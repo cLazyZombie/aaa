@@ -39,12 +39,14 @@ const HOSTILE = `# 남이 쓴 글
 </script><script>window.__ran = "close"</script>
 `;
 const BROKEN = "# 깨진 글\n\n| 표 | 끝\n|---\n| **안 닫힘 | `코드\n\n[링크](\n\n```js\nconst 안닫힘 = 1;\n";
+const NOTE = "\uFEFF# 메모\n\n한 파일만 읽는 주소다.\n";
+const UPLOAD = `${createHash("sha256").update(NOTE).digest("hex").slice(0, 16)}.md`;
 const h1 = (text) => document.querySelector(".markdown-h1")?.textContent === text;
 const inViewer = (text) => document.querySelector('[data-testid="file-viewer"] .markdown-h1')?.textContent === text;
 const noViewer = () => !document.querySelector('[data-testid="file-viewer"]');
 
 export default async function () {
-  let wk, shared, thread;
+  let wk, shared, thread, task;
   const made = [];
   const screens = [];
   try {
@@ -70,7 +72,18 @@ export default async function () {
     fs.copyFileSync(`${root}/pic.png`, `${lib}/pic.png`);
     fs.writeFileSync(`${lib}/design.md`, DESIGN);
     fs.writeFileSync(`${lib}/more.md`, "# 다음 문서\n\n짧은 글이다.\n");
-    const body = "[결정 필요] 질문 1개: 설계\n\n[설계 문서](library/design.md)를 본다.\n\n## Questions\n### 1. 이 설계로 할까요\n[설계 문서](library/design.md)\n\n- A 한다 (추천) — 바로 시작\n- B 보류 — 다시 쓴다\n";
+    fs.writeFileSync(`${lib}/links.md`, "# 링크 모음\n\n[웹 페이지](page.html) [빈칸 이름](my%20doc.md) [앱 주소](/../../api/v1/me)\n");
+    fs.writeFileSync(`${lib}/my doc.md`, "# 빈칸 이름 문서\n");
+    fs.writeFileSync(`${lib}/page.html`, '<!doctype html><meta charset="utf-8"><h1 id="t">웹 페이지</h1><a id="md" href="more.md">다음 문서</a>');
+    const cwd = aaa("thread", "show", thread.id).cwd;
+    fs.mkdirSync(`${cwd}/notes`, { recursive: true });
+    fs.writeFileSync(`${cwd}/notes/one.md`, NOTE);
+    fs.writeFileSync(`${cwd}/notes/big.md`, `# 큰 메모\n\n${"메모가 이어진다.\n".repeat(24_000)}끝줄\n`);
+    fs.mkdirSync(`${root}/projects/demo/uploads`, { recursive: true });
+    fs.writeFileSync(`${root}/projects/demo/uploads/${UPLOAD}`, NOTE);
+    aaa("task", "add", "첨부 확인", "--note", `[첨부 메모.md](uploads/${UPLOAD})`);
+    task = aaa("task", "list").tasks.find((t) => t.title === "첨부 확인");
+    const body = "[결정 필요] 질문 1개: 설계\n\n[설계 문서](library/design.md)와 [링크 모음](library/links.md), [메모](notes/one.md), [큰 메모](notes/big.md)를 본다.\n\n## Questions\n### 1. 이 설계로 할까요\n[설계 문서](library/design.md)\n\n- A 한다 (추천) — 바로 시작\n- B 보류 — 다시 쓴다\n";
     fs.writeFileSync(`${thread.work_dir}/report.md`, body);
     const hash = createHash("sha256").update(body).digest("hex");
     await until("질문 보고 수집", () => aaa("thread", "show", thread.id).report_hash === hash);
@@ -243,6 +256,80 @@ export default async function () {
       await domIs(tab, `${s.tag} 새 탭도 꾸밈`, h1, "설계 문서");
       assert.deepEqual(errors, [], s.tag);
     }));
+  });
+
+  const paired = async (s) => {
+    const x = await pairPage(s.engine, aaa("web", "pair").code, s.viewport);
+    made.push(x.page.context());
+    return x;
+  };
+  const report = async (page) => {
+    await page.evaluate((id) => { location.hash = `thread=${id}`; }, thread.id);
+    return page.getByTestId("thread-view");
+  };
+  const wide = () => screens.filter((s) => !s.phone);
+
+  await step("앱 안: 웹 페이지 안에서 옮겨 다닌 뒤에도 한 번에 닫히고, 화살표는 앞 문서로 간다", async () => {
+    for (const s of wide()) {
+      const { page } = await paired(s);
+      const view = await report(page);
+      const viewer = page.getByTestId("file-viewer");
+      const inside = async () => {
+        await view.getByRole("link", { name: "링크 모음" }).click();
+        await domIs(page, `${s.tag} 링크 모음`, inViewer, "링크 모음");
+        await viewer.locator(".markdown-file", { hasText: "웹 페이지" }).click();
+        const frame = page.frameLocator("iframe.file-viewer-page");
+        await frame.locator("#md").click();
+        await frame.locator(".markdown-h1", { hasText: "다음 문서" }).waitFor();
+      };
+      await inside();
+      await viewer.getByRole("button", { name: "파일 닫기" }).click();
+      await domIs(page, `${s.tag} 한 번에 닫힘`, noViewer);
+      await inside();
+      await viewer.getByTestId("file-viewer-back").click();
+      await domIs(page, `${s.tag} 화살표로 앞 문서`, inViewer, "링크 모음");
+      await viewer.locator(".markdown-file", { hasText: "빈칸 이름" }).click();
+      await domIs(page, `${s.tag} 빈칸 이름`, inViewer, "빈칸 이름 문서");
+      await viewer.getByTestId("file-viewer-back").click();
+      await domIs(page, `${s.tag} 다시 링크 모음`, inViewer, "링크 모음");
+      const asked = [];
+      page.on("request", (r) => asked.push(new URL(r.url()).pathname));
+      await viewer.locator(".markdown-file", { hasText: "앱 주소" }).click();
+      await domIs(page, `${s.tag} 폴더 밖은 없는 파일`, () => document.querySelector('[data-testid="file-viewer"] [role="alert"]') !== null);
+      assert.ok(!asked.includes("/api/v1/me"), `${s.tag} 폴더 밖을 읽었다`);
+    }
+  });
+
+  await step("기기로 읽는 md의 새 탭: 내려받기가 되고, 큰 글은 원문 전체다", async () => {
+    for (const s of wide()) {
+      const { page } = await paired(s);
+      const view = await report(page);
+      const viewer = page.getByTestId("file-viewer");
+      const tabOf = async (target) => {
+        await target.click();
+        const link = viewer.locator('a[aria-label="새 탭에서 열기"]');
+        await link.waitFor();
+        const [tab] = await Promise.all([page.context().waitForEvent("page"), link.click()]);
+        await tab.waitForLoadState();
+        await viewer.getByRole("button", { name: "파일 닫기" }).click();
+        await domIs(page, `${s.tag} 닫힘`, noViewer);
+        return tab;
+      };
+      const saved = async (tab) => {
+        const [file] = await Promise.all([tab.waitForEvent("download"), tab.locator('[aria-label="내려받기"]').click()]);
+        return { name: file.suggestedFilename(), text: fs.readFileSync(await file.path(), "utf8") };
+      };
+      const one = await tabOf(view.getByRole("button", { name: "메모", exact: true }));
+      await domIs(one, `${s.tag} 메모`, h1, "메모");
+      assert.deepEqual(await saved(one), { name: "one.md", text: NOTE }, s.tag);
+      const big = await tabOf(view.getByRole("button", { name: "큰 메모", exact: true }));
+      await domIs(big, `${s.tag} 큰 메모 전체`, () => document.body.textContent.trimEnd().endsWith("끝줄"));
+      // 앱이 먼저 읽어 브라우저가 오래 두는 첨부도 꾸민 페이지로 열린다
+      await page.evaluate((id) => { location.hash = `task=${id}`; }, task.short_id);
+      const upload = await tabOf(page.getByTestId("task-doc-open"));
+      await domIs(upload, `${s.tag} 첨부`, h1, "메모");
+      assert.equal((await saved(upload)).text, NOTE, s.tag);
+    }
   });
 
   await step("폐기한 주소는 문서로 열어도 원래 오류다", async () => {

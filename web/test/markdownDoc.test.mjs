@@ -44,6 +44,12 @@ test("문서를 넘긴 칸은 깊이·앞 이름·자리를 새로고침 뒤에�
     { path: "b.md", pane: null, view: "/v/cap/" });
 });
 
+test("자동 결정 자료의 보기도 기록 칸으로 되돌아온다", () => {
+  const kept = { path: "library/a.md", pane: null, view: "/api/v1/projects/demo/asks/x1/", depth: 2, from: "b.md" };
+  assert.deepEqual(filePreviewEntry(filePreviewState(null, kept)), kept);
+  for (const view of ["/api/v1/me/", "https://example.com/v/a/", "//v/a/", "/f/a/"]) assert.equal(filePreviewEntry(filePreviewState(null, { ...kept, view })), null, view);
+});
+
 test("절 링크는 노드로 남고, 실행되는 주소는 링크가 되지 않는다", () => {
   const kinds = (text) => JSON.stringify(parseMarkdown(text));
   assert.match(kinds("[바뀐 곳](#바뀐-곳)"), /"type":"anchor","hash":"바뀐-곳"/);

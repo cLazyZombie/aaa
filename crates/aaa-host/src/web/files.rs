@@ -87,20 +87,22 @@ pub(super) async fn pane_file_view(
             .unwrap();
     }
     let size = info.size;
-    if info.kind == aaa_proto::FileKind::Text && doc_page::wanted(&info.name, &method, &headers, &q) {
-        let want = size.min(doc_page::DOC_BYTES);
+    if info.kind == aaa_proto::FileKind::Text
+        && size <= doc_page::DOC_BYTES
+        && doc_page::wanted(&info.name, &method, &headers, &q)
+    {
         let read = async {
-            let first = crate::files::read_at(&conn, &info.path, 0, want, false).await.map_err(|e| e.message)?;
-            let stream = crate::files::file_stream(conn.clone(), path.clone(), 0, want, first, false);
+            let first = crate::files::read_at(&conn, &info.path, 0, size, false).await.map_err(|e| e.message)?;
+            let stream = crate::files::file_stream(conn.clone(), path.clone(), 0, size, first, false);
             doc_page::collect(std::pin::pin!(stream)).await.map_err(|e| e.to_string())
         };
         let bytes = match read.await {
             Ok(b) => b,
             Err(e) => return text(StatusCode::NOT_FOUND, format!("파일을 읽지 못했다: {e}")),
         };
-        // 이 주소는 이 파일 하나만 읽는다: 옆 그림·링크는 열지 않는다
-        let doc = doc_page::Doc { path: &info.name, bytes: &bytes, size, folder: None };
-        return doc_page::response(&doc, &headers);
+        if let Some(page) = doc_page::single(&info.name, &bytes, &headers) {
+            return page;
+        }
     }
     let range = match crate::files::parse_range(fetch("range"), size) {
         Ok(r) => r,
@@ -502,8 +504,14 @@ pub(super) async fn task_file_get(
     if device(&host, &headers).is_none() {
         return unauthorized();
     }
-    match host.task_file_read(&project, &name) {
-        Ok(bytes) if doc_page::wanted(&name, &method, &headers, &q) => cookie_doc(&name, &bytes, &headers),
+    let file = host.task_file_read(&project, &name);
+    if doc_page::wanted(&name, &method, &headers, &q)
+        && let Ok(bytes) = &file
+        && let Some(page) = doc_page::single(&name, bytes, &headers)
+    {
+        return page;
+    }
+    match file {
         Ok(bytes) => Response::builder()
             .header(header::CONTENT_TYPE, crate::task_attach::mime(&name))
             .header(header::CACHE_CONTROL, "private, max-age=31536000, immutable")
@@ -518,12 +526,6 @@ pub(super) async fn task_file_get(
 
 /// 「답할 것」 질문 본문의 그림·링크(plan §8.345, 보기 권한도): 열린 질문은 그 보고의 host 사본, 답한 것은 보존한 사본에서 준다.
 /// HTML은 결과물처럼 sandbox(opaque origin)로 보내 앱 cookie·API에 닿지 못하게 한다
-/// 기기 cookie로만 읽는 md. sandbox 문서의 요청에는 cookie가 없어 옆 파일은 열지 않는다
-fn cookie_doc(path: &str, bytes: &[u8], headers: &HeaderMap) -> Response {
-    let part = &bytes[..bytes.len().min(doc_page::DOC_BYTES as usize)];
-    doc_page::response(&doc_page::Doc { path, bytes: part, size: bytes.len() as u64, folder: None }, headers)
-}
-
 pub(super) fn ask_file_response(
     host: &Host,
     headers: &HeaderMap,
@@ -540,8 +542,13 @@ pub(super) fn ask_file_response(
             aaa_common::diagnostic::context(source_error, ErrorBody::new(ErrorCode::NotFound, "파일이 없다"))
         })
     });
+    if doc_page::wanted(name, method, headers, q)
+        && let Ok(bytes) = &bytes
+        && let Some(page) = doc_page::single(name, bytes, headers)
+    {
+        return page;
+    }
     match bytes {
-        Ok(bytes) if doc_page::wanted(name, method, headers, q) => cookie_doc(name, &bytes, headers),
         Ok(bytes) => Response::builder()
             .header(header::CONTENT_TYPE, crate::library::content_type(name))
             .header(header::CACHE_CONTROL, "private, no-cache")

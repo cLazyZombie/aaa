@@ -142,21 +142,22 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/v/")) return;
+  // 파일 주소는 브라우저가 직접 연다: 여기서 다시 부르면 문서로 연다는 표지(Sec-Fetch-Dest)가 사라져 host가 md를 꾸미지 못한다
+  if (/^\/(?:api|v|f)\//.test(url.pathname)) return;
 
   if (request.mode === "navigate") {
     event.respondWith(
       (async () => {
         // 셸을 받으면 사본을 둔다. 기다리지 않는다: 페이지는 셸을 오는 대로 받고, worker는 사본을 둘 때까지 산다(put은 본문을
         // 다 읽는다). 그사이 묻는 빌드 파일은 옛 캐시가 답할 수 있다: 해시 파일은 어느 쪽이든 같다. 캐시를 못 써도 페이지는 잃지 않는다
-        // 셸만 둔다: 파일 보기(`/f/`) 같은 다른 화면을 "/"로 두면 캐시 먼저인 첫 화면이 그것을 연다
+        // 셸만 둔다: 다른 화면을 "/"로 두면 캐시 먼저인 첫 화면이 그것을 연다
         const network = fetch(request).then((response) => {
           if (response.ok && isShellPath(url.pathname) && isPage(response)) event.waitUntil(keepShell(response.clone()).catch(() => undefined));
           return response;
         });
         // 앱 첫 화면은 캐시 먼저(t-2150, 사용자 q-4688 1A): 다시 연 앱이 새 연결과 셸 왕복을 기다리지 않고 바로 앱을 돌린다. 새 셸은
         // 위에서 뒤로 받아 다음 실행에 쓴다. 배포 뒤 첫 실행은 옛 빌드이고 앱이 「앱 다시 열기」 줄을 보인다. 그 단추는 FRESH 표지를
-        // 붙여 열어 host의 지금 셸을 받는다. 다른 주소(파일 보기 등)는 네트워크 먼저다
+        // 붙여 열어 host의 지금 셸을 받는다. 다른 주소는 네트워크 먼저다
         if (isShellPath(url.pathname) && !url.searchParams.has(FRESH)) {
           const cached = await cachedShell();
           if (cached && (await isAppShell(cached))) {

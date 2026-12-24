@@ -78,7 +78,7 @@ test("캐시한 셸이 있으면 네트워크를 기다리지 않고 답하고, 
 });
 
 test("「앱 다시 열기」(?fresh)·다른 화면 이동·셸이 아닌 캐시는 네트워크 답이다", async () => {
-  for (const [path, cached] of [["/?fresh=1#pane=p1", shellHtml("old")], ["/f/cap1/note.html", shellHtml("old")], ["/", "<!doctype html><p>file</p>"]]) {
+  for (const [path, cached] of [["/?fresh=1#pane=p1", shellHtml("old")], ["/other/note.html", shellHtml("old")], ["/", "<!doctype html><p>file</p>"]]) {
     const l = lab();
     await seedShell(l, cached);
     const nav = l.navigate(path);
@@ -86,12 +86,20 @@ test("「앱 다시 열기」(?fresh)·다른 화면 이동·셸이 아닌 캐�
     void nav.answer.then(() => { answered = true; });
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(answered, false, `${path}: 네트워크 전에 답하지 않는다`);
-    l.pending[0].resolve(basic(path.startsWith("/f/") ? "<p>file view</p>" : shellHtml("new"), "text/html"));
+    l.pending[0].resolve(basic(path.startsWith("/other/") ? "<p>file view</p>" : shellHtml("new"), "text/html"));
     const body = await (await nav.answer).text();
     await nav.settled();
     assert.notEqual(body, cached, path);
-    // 파일 보기의 답은 셸 자리에 두지 않는다(두면 다음 첫 화면이 그것을 연다)
-    if (path.startsWith("/f/")) assert.equal(await (await l.caches.match("/")).text(), cached);
+    // 다른 화면의 답은 셸 자리에 두지 않는다(두면 다음 첫 화면이 그것을 연다)
+    if (path.startsWith("/other/")) assert.equal(await (await l.caches.match("/")).text(), cached);
+  }
+});
+
+test("파일·보고서·API 주소는 브라우저가 직접 연다(다시 부르면 문서로 연다는 표지가 사라진다)", () => {
+  for (const path of ["/f/cap1/note.md", "/v/cap1/note.md", "/api/v1/projects/demo/uploads/a.md"]) {
+    const l = lab();
+    assert.equal(l.navigate(path).answer, undefined, path);
+    assert.equal(l.pending.length, 0, path);
   }
 });
 

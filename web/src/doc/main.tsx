@@ -29,7 +29,7 @@ const folderUrl = (path: string): string => {
 function Page({ doc }: { doc: Doc }) {
   const [raw, setRaw] = useState(false);
   const body = useRef<HTMLDivElement>(null);
-  const code = useHighlightedLines(raw ? doc.text : "", "markdown");
+  const code = useHighlightedLines(raw ? doc.text.replace(/^\uFEFF/, "") : "", "markdown");
   const file = useCallback((src: string): string | null => {
     const at = doc.folder ? siblingPath(doc.path, src) : null;
     return at === null ? null : folderUrl(doc.path) + at.split("/").map(encodeURIComponent).join("/");
@@ -42,6 +42,13 @@ function Page({ doc }: { doc: Doc }) {
   const toAnchor = useCallback((hash: string) => scrollToHeading(body.current, hash), []);
   useEffect(() => { if (location.hash.length > 1) toAnchor(location.hash.slice(1)); }, [toAnchor]);
   const name = doc.path.split("/").pop()!;
+  // 기기 cookie로 읽는 주소는 origin 없는 이 페이지에서 다시 부르면 401이다: 받은 글(host가 온전한 UTF-8 전체만 준다)을 그대로 저장한다
+  const save = () => {
+    const url = URL.createObjectURL(new Blob([doc.text], { type: "text/markdown" }));
+    Object.assign(document.createElement("a"), { href: url, download: name }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  };
+  const text = doc.text.replace(/^\uFEFF/, "");
   const cut = doc.shown < doc.size;
   return (
     <div className="file-reader doc-page">
@@ -53,14 +60,16 @@ function Page({ doc }: { doc: Doc }) {
           {cut && <p className="doc-page-cut" role="status">전체 {formatBytes(doc.size)} 중 처음 {formatBytes(doc.shown)}만 보입니다. <a href="?raw=1">원문 전체 보기</a></p>}
         </div>
         <ModeSwitch raw={raw} onRaw={setRaw} />
-        <a className="icon-button file-viewer-action" href="?download=1" download={name} aria-label="내려받기" title="내려받기"><Download aria-hidden="true" /></a>
+        {doc.folder
+          ? <a className="icon-button file-viewer-action" href="?download=1" download={name} aria-label="내려받기" title="내려받기"><Download aria-hidden="true" /></a>
+          : <button type="button" className="icon-button file-viewer-action" aria-label="내려받기" title="내려받기" onClick={save}><Download aria-hidden="true" /></button>}
       </header>
       <div className="file-viewer-body file-reader-body" ref={body}>
         <div className="file-viewer-content">
           {raw ? <CodeLines className="file-viewer-text" lines={code.lines} open={null} lineNumbers wrap /> : (
             <MarkdownAttachmentContext.Provider value={file}><MarkdownImageContext.Provider value={image}><OpenDocContext.Provider value={openDoc}>
               <OpenLinkContext.Provider value={openLink}><MarkdownAnchorContext.Provider value={toAnchor}>
-                <Markdown className="file-viewer-markdown file-viewer-markdown-readable">{doc.text}</Markdown>
+                <Markdown className="file-viewer-markdown file-viewer-markdown-readable">{text}</Markdown>
               </MarkdownAnchorContext.Provider></OpenLinkContext.Provider>
             </OpenDocContext.Provider></MarkdownImageContext.Provider></MarkdownAttachmentContext.Provider>
           )}

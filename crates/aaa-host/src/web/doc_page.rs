@@ -133,6 +133,13 @@ pub(super) fn response(doc: &Doc, headers: &HeaderMap) -> Response {
     res.body(body).unwrap()
 }
 
+/// 기기 cookie로 읽는 파일 하나(`/f/`·첨부·질문 자료). 페이지에서 다시 부르면 cookie가 없어 옆 파일도 원본도 읽지 못한다. 그래서
+/// 글 전체를 그대로 담을 수 있을 때만 꾸미고, 크거나 깨진 글은 None(부르는 쪽이 원본을 보낸다)이다
+pub(super) fn single(path: &str, bytes: &[u8], headers: &HeaderMap) -> Option<Response> {
+    (bytes.len() as u64 <= DOC_BYTES && std::str::from_utf8(bytes).is_ok())
+        .then(|| response(&Doc { path, bytes, size: bytes.len() as u64, folder: None }, headers))
+}
+
 /// 스트림의 앞부분을 모은다
 pub(super) async fn collect(
     mut body: impl futures_util::Stream<Item = Result<Vec<u8>, std::io::Error>> + Unpin,
@@ -179,6 +186,17 @@ mod tests {
         }
         assert!(!policy.split("style-src").next().unwrap().contains("unsafe-inline"));
         assert!(csp(None, "n0").contains("connect-src 'none'") && csp(None, "n0").contains("img-src data:;"));
+    }
+
+    #[test]
+    fn a_single_file_is_a_page_only_when_it_holds_the_whole_text() {
+        let headers = HeaderMap::new();
+        if bundle().is_none() {
+            return;
+        }
+        assert!(single("a.md", &vec![b'a'; DOC_BYTES as usize], &headers).is_some());
+        assert!(single("a.md", &vec![b'a'; DOC_BYTES as usize + 1], &headers).is_none());
+        assert!(single("a.md", b"a\xff", &headers).is_none());
     }
 
     #[test]
