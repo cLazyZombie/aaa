@@ -112,7 +112,8 @@ pub(crate) async fn clone(root: &str, name: &str, url: &str) -> Result<String> {
     }
     let root = aaa_config::work_root::resolve(root, &aaa_config::paths::home()).map_err(anyhow::Error::msg)?;
     let _lock = CLONE.lock().await;
-    let root = crate::work_root::check(&root, None)?;
+    // 돌려준 경로는 project.toml에 적히고 Git의 작업 폴더가 된다.
+    let root = crate::work_root::external(&crate::work_root::check(&root, None)?).to_path_buf();
     if !root.is_dir() {
         bail!("복제 기준 폴더가 없다: {}", root.display());
     }

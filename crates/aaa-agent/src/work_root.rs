@@ -26,6 +26,14 @@ pub(crate) fn real_location(path: &Path) -> Result<PathBuf> {
     }
 }
 
+/// 다른 프로그램에 넘길 표기. Windows canonicalize의 `\\?\` 접두를 뜻이 같은 때만 벗긴다(긴 경로·예약 이름은 보존).
+/// 등록·소유 기록과 삭제에는 쓰지 않는다: 저장된 경로와 글자 그대로 견주고, `nul` 같은 이름은 접두가 있어야 다룬다.
+pub(crate) fn external(path: &Path) -> &Path {
+    #[cfg(windows)]
+    let path = dunce::simplified(path);
+    path
+}
+
 fn existing(path: &Path) -> Result<&Path> {
     for p in path.ancestors() {
         match p.metadata() {

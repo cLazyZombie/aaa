@@ -79,6 +79,8 @@ fn slot_path(root: &Path, slot: &Slot) -> Result<PathBuf> {
 }
 
 fn set_env(spec: &mut SpawnSpec, path: &Path) -> Result<()> {
+    // 기록은 실제 경로 그대로 두고 자식 환경에만 Git Bash·링커가 읽는 표기를 넘긴다.
+    let path = crate::work_root::external(path);
     let path = path.to_str().context("임시 폴더 경로를 실행 환경으로 보낼 수 없다")?;
     let names = ["TMPDIR", "TMP", "TEMP", "CLAUDE_CODE_TMPDIR", ENV];
     spec.env.retain(|(key, _)| !names.iter().any(|name| key.eq_ignore_ascii_case(name)));
@@ -418,7 +420,7 @@ fn thread_temp_routes_new_sessions_and_keeps_the_slot_while_in_use() {
     prepare(&cfg, &mut spec, true).unwrap();
     let value = |key: &str| spec.env.iter().find(|(k, _)| k == key).unwrap().1.as_str();
     let tmp = Path::new(value(ENV));
-    assert!(tmp.starts_with(cfg.work_root.canonicalize().unwrap()));
+    assert!(tmp.starts_with(crate::work_root::external(&cfg.work_root.canonicalize().unwrap())));
     for name in ["TMPDIR", "TMP", "TEMP", "CLAUDE_CODE_TMPDIR"] {
         assert_eq!(value(name), value(ENV));
     }
@@ -434,6 +436,75 @@ fn thread_temp_routes_new_sessions_and_keeps_the_slot_while_in_use() {
     drop(open);
     assert!(remove_slot(slot, &owner).unwrap());
     assert!(!slot.exists());
+    fs::remove_dir_all(base).unwrap();
+}
+
+// 필요: 고치기 전 기록(Windows는 `\\?\` 꼴 root)의 칸을 재시작이 다시 쓰고, 정리가 산 칸·이웃 칸을 지우지 않는다(t-3421).
+#[cfg(all(test, any(target_os = "macos", windows)))]
+#[test]
+fn thread_temp_reuses_recorded_slots_and_hands_children_a_plain_path() {
+    let base = std::env::temp_dir().join(format!("aaa-temp-old-{}", aaa_common::util::new_id()));
+    let root = base.join("work");
+    let state = base.join("state");
+    fs::create_dir_all(&root).unwrap();
+    let real = root.canonicalize().unwrap();
+    #[cfg(windows)]
+    assert!(real.to_str().unwrap().starts_with(r"\\?\"));
+    let cfg = ThreadsConfig { work_root: root.clone(), state_dir: Some(state.clone()), ..Default::default() };
+    let mut temps = Vec::new();
+    for (id, key) in [("t-0001", "0a01"), ("t-0002", "0a02")] {
+        let run = format!("demo/{id}");
+        let cwd = root.join("demo").join(id);
+        fs::create_dir_all(&cwd).unwrap();
+        let slot = Slot { cwd: cwd.clone(), root: real.clone(), key: key.into(), owner: format!("owner-{id}") };
+        let path = real.join(AREA).join(key);
+        aaa_common::util::ensure_private_dir(&path.join(DATA)).unwrap();
+        crate::journal::write(&path.join(".owner"), &slot.owner).unwrap();
+        fs::write(path.join(DATA).join("keep.txt"), id).unwrap();
+        let journal = record(&cfg, &run).unwrap();
+        aaa_common::util::ensure_private_dir(journal.parent().unwrap()).unwrap();
+        crate::journal::write(&journal, &vec![slot]).unwrap();
+        let mut spec = SpawnSpec {
+            name: run.clone(),
+            argv: Vec::new(),
+            cwd: Some(cwd.to_str().unwrap().into()),
+            env: vec![("AAA_PROJECT".into(), "demo".into()), ("AAA_THREAD".into(), id.into())],
+            cols: 80,
+            rows: 24,
+            role: Some(aaa_proto::Role::Worker),
+            harness: Some("custom".into()),
+            profile: None,
+            resolved_profile: None,
+        };
+        prepare(&cfg, &mut spec, false).unwrap();
+        let tmp = spec.env.iter().find(|(k, _)| k == ENV).unwrap().1.clone();
+        assert!(!tmp.starts_with(r"\\?\"), "{tmp}");
+        assert_eq!(Path::new(&tmp).canonicalize().unwrap(), path.join(DATA).canonicalize().unwrap());
+        let slots: Vec<Slot> = crate::journal::read(&journal).unwrap().unwrap();
+        assert_eq!(slots.iter().map(|s| (&s.root, s.key.as_str())).collect::<Vec<_>>(), [(&real, key)]);
+        temps.push((run, cwd, PathBuf::from(tmp)));
+    }
+    let agent = Agent::new(state, "m".into(), "win-a".into(), true, None).unwrap();
+    agent.configure_threads(cfg);
+    let sweep = aaa_proto::ThreadTempSweep {
+        known: temps.iter().map(|(run, ..)| run.clone()).collect(),
+        open: vec![temps[1].0.clone()],
+        apply: true,
+        min_idle_ms: 0,
+    };
+    let swept = agent.sweep_thread_temp(&sweep).unwrap();
+    assert_eq!(swept.len(), 2);
+    assert!(swept.iter().all(|s| !s.removed && s.state != aaa_proto::TempSlotState::Orphan));
+    let target = ThreadTempTarget {
+        run: temps[0].0.clone(),
+        cwd: temps[0].1.to_str().unwrap().into(),
+        claude_session: None,
+        include_legacy: false,
+    };
+    assert_eq!(agent.clean_thread_temp(&target).unwrap(), 1);
+    assert!(!temps[0].2.parent().unwrap().exists());
+    assert_eq!(fs::read_to_string(temps[1].2.join("keep.txt")).unwrap(), "t-0002");
+    drop(agent);
     fs::remove_dir_all(base).unwrap();
 }
 

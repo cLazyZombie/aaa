@@ -52,6 +52,7 @@ dependencies = [
  "aaa-test-support",
  "anyhow",
  "base64 0.22.1",
+ "dunce",
  "futures-util",
  "hex",
  "libc",

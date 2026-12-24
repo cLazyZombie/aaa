@@ -74,8 +74,11 @@ pub async fn prepare(
         "claude" => {
             let mut projects = serde_json::Map::new();
             if let Some(cwd) = trusted {
-                projects
-                    .insert(cwd.to_string_lossy().into_owned(), serde_json::json!({"hasTrustDialogAccepted": true}));
+                #[cfg(windows)]
+                let key = claude_windows_key(Path::new(credential.trust_cwd.as_deref().unwrap_or_default()), &cwd);
+                #[cfg(not(windows))]
+                let key = cwd.to_string_lossy().into_owned();
+                projects.insert(key, serde_json::json!({"hasTrustDialogAccepted": true}));
             }
             // 로컬 .claude.json에는 인증도 있으므로 읽거나 복사하지 않는다. 이 실행의 전용 파일만 만든다.
             let path = home.join(".claude.json");
@@ -181,6 +184,26 @@ pub async fn prepare(
         }
         _ => bail!("지원하지 않는 인증 harness"),
     }
+}
+
+/// Windows Claude가 신뢰를 찾는 키. canonicalize는 드라이브 글자를 대문자로 바꾸지만 Claude는 띄운 cwd의 대소문자를
+/// 그대로 견준다. 링크(junction)를 거친 경로만 Claude처럼 실제 위치로 적는다. 어느 쪽이든 같은 폴더 하나다.
+#[cfg(windows)]
+fn claude_windows_key(cwd: &Path, canonical: &Path) -> String {
+    let linked = cwd.ancestors().any(|p| {
+        p.symlink_metadata()
+            .inspect_err(|error| aaa_common::diagnostic::observe(error, "성공 여부만 쓰는 분기의 하위 오류"))
+            .is_ok_and(|m| m.file_type().is_symlink())
+    });
+    claude_key(&dunce::simplified(if linked { canonical } else { cwd }).to_string_lossy())
+}
+
+/// DOS 경로를 Claude의 `projects` 키 표기로 바꾼다: 구분자는 `/` 하나, 대소문자는 그대로.
+#[cfg(any(windows, test))]
+fn claude_key(path: &str) -> String {
+    let parts: Vec<_> = path.split(['\\', '/']).filter(|part| !part.is_empty() && *part != ".").collect();
+    let root = if path.starts_with(['\\', '/']) { "//" } else { "" };
+    format!("{root}{}", parts.join("/"))
 }
 
 /// safety와 profile을 합친 실제 실행 인자만 본다. 로컬 설정·인증 홈은 읽지 않는다.
@@ -569,14 +592,57 @@ mod tests {
         assert_eq!(v["hasCompletedOnboarding"], true);
         let projects = v["projects"].as_object().unwrap();
         assert_eq!(projects.len(), 1);
-        assert_eq!(
-            projects[&std::fs::canonicalize(&cwd).unwrap().to_string_lossy().into_owned()]["hasTrustDialogAccepted"],
-            true
-        );
+        #[cfg(windows)]
+        let key = cwd.to_str().unwrap().replace('\\', "/");
+        #[cfg(not(windows))]
+        let key = cwd.canonicalize().unwrap().to_str().unwrap().to_owned();
+        assert_eq!(projects[&key]["hasTrustDialogAccepted"], true);
         prepare_fixture(&home, credential(None), Path::new("aaa"), tx, &["claude".into(), "--resume".into()])
             .await
             .unwrap();
         assert!(read()["projects"].as_object().unwrap().is_empty());
+    }
+
+    // 필요: Windows Claude는 키를 글자 그대로 견준다(t-3421 실측). 드라이브 대소문자가 다르면 신뢰 창이 다시 뜬다.
+    #[test]
+    fn claude_key_keeps_launch_spelling_with_forward_slashes() {
+        for (path, key) in [
+            (r"c:\work\demo\t-0001", "c:/work/demo/t-0001"),
+            (r"C:\Work\demo\작업 폴더", "C:/Work/demo/작업 폴더"),
+            (r"c:/work\demo\\t-0001\", "c:/work/demo/t-0001"),
+            (r"\\server\share\t-0001", "//server/share/t-0001"),
+            // dunce가 뜻이 달라 줄이지 않은 경로를 다른 폴더의 키로 바꾸지 않는다.
+            (r"\\?\C:\work\demo.", "//?/C:/work/demo."),
+        ] {
+            assert_eq!(claude_key(path), key);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn claude_windows_key_follows_the_launch_drive_case_and_resolves_only_links() {
+        let lab = Lab::new();
+        let cwd = lab.0.join("Work").join("t-0001");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let canonical = cwd.canonicalize().unwrap();
+        let text = cwd.to_str().unwrap();
+        for drive in [text[..1].to_ascii_lowercase(), text[..1].to_ascii_uppercase()] {
+            let launched = format!("{drive}{}", &text[1..]);
+            let key = launched.replace('\\', "/");
+            assert_eq!(claude_windows_key(Path::new(&launched), &canonical), key);
+            assert_eq!(claude_windows_key(Path::new(&format!(r"\\?\{launched}")), &canonical), key);
+        }
+        let junction = lab.0.join("link");
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(lab.0.join("Work"))
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let real = dunce::simplified(&canonical).to_str().unwrap().replace('\\', "/");
+        assert_eq!(claude_windows_key(&junction.join("t-0001"), &canonical), real);
+        std::fs::remove_dir(junction).unwrap();
     }
 
     #[tokio::test]

@@ -21,6 +21,8 @@ impl Workspace {
         util::ensure_private_dir(&parent).context("검수 임시 작업 상위 폴더")?;
         let root = parent.canonicalize()?.join(util::new_id());
         std::fs::create_dir(&root).context("검수 임시 작업 폴더")?;
+        // 실행기와 Git에는 다른 프로그램이 읽는 표기를 넘긴다.
+        let root = crate::work_root::external(&root).to_path_buf();
         let ws = Self { tree: root.join("candidate"), home: root.join("home"), root };
         util::ensure_private_dir(&ws.home).context("검수 실행기 전용 홈")?;
         std::fs::create_dir(&ws.tree).context("검수 후보 작업 사본")?;
@@ -149,5 +151,5 @@ impl Drop for Workspace {
 fn canonical_dir(path: &str) -> Result<PathBuf> {
     let path = Path::new(path);
     ensure!(path.is_absolute() && path.is_dir(), "검수 작업 폴더가 없다");
-    path.canonicalize().context("검수 작업 폴더 확인")
+    Ok(crate::work_root::external(&path.canonicalize().context("검수 작업 폴더 확인")?).to_path_buf())
 }

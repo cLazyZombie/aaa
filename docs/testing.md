@@ -5294,3 +5294,4 @@ E2E 134의 Codex 초기 사용량 응답·native press 경합 대조와 수리�
 - [md 보기 검증(t-3408)](testing-md-viewer-t-3408.md)
 - [새 pane Codex의 yolo 검증(t-3414)](testing-pane-codex-yolo-t-3414.md)
 - [음성 API 검증(t-3410)](testing-voice-t-3410.md)
+- [Windows 자식 프로세스의 경로 표기 검증(t-3421)](testing-windows-child-paths-t-3421.md)

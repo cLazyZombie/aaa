@@ -421,6 +421,9 @@ Codex는 `config.toml`의 `projects.<절대 경로>.trust_level = "trusted"`, Cl
 Windows Codex에는 공식 CLI와 같은 `dunce::simplified`로 DOS 표기를 쓴다. Rust의
 `canonicalize`가 붙이는 `\\?\` 접두를 그대로 신뢰 키로 쓰면 TUI가 cwd를 찾지 못해 본 저장소의
 신뢰 창을 띄운다. 긴 경로·예약 이름처럼 DOS로 줄일 수 없는 경로는 dunce가 그대로 보존한다.
+Windows Claude의 키는 띄운 cwd의 대소문자를 그대로 두고 구분자만 `/`로 바꾼 표기다(`c:\work\t-0001` → `c:/work/t-0001`).
+Claude는 드라이브 글자까지 글자 그대로 견주므로 드라이브를 대문자로 바꾸는 `canonicalize` 결과를 쓰지 않는다.
+junction을 거친 경로만 Claude처럼 실제 위치로 적는다. 근거와 측정은 [t-3421 기록](testing-windows-child-paths-t-3421.md)에 있다.
 Codex는 cwd 기록을 저장소 루트보다 먼저 조회하므로 worktree에서도 본 저장소 신뢰를 넓힐 필요가 없다.
 session은 허용 경로와 실제 cwd가 다르거나 thread가 아닌 실행의 사전 신뢰 요청을 거부한다.
 
