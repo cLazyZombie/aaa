@@ -90,10 +90,7 @@ pub const TOPICS: &[GuideTopic] = &[
         text: AUTO_MODE,
     },
     GuideTopic {
-        name: "voice",
-        audience: Audience::Coordinator,
-        when: "`[음성 v-…]` 말을 받으면(먼저)",
-        text: VOICE,
+        name: "voice", audience: Audience::Coordinator, when: "`[음성 v-…]` 말을 받으면(먼저)", text: VOICE
     },
     GuideTopic {
         name: "web-report",

@@ -165,11 +165,15 @@ impl Host {
                 _ => {}
             }
         }
-        self.db.audit(actor, "voice_set", match (on, renew) {
-            (true, true) => "renew",
-            (true, false) => "on",
-            _ => "off",
-        });
+        self.db.audit(
+            actor,
+            "voice_set",
+            match (on, renew) {
+                (true, true) => "renew",
+                (true, false) => "on",
+                _ => "off",
+            },
+        );
         self.voice_view()
     }
 
@@ -305,9 +309,10 @@ impl Host {
         let mut messages = self.voice_chat(&pane.id).await?;
         messages.retain(|m| matches!(m.role, ChatRole::User | ChatRole::Assistant) && !m.pending);
         if let Some(after) = after {
-            let at = messages.iter().position(|m| m.id.as_deref() == Some(after)).ok_or_else(|| {
-                fail(410, "cursor_expired", "이 위치부터 이을 수 없다. `after` 없이 다시 읽는다")
-            })?;
+            let at = messages
+                .iter()
+                .position(|m| m.id.as_deref() == Some(after))
+                .ok_or_else(|| fail(410, "cursor_expired", "이 위치부터 이을 수 없다. `after` 없이 다시 읽는다"))?;
             messages.drain(..=at);
         }
         let next = messages.iter().rev().find_map(|m| m.id.clone()).or_else(|| after.map(str::to_string));

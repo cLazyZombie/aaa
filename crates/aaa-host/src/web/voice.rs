@@ -34,7 +34,9 @@ pub(super) fn router() -> Router<Arc<Host>> {
         .route("/requests/{id}", get(request))
         .route("/conversations/{project}/messages", get(messages))
         .fallback(|| async { refuse(StatusCode::NOT_FOUND, "not_found", "그 주소가 없다") })
-        .method_not_allowed_fallback(|| async { refuse(StatusCode::METHOD_NOT_ALLOWED, "bad_request", "방법이 다르다") })
+        .method_not_allowed_fallback(|| async {
+            refuse(StatusCode::METHOD_NOT_ALLOWED, "bad_request", "방법이 다르다")
+        })
         .layer(axum::extract::DefaultBodyLimit::max(BODY_MAX))
 }
 
@@ -87,11 +89,10 @@ async fn admit(host: &Arc<Host>, h: &HeaderMap, peer: Option<Extension<ConnectIn
         return Err(refuse(StatusCode::UNAUTHORIZED, "unauthorized", "토큰이 없거나 틀렸거나 버린 것이다"));
     }
     let (caller, port) = (host.clone(), host.web_port());
-    let judged = tokio::task::spawn_blocking(move || {
-        caller.voice_caller(&aaa_common::tcp_peer::holders(peer.port(), port))
-    })
-    .await
-    .unwrap_or(Err("부른 프로세스를 확인하지 못했다"));
+    let judged =
+        tokio::task::spawn_blocking(move || caller.voice_caller(&aaa_common::tcp_peer::holders(peer.port(), port)))
+            .await
+            .unwrap_or(Err("부른 프로세스를 확인하지 못했다"));
     judged.map_err(|why| {
         host.db.audit("voice", "voice_refused", why);
         deny("aaa_process", why)

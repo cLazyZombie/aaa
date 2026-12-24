@@ -114,7 +114,9 @@ pub(crate) fn start_bound(host: &Arc<Host>, listener: tokio::net::TcpListener) -
         async move {
             host.task_progress(crate::supervisor::Task::Web);
             // 오류의 원문은 외부 알림에 넣지 않는다. 정상 조기 종료도 supervisor가 이상으로 판정한다.
-            if let Err(error) = axum::serve(listener, router(host).into_make_service_with_connect_info::<voice::Peer>()).await {
+            if let Err(error) =
+                axum::serve(listener, router(host).into_make_service_with_connect_info::<voice::Peer>()).await
+            {
                 tracing::warn!(error = %aaa_common::diagnostic::Cause::capture(&error), "웹 서버 중단");
             }
         }

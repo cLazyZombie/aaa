@@ -1406,7 +1406,13 @@ pub(super) fn render_front(r: &FrontResponse) -> String {
             s.push_str("보고서 키를 교체했다. 옛 공유 링크는 모두 끝났다. pairing은 그대로다.\n")
         }
         FrontResponse::Voice(v) => {
-            let _ = writeln!(s, "음성 API: {}\n주소: {}\n토큰 파일: {}", if v.on { "켜짐" } else { "꺼짐" }, v.url, v.token_file);
+            let _ = writeln!(
+                s,
+                "음성 API: {}\n주소: {}\n토큰 파일: {}",
+                if v.on { "켜짐" } else { "꺼짐" },
+                v.url,
+                v.token_file
+            );
         }
         FrontResponse::LibraryRetention(v) => {
             let _ = writeln!(

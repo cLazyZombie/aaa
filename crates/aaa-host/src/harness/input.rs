@@ -454,7 +454,8 @@ impl Host {
         // 비동기 대기와 같은 시계다. 운영의 단조 시각은 그대로이며, 시험은
         // 실제 10초 받음 시한을 줄이지 않고 Tokio 시각으로 경계를 넘긴다.
         let mut deadline = tokio::time::Instant::now() + accept_wait;
-        let probe = if (busy || message_thread.is_some())
+        // 음성은 쉬는 중에도 본문으로 확인한다: 짧은 턴은 작업 중 화면이 감지되기 전에 끝난다
+        let probe = if (busy || message_thread.is_some() || submission.voice)
             && let Some(text) = text
         {
             match self.prompt_receipt_page(mid, pane, deadline, resume_session).await {
@@ -763,7 +764,7 @@ impl Host {
         let left = || deadline.saturating_duration_since(tokio::time::Instant::now());
         // 받음은 Enter가 일으킨 사건으로만 센다: 보내기 바로 전에 기다린다. 치는 동안 뜬 확인창(질문)도 받음 사건이라
         // 그 전부터 기다리면 Enter를 보내지 않은 글을 받았다고 적는다
-        let uses_receipt = restart_input.is_some() || busy && probe.is_some();
+        let uses_receipt = restart_input.is_some() || (busy || submission.voice) && probe.is_some();
         let prior_unknown = submission.previous_message == PreviousMessage::Unconfirmed;
         let (hook_accept, mut screen_accept) =
             if hooked && !busy && !uses_receipt { (on_accept, None) } else { (None, on_accept) };
