@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import http from "node:http";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -114,6 +115,20 @@ export default async function ({ page }) {
       const got = await until(`${name} 답`, () => fs.existsSync(`${dir}/${name}.json`) && JSON.parse(fs.readFileSync(`${dir}/${name}.json`, "utf8")));
       assert.equal(got.error?.code, "aaa_process", JSON.stringify(got));
     }
+  });
+
+  await step("macOS: 앱에서 이어진 프로그램이 새 세션으로 띄운 명령은 받는다(Codex가 명령을 띄우는 꼴)", async () => {
+    if (process.platform !== "darwin") return;
+    const probe = `import os,subprocess,sys
+def ps(pid): return int(subprocess.run(["ps","-o","ppid=","-p",str(pid)],capture_output=True,text=True).stdout)
+top=os.getpid()
+while ps(top)!=1: top=ps(top)
+url,token=sys.argv[1:]
+r=subprocess.run(["curl","-s","-m","10","-H","Authorization: Bearer "+open(token).read(),"-H","X-AAA-Voice: 1",url+"/health"],capture_output=True,text=True,start_new_session=True)
+print(os.getsid(top)); print(r.stdout)`;
+    const [session, answer] = execFileSync("python3", ["-c", probe, api, tokenFile], { encoding: "utf8" }).split("\n");
+    // 시험을 launchd의 앱에서 돌리지 않으면(ssh 등) 줄기 끝이 앱이 아니므로 거절이 맞다
+    assert.equal(JSON.parse(answer).ok === true, session === "1", answer);
   });
 
   await step("Tailnet 프록시 꼴·바꿔 친 이름·틀린 토큰·다른 사이트의 요청은 거절되고 coordinator에 닿지 않는다", async () => {

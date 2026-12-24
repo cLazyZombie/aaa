@@ -116,8 +116,10 @@ fn outside(pid: u32, panes: &[(String, u32)], own: &[u32], jobs: &[String]) -> R
     if process::uid(pid).is_none() || process::uid(pid) != process::uid(std::process::id()) {
         return Err("다른 사용자의 프로세스다");
     }
-    if judge(pid, panes, &[]) != Caller::Outside {
-        return Err(INSIDE);
+    match judge(pid, panes, &[]) {
+        Caller::Pane(_) => return Err(INSIDE),
+        Caller::Detached if !from_app(pid) => return Err(INSIDE),
+        _ => {}
     }
     if own.contains(&pid) || process::ancestors(pid).iter().any(|p| own.contains(p)) {
         return Err(INSIDE);
@@ -126,6 +128,13 @@ fn outside(pid: u32, panes: &[(String, u32)], own: &[u32], jobs: &[String]) -> R
         return Err(INSIDE);
     }
     Ok(())
+}
+
+/// launchd가 띄운 앱의 살아 있는 자손인가. Codex는 명령을 새 세션으로 띄워 떼어 낸 프로세스와 같아 보이지만 조상이 앱까지
+/// 이어진다. 달아난 프로세스는 줄기 끝이 자기(자기가 만든 세션)다
+fn from_app(pid: u32) -> bool {
+    let top = process::ancestors(pid).into_iter().take_while(|p| *p != 1).last();
+    top.is_some_and(|top| process::parent(top) == Some(1) && process::session(top) == Some(1))
 }
 
 #[cfg(all(test, unix))]
@@ -181,6 +190,19 @@ mod tests {
             assert_eq!(outside(pid, &[], &[], &[]), Ok(()));
             assert_eq!(outside(pid, &[], &[], &["다른 묶음".into()]), Ok(()));
         }
+        // Codex처럼 앱이 새 세션으로 띄운 명령: 앱까지 이어질 때만 밖이다
+        use std::os::unix::process::CommandExt;
+        let mut leader = Command::new("sleep");
+        // SAFETY: fork 뒤 async-signal-safe한 setsid만 부른다
+        unsafe {
+            leader.pre_exec(|| if libc::setsid() < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+        }
+        let mut leader = leader.arg("30").spawn().unwrap();
+        assert_eq!(judge(leader.id(), &[], &[]), Caller::Detached);
+        assert_eq!(outside(leader.id(), &[], &[], &[]).is_ok(), from_app(leader.id()));
+        assert!(outside(leader.id(), &[], &[me], &[]).is_err(), "자동화가 새 세션으로 띄운 것");
+        leader.kill().unwrap();
+        leader.wait().unwrap();
         if let Some(job) = aaa_common::tcp_peer::job(pid) {
             assert!(outside(pid, &[], &[], &[job]).is_err(), "aaa 묶음에 남은 프로세스");
         }
