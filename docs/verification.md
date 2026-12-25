@@ -35,6 +35,19 @@ Rust 개발은 `--package`로 지정한 crate의 포맷을 먼저 확인한 다�
 웹도 확인하려면 `--spec` 또는 `--all-specs`를 함께 쓴다.
 계획·결과 원장의 `e2e_selection`은 변경 파일 자동 선택(`changed-specs`), 명시한 목록(`explicit`), 전체 목록(`all`), 착지 목록(`landing`)을 구분한다.
 
+### Playwright 판이 다를 때
+
+웹 E2E는 Playwright 1.64.1만 받는다. 전역에 다른 판이 있으면 전역은 그대로 두고 이 worktree의 `target`에 패키지만 받아
+`NODE_PATH`로 넘긴다. 브라우저는 사용자 공용 캐시의 것을 쓴다. 그 판의 브라우저가 캐시에 없으면 E2E가 시작하지 못한다.
+
+```sh
+npm install --prefix "$PWD/target/playwright-1.64.1" --no-save --no-audit --no-fund playwright@1.64.1
+export NODE_PATH="$PWD/target/playwright-1.64.1/node_modules"
+nice -n 15 bash scripts/ci-local.sh --only web,e2e,public --spec 23
+```
+
+`verify.py`의 develop과 landing도 같은 `NODE_PATH`를 물려받는다.
+
 ## Linux musl 링크
 
 일반 Linux 작업은 glibc를 사용한다. GitHub의 `musl-x86_64`와 `musl-aarch64` 작업은 각각 해당 CPU의

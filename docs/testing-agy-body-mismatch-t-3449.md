@@ -80,8 +80,7 @@ host의 제출 함수(`submit_traced`)에도 실제 agy를 물려 보았다. Ent
 - `CSI ? 7 l`(자동 줄바꿈 끄기)은 여전히 무시한다. 이번 측정에서는 차이를 만들지 않았다.
 - Windows에서는 로그인 정보를 읽을 수 없는 세션이라 agy의 로그인 화면 입력칸에서 확인했다. 대화 입력창은 확인하지 못했다.
 
-- 44열에서는 막 띄운 agy의 안내 글이 `Auto mode: edits & safe commands auto-...`로 잘린다. 빈 입력창이 아니라 초안으로 읽혀 글을
-  넣기 전에 멈춘다(`agy_prompt_blocked result=draft`). `body_mismatch`와는 다른 문제라 고치지 않았다.
+- 44열에서 막 띄운 agy의 잘린 안내 글을 초안으로 읽던 문제는 [t-3455](testing-agy-mode-hint-t-3455.md)에서 고쳤다.
 - Windows의 실제 Codex에서는 재지 않았다.
 
 ## 시험

@@ -184,7 +184,10 @@ fn input_box(kind: &str, lines: &[Line]) -> Option<(usize, Vec<Line>)> {
             Some((at, rows))
         }
         "codex" => last(&|_, l| trimmed_starts(l, "›")).and_then(|at| Some((at, vec![after(&lines[at], '›')?]))),
-        "agy" => agy_box(lines).ok().map(|(at, rows, _)| (at, rows)),
+        // agy가 빈 편집기에 그린 실행 모드 안내는 친 글이 아니다.
+        "agy" => {
+            agy_box(lines).ok().map(|(at, rows, mode_hint)| (at, if mode_hint { vec![Line::new()] } else { rows }))
+        }
         "cursor" => last(&|_, l| trimmed_starts(l, "→")).and_then(|at| Some((at, vec![after(&lines[at], '→')?]))),
         // `│ > ` (or `!` shell mode, `*` yolo mode) in a bordered box.
         "gemini" => {
@@ -277,6 +280,7 @@ fn agy_bottom_rule(line: &[Cell]) -> bool {
             .is_some_and(|percent| (1..=3).contains(&percent.len()) && percent.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// 편집기의 첫 행 번호, 행들, 그 행이 빈 편집기의 실행 모드 안내인지.
 // 슬래시 목록·사용량 창은 상자 아래에 별도 줄을 그린다. 글이 있으면 단축키 대신 모델을 표시한다.
 fn agy_box(lines: &[Line]) -> Result<(usize, Vec<Line>, bool), AgyPromptError> {
     use AgyPromptError::*;
@@ -360,7 +364,26 @@ fn agy_box(lines: &[Line]) -> Result<(usize, Vec<Line>, bool), AgyPromptError> {
     if !shortcuts && rows.iter().all(|row| typed(row).trim().is_empty()) {
         return Err(BlankWithoutShortcuts);
     }
-    Ok((at, rows, shortcuts))
+    // 같은 글을 직접 치거나 붙여넣으면 단축키 안내가 사라진다. 두 표지가 함께 있어야 빈 편집기의 안내다.
+    let mode_hint = shortcuts && agy_mode_hint(text(&lines[at - 1]).trim_end().chars().count(), &rows);
+    Ok((at, rows, mode_hint))
+}
+
+/// 편집기에 실행 모드 안내 한 줄만 있나. 본문 폭(전체 열에서 3을 뺀 값, `AgyDraft::compare`와 같다)을 넘는 안내는 끝 세 칸을
+/// `...`로 바꿔 그린다(t-3455, 9~120열 실측). 폭에서 셈한 모양과 정확히 같을 때만 안내로 본다.
+fn agy_mode_hint(cols: usize, rows: &[Line]) -> bool {
+    let [first, rest @ ..] = rows else { return false };
+    let width = cols.saturating_sub(3);
+    let first = text(first);
+    let shown = first.strip_prefix(' ').unwrap_or(&first).trim_end();
+    rest.iter().all(|row| text(row).trim().is_empty())
+        && AGY_MODE_HINTS.iter().any(|hint| {
+            if hint.len() <= width {
+                shown == *hint
+            } else {
+                shown.strip_suffix("...").is_some_and(|head| head == &hint[..width.saturating_sub(3)])
+            }
+        })
 }
 
 fn agy_task_row(row: &str) -> bool {
@@ -434,7 +457,7 @@ impl AgyDraft {
     pub(crate) fn inspect(screen: &aaa_proto::ScreenText) -> Result<Self, AgyPromptError> {
         // ANSI 사본은 빈 칸을 커서 이동으로 인코딩한다. 화면 사본의 줄에는 편집기 들여쓰기와 칸 위치가 남는다.
         let lines = screen.lines.join("\n");
-        let (screen_start, rows, shortcuts) = agy_box(&parse(&lines))?;
+        let (screen_start, rows, mode_hint) = agy_box(&parse(&lines))?;
         let mut rows: Vec<_> = rows.iter().map(|row| typed(row)).collect();
         let above = rows.first().and_then(|row| agy_hidden_rows(row, '↑')).unwrap_or(0);
         let below = rows.last().and_then(|row| agy_hidden_rows(row, '↓')).unwrap_or(0);
@@ -453,9 +476,6 @@ impl AgyDraft {
                 row.strip_prefix(indent).unwrap_or(row).trim_end().to_owned()
             })
             .collect();
-        // 같은 글을 직접 붙여넣으면 단축키 대신 모델 상태줄이 표시된다.
-        let mode_hint =
-            shortcuts && above == 0 && below == 0 && rows.len() == 1 && AGY_MODE_HINTS.contains(&rows[0].as_str());
         Ok(Self { screen_start, mode_hint, above, below, rows })
     }
 
@@ -566,28 +586,32 @@ fn agy_hidden_rows(row: &str, arrow: char) -> Option<usize> {
 
 /// Codex가 사이드 칸을 열었으면(t-3140) 분할선 왼쪽 본 작업 칸만 읽는다. 한 줄에 두 입력칸(`› 본 작업 … │› 사이드`)이 함께
 /// 있어 사이드에 남은 글을 본 작업 입력칸의 글로 읽었다. 칸 자리는 화면을 다시 놓아 센다(줄여 쓴 빈 칸·넓은 글자).
+///
+/// agy는 편집기 들여쓰기와 폭으로 안내 글을 가르므로 줄여 쓴 빈 칸을 되살려 읽는다(t-3455).
 fn kind_lines(kind: &str, screen: &str) -> Vec<Line> {
+    if kind == "agy" {
+        return aaa_vt::screen_grid(screen)
+            .iter()
+            .map(|row| {
+                let end = row.iter().rposition(|c| !c.text.trim().is_empty()).map_or(0, |last| last + 1);
+                grid_line(&row[..end])
+            })
+            .collect();
+    }
     if kind == "codex" {
         let grid = aaa_vt::screen_grid(screen);
         if let Some(end) = crate::codex_focus::main_pane_end(&grid) {
-            return grid
-                .iter()
-                .map(|row| {
-                    row[..end]
-                        .iter()
-                        .filter(|c| !c.wide_tail)
-                        .map(|c| Cell {
-                            ch: c.text.chars().next().unwrap_or(' '),
-                            dim: c.dim,
-                            reverse: c.inverse,
-                            bg: String::new(),
-                        })
-                        .collect()
-                })
-                .collect();
+            return grid.iter().map(|row| grid_line(&row[..end])).collect();
         }
     }
     parse(screen)
+}
+
+fn grid_line(row: &[aaa_vt::GridCell]) -> Line {
+    row.iter()
+        .filter(|c| !c.wide_tail)
+        .map(|c| Cell { ch: c.text.chars().next().unwrap_or(' '), dim: c.dim, reverse: c.inverse, bg: String::new() })
+        .collect()
 }
 
 /// 입력창에 누가 쓰던 글이 있나. 읽을 수 없는 입력창(모르는 harness)은 없는 것으로 본다.
@@ -807,6 +831,39 @@ mod tests {
                 assert_eq!(draft.empty(), empty);
             }
         }
+    }
+
+    /// 실제 agy 1.6.4에서 뜬 화면(t-3455)이다. 편집기 위의 배너만 지어낸 글로 바꿨다. 색 있는 글로 읽는 판정과 화면 줄로 읽는
+    /// 판정이 같아야 한다. 같은 자료로 aaa-agent의 쉼 판정도 본다.
+    #[test]
+    fn agy_tells_the_mode_hint_of_every_size_from_a_draft() {
+        let screens: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/prompt_box/agy-screens.json")).unwrap();
+        let mut wrong = Vec::new();
+        for case in screens.as_array().unwrap() {
+            let size = |key: &str| case[key].as_u64().unwrap() as u16;
+            let mut vt = aaa_vt::Vt::new(size("rows"), size("cols"));
+            vt.feed(case["ansi"].as_str().unwrap().trim_end_matches('\n').replace('\n', "\r\n").as_bytes());
+            let screen = vt.text("s");
+            let lines: Vec<String> = serde_json::from_value(case["lines"].clone()).unwrap();
+            assert_eq!(screen.lines[..lines.len()], lines, "{}", case["name"]);
+            let from_lines = match AgyDraft::read(&screen) {
+                None => Draft::Unknown,
+                Some(draft) if draft.empty() => Draft::Empty,
+                Some(_) => Draft::Typed,
+            };
+            let want = match case["want"].as_str().unwrap() {
+                "empty" => Draft::Empty,
+                "typed" => Draft::Typed,
+                "unknown" => Draft::Unknown,
+                other => panic!("{other}"),
+            };
+            let got = (from_lines, check("agy", &screen.ansi));
+            if got != (want, want) {
+                wrong.push(format!("{}: want {want:?}, got {got:?}", case["name"]));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     /// 실제 agy 1.6.4의 44열 화면에서 읽은 행이다(본문 폭 41칸, t-3449). 40자 커밋 이름 뒤의 문장부호가 행을 꽉 채운다.

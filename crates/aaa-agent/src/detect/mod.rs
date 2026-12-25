@@ -223,6 +223,20 @@ mod tests {
         }
     }
 
+    /// 실제 agy 화면(t-3455). host가 빈 편집기로 읽는 화면은 여기서 쉼이고, 초안이 있으면 쉼이 아니다.
+    #[test]
+    fn agy_mode_hint_of_every_size_is_a_visible_idle_prompt() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../aaa-host/tests/fixtures/prompt_box/agy-screens.json");
+        let screens: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        for case in screens.as_array().unwrap() {
+            let lines: Vec<String> = serde_json::from_value(case["lines"].clone()).unwrap();
+            let text = text_from_screen(&lines, 0);
+            let found = detect(Harness::Agy, DetectionInput { screen: &text, osc_title: "", osc_progress: "" });
+            let empty = case["want"] == "empty";
+            assert_eq!((found.state == State::Idle, found.visible_idle), (empty, empty), "{}", case["name"]);
+        }
+    }
+
     /// 실제 화면 fixture가 herdr 원본 엔진과 같은 상태·규칙·보이는 표지로 판정된다(`fixtures/expected.txt`)
     #[test]
     fn real_screens_match_the_reference_engine() {

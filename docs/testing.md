@@ -5296,3 +5296,4 @@ E2E 134의 Codex 초기 사용량 응답·native press 경합 대조와 수리�
 - [음성 API 검증(t-3410)](testing-voice-t-3410.md)
 - [Windows 자식 프로세스의 경로 표기 검증(t-3421)](testing-windows-child-paths-t-3421.md)
 - [agy 입력이 글을 다 읽고도 멈추는 문제 검증(t-3449)](testing-agy-body-mismatch-t-3449.md)
+- [막 띄운 agy의 안내 글을 빈 입력창으로 읽기 검증(t-3455)](testing-agy-mode-hint-t-3455.md)

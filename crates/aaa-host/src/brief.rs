@@ -527,6 +527,18 @@ mod tests {
         }
     }
 
+    /// 막 띄운 agy의 실제 화면(t-3455). 실행 모드 안내가 떠 있어도 첫 글을 치고, 초안이 있으면 기다린다.
+    #[test]
+    fn agy_first_try_types_over_the_mode_hint_but_not_over_a_draft() {
+        let screens: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/prompt_box/agy-screens.json")).unwrap();
+        for case in screens.as_array().unwrap() {
+            let ansi = case["ansi"].as_str().unwrap();
+            let got = step(&Look { kind: "agy", ..look(ansi, 0, IDLE, Sender::Ticker) });
+            assert_eq!(got == Step::Type, case["want"] == "empty", "{}: {got:?}", case["name"]);
+        }
+    }
+
     #[test]
     fn first_try_waits_for_a_ready_agent_and_an_empty_box() {
         let empty = claude("", "");
