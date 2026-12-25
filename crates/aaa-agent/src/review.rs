@@ -36,7 +36,7 @@ const MAX_ENVELOPE: usize = REVIEW_MAX_RESULT * 4;
 /// 약 3.6바이트가 한 토큰이라(o200k 근사) 256 KiB는 Codex 약 7만 토큰이고, 나머지는 지침·파일 읽기·추론·답이 쓴다.
 /// Codex app-server 입력 상한(1,048,576자)보다 훨씬 작다.
 pub(super) const PART_MAX: usize = 256 * 1024;
-/// 한 검수에서 함께 돌리는 조각 수 상한. 조각은 같은 계정·같은 600초 안에서 동시에 돈다.
+/// 한 검수에서 함께 돌리는 조각 수 상한. 조각은 같은 계정·같은 1,800초(30분) 안에서 동시에 돈다.
 pub(super) const MAX_PARTS: usize = 4;
 /// 검수 patch를 Git에서 읽는 상한(메모리 보호). 실제 한도는 조각 수로 센다.
 pub(super) const PATCH_READ_MAX: usize = aaa_common::diff::OUTPUT_MAX_BYTES;

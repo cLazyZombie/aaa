@@ -51,9 +51,9 @@ else:
             job = start()
             peer, _ = server.accept()
             with peer:
-                peer.settimeout(625)
+                peer.settimeout(1825)
                 assert peer.recv(5, socket.MSG_WAITALL) == b"ready"
-                failed = call("status", job, "--wait", timeout=630)["job"]
+                failed = call("status", job, "--wait", timeout=1830)["job"]
                 assert peer.recv(1) == b"", "시간 초과 뒤 실행기가 종료한다"
         assert failed["state"] == "failed", failed
         trace = failed["timeout"]
@@ -61,7 +61,7 @@ else:
         assert [stage["stage"] for stage in trace["stages"]] == [
             "prepare_candidate", "start_harness", "send_input", "wait_output", "wait_child_exit",
         ], trace
-        assert 600000 <= trace["elapsed_ms"] < 620000, trace
+        assert 1800000 <= trace["elapsed_ms"] < 1820000, trace
         assert trace["output_received"] and trace["child_exited_at_timeout"] is False, trace
         assert trace["child_exit_confirmed"], trace
         assert call("status", job)["job"] == failed

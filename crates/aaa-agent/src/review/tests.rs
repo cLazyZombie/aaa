@@ -236,7 +236,7 @@ async fn big_document_diffs_are_reviewed_whole_or_in_parts() {
     assert_eq!(fs::read_dir(lab.dir.join("state/review-work")).unwrap().count(), 0);
 }
 
-/// 먼저 실패한 조각이 나머지를 멈춘다: 600초를 기다리지 않고 그 조각의 실패 사유로 끝난다.
+/// 먼저 실패한 조각이 나머지를 멈춘다: 1,800초를 기다리지 않고 그 조각의 실패 사유로 끝난다.
 #[tokio::test]
 async fn a_failed_part_stops_the_others_and_keeps_its_reason() {
     let lab = Lab::new();
@@ -244,7 +244,7 @@ async fn a_failed_part_stops_the_others_and_keeps_its_reason() {
     lab.write("docs/fail.md", 1_200);
     lab.write("docs/hang.md", 1_200);
     let commit = lab.commit("fail and hang");
-    // 멈춤이 없으면 600초 마감까지 돈다. 60초는 그때 멈추는 안전 상한이다.
+    // 멈춤이 없으면 1,800초 마감까지 돈다. 60초는 그때 멈추는 안전 상한이다.
     let (result, used) =
         tokio::time::timeout(std::time::Duration::from_secs(60), lab.review(&base, &commit)).await.unwrap();
     let error = format!("{:#}", result.unwrap_err());

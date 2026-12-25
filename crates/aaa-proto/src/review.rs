@@ -3,7 +3,7 @@ use crate::SecretText;
 use serde::{Deserialize, Serialize};
 
 pub const REVIEW_FEATURE: &str = "review.v1";
-pub const REVIEW_RUN_SECS: u64 = 600;
+pub const REVIEW_RUN_SECS: u64 = 1_800;
 pub const REVIEW_MAX_RESULT: usize = 32 * 1024;
 
 pub fn review_id_ok(id: &str) -> bool {

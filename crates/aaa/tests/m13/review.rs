@@ -9,7 +9,7 @@ fn remote_review_is_pinned_owned_and_cancellable() {
 }
 
 #[test]
-#[ignore = "가짜 Claude의 실제 600초 실행 상한을 재현한다"]
+#[ignore = "가짜 Claude의 실제 1,800초 실행 상한을 재현한다"]
 fn remote_review_records_production_timeout() {
     remote_review(true);
 }
@@ -196,7 +196,7 @@ fn run_probe(w: &World, pane: &str, base: &str, mode: &str) {
         &format!("python3 {python:?} {:?} {:?} {base} {mode} > {output:?} 2>&1\nprintf '%s' \"$?\" > {done:?}\necho review-probe-{mode}-done\n", lab::BIN, w.scripts),
     );
     w.h.ok(&["pane", "run", pane, &format!("post-probe {script}")]);
-    let timeout = if mode == "timeout" { Duration::from_secs(650) } else { T };
+    let timeout = if mode == "timeout" { Duration::from_secs(aaa_proto::REVIEW_RUN_SECS + 50) } else { T };
     w.h.wait_output(pane, &format!("review-probe-{mode}-done"), timeout);
     assert_eq!(fs::read_to_string(done).unwrap(), "0", "{}", fs::read_to_string(output).unwrap());
     if mode == "timeout" {
