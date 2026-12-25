@@ -176,7 +176,7 @@ impl Host {
                 .iter()
                 .find(|q| task.id.as_ref() == Some(&q.task_id) && matches!(q.state, S::Queued | S::Check))
                 .map(|q| q.profile.as_str());
-            let reserved = old_reserved.filter(|_| old.and_then(&implementation) == implementation(&task));
+            let reserved = old_reserved.filter(|_| old.and_then(implementation) == implementation(&task));
             let name = effective_profile(&task, reserved);
             let account = review.account.as_ref().filter(|account| {
                 previous.and_then(|r| r.account.as_ref()) != Some(*account)
