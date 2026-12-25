@@ -2915,7 +2915,9 @@ fn agy_test_activity(h: &Arc<Host>, activity: &str, at_ms: u64) {
 
 fn agy_test_screen(body: &str, typed: bool) -> String {
     let footer = if typed { "     Gemini 4 Neon · high" } else { "? for shortcuts" };
-    format!("────────────────\n> {body}\n────────────────\n{footer}")
+    // 실제 agy의 테두리는 화면 폭과 같다(`agy_test_snapshot`의 80열). 안내 글의 잘림을 이 폭으로 셈한다.
+    let rule = "─".repeat(80);
+    format!("{rule}\n> {body}\n{rule}\n{footer}")
 }
 
 fn agy_test_snapshot(ansi: String) -> aaa_proto::ScreenText {

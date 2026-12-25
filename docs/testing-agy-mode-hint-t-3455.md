@@ -9,7 +9,7 @@ PTY(macOS)에서 화면을 떠 확인했다.
 | 읽는 곳 | 쓰는 때 | 고치기 전 |
 | --- | --- | --- |
 | `aaa-host` `AgyDraft` | 제출 직전, 대기 메시지 | 잘린 안내를 초안으로 읽음 |
-| `aaa-host` `prompt_box::check`·`box_text` | 첫 글(brief) 배달, 멈춘 thread 재개 | 80열의 온전한 안내도 초안이나 모름으로 읽음 |
+| `aaa-host` `prompt_box::check`·`box_text` | 첫 글(brief) 배달, 다시 띄운 thread의 대기 메시지 | 80열의 온전한 안내도 초안이나 모름으로 읽음 |
 | `aaa-agent` `agy.toml`의 `idle_prompt` | 쉼 상태 판정 | 잘린 안내면 상태를 모름 |
 
 둘째는 색 있는 글(`ScreenText.ansi`)이 빈 칸을 커서 이동으로 줄여 쓰는데 그 칸을 버리고 읽은 탓도 있다. 이제 칸을 되살려 읽고,
