@@ -46,6 +46,9 @@ ConPTY는 시작할 때 `CSI ? 9001 h`(win32-input-mode)로 키를 `CSI Vk ; Sc 
 | 60×12, 83×24 | 섞음 | 재지 않음 | 176/176 |
 | 44×14 | 행을 꽉 채우는 경우를 모은 것 | 44/55 | 55/55 |
 
+host의 제출 함수(`submit_traced`)에도 실제 agy를 물려 보았다. Enter는 agy에 넘기지 않고 세기만 했다. 44열 14행에서 65~462자 글
+여섯 가지가 모두 원문 대조를 지나 Enter 한 번으로 끝났다. 요약 문구를 인용한 글도 들어 있다.
+
 ## 남긴 기록
 
 `agy_draft_wait`의 `body_mismatch`에 첫 차이의 행(0부터)과 종류를 `diff_row=18 diff=char`처럼 남긴다. 종류는 `newline`·`space`·
@@ -56,6 +59,10 @@ ConPTY는 시작할 때 `CSI ? 9001 h`(win32-input-mode)로 키를 `CSI Vk ; Sc 
 - agy는 탭을 공백 네 칸으로, U+00A0과 U+3000을 보통 공백으로 바꿔 넣는다. 글이 실제로 달라지므로 전처럼 멈춘다(`diff=space`).
 - `CSI ? 7 l`(자동 줄바꿈 끄기)은 여전히 무시한다. 이번 측정에서는 차이를 만들지 않았다.
 - Windows에서는 로그인 정보를 읽을 수 없는 세션이라 agy의 로그인 화면 입력칸에서 확인했다. 대화 입력창은 확인하지 못했다.
+
+- 44열에서는 막 띄운 agy의 안내 글이 `Auto mode: edits & safe commands auto-...`로 잘린다. 빈 입력창이 아니라 초안으로 읽혀 글을
+  넣기 전에 멈춘다(`agy_prompt_blocked result=draft`). `body_mismatch`와는 다른 문제라 고치지 않았다.
+- Windows의 cmd와 PowerShell에서는 같은 인코딩의 기호와 이모지가 한 번씩만 들어갔다. Claude와 Codex에서는 재지 않았다.
 
 ## 시험
 
