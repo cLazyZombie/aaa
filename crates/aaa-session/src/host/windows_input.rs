@@ -16,6 +16,7 @@ fn key_reader() {
     let Some(out) = std::env::var_os(READER) else { return };
     // 글이 끝내 오지 않으면 스스로 끝난다. 남으면 session host와 시험도 끝나지 못한다.
     std::thread::spawn(|| {
+        // fixed wait: 멈춘 자식을 끝내는 안전 상한
         std::thread::sleep(Duration::from_secs(25));
         std::process::exit(1);
     });

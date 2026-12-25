@@ -53,13 +53,8 @@ fn push_char(out: &mut Vec<u8>, ch: char) {
         out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
         return;
     }
-    let mut units = [0; 2];
-    let units = ch.encode_utf16(&mut units);
-    for unit in units.iter() {
+    // 뗌은 보내지 않는다: agy는 뗌까지 받으면 이모지를 두 번 넣고, 뗌이 필요한 프로그램은 없었다(cmd·PowerShell·Claude·crossterm 확인)
+    for unit in ch.encode_utf16(&mut [0; 2]) {
         out.extend_from_slice(format!("\x1b[0;0;{unit};1;0;1_").as_bytes());
-    }
-    // 두 단위로 나뉘는 글자는 누름만 보낸다: agy는 뗌까지 받으면 이모지를 두 번 넣는다
-    if let [unit] = units {
-        out.extend_from_slice(format!("\x1b[0;0;{unit};0;0;1_").as_bytes());
     }
 }

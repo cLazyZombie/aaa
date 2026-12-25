@@ -16,7 +16,17 @@ agy는 누른 키의 글자만 읽어 뒤쪽 글자가 사라진다. 보낸 바�
 
 ConPTY는 시작할 때 `CSI ? 9001 h`(win32-input-mode)로 키를 `CSI Vk ; Sc ; Uc ; Kd ; Cs ; Rc _` 꼴로 달라고 한다. 이 요청을
 무시해 왔다. 이제 session host가 요청을 기억하고, ASCII와 한글 음절 밖의 글자를 그 꼴로 보낸다(`aaa-vt` `Win32Input`).
-사람이 웹에서 친 글도 같은 길을 지난다. 실제 agy 입력칸에 위 글자가 모두 들어갔다. 이모지는 뗌까지 보내면 두 번 들어가 누름만 보낸다.
+사람이 웹에서 친 글도, 다른 harness와 셸의 pane도 같은 길을 지난다. 위 글자를 넣어 화면에 몇 번 나오는지 보았다.
+
+| 프로그램(Windows 11) | 고치기 전 | 고친 뒤 |
+| --- | --- | --- |
+| agy 1.6.4 로그인 화면 입력칸 | 기호가 사라짐 | 모두 한 번 |
+| Claude Code 2.1.358 입력창 | 모두 한 번 | 모두 한 번 |
+| crossterm으로 키를 읽는 자식(누름) | 기호가 사라짐 | 모두 한 번 |
+| cmd, PowerShell | 재지 않음 | 모두 한 번 |
+
+뗌 사건은 보내지 않는다. agy는 뗌까지 받으면 이모지를 두 번 넣었고, 뗌이 있어야 글자를 받는 프로그램은 없었다. Codex는 시험한
+Windows에 없어 crossterm으로 대신했다.
 
 - 요청을 내지 않는 ConPTY(오래된 Windows)에는 전처럼 보낸다.
 - 이미 떠 있는 session host는 옛 실행 파일이다. 새로 띄우거나 재시작한 세션부터 적용된다.
@@ -62,7 +72,7 @@ host의 제출 함수(`submit_traced`)에도 실제 agy를 물려 보았다. Ent
 
 - 44열에서는 막 띄운 agy의 안내 글이 `Auto mode: edits & safe commands auto-...`로 잘린다. 빈 입력창이 아니라 초안으로 읽혀 글을
   넣기 전에 멈춘다(`agy_prompt_blocked result=draft`). `body_mismatch`와는 다른 문제라 고치지 않았다.
-- Windows의 cmd와 PowerShell에서는 같은 인코딩의 기호와 이모지가 한 번씩만 들어갔다. Claude와 Codex에서는 재지 않았다.
+- Windows의 실제 Codex에서는 재지 않았다.
 
 ## 시험
 

@@ -1057,13 +1057,10 @@ fn win32_input_sends_symbols_as_pressed_keys() {
     // 제어열·ASCII·한글은 그대로
     let plain = "\x1b[200~첫 줄 a-Z\n둘째\x1b[201~\r";
     assert_eq!(input.encode(plain.as_bytes()), plain.as_bytes());
-    assert_eq!(input.encode("가·나".as_bytes()), "가\x1b[0;0;183;1;0;1_\x1b[0;0;183;0;0;1_나".as_bytes());
+    assert_eq!(input.encode("가·나".as_bytes()), "가\x1b[0;0;183;1;0;1_나".as_bytes());
     for ch in ['…', '→', '—', '「', '“', '・', '✓'] {
         let unit = ch as u32;
-        assert_eq!(
-            input.encode(ch.to_string().as_bytes()),
-            format!("\x1b[0;0;{unit};1;0;1_\x1b[0;0;{unit};0;0;1_").as_bytes()
-        );
+        assert_eq!(input.encode(ch.to_string().as_bytes()), format!("\x1b[0;0;{unit};1;0;1_").as_bytes());
     }
     // 두 단위로 나뉘는 글자는 누름 둘
     assert_eq!(input.encode("😀".as_bytes()), b"\x1b[0;0;55357;1;0;1_\x1b[0;0;56832;1;0;1_");
@@ -1074,7 +1071,7 @@ fn win32_input_holds_a_split_character_and_keeps_other_bytes() {
     let mut input = Win32Input::default();
     let dot = "·".as_bytes();
     assert_eq!(input.encode(&[b'a', dot[0]]), b"a");
-    assert_eq!(input.encode(&[dot[1], b'b']), b"\x1b[0;0;183;1;0;1_\x1b[0;0;183;0;0;1_b");
+    assert_eq!(input.encode(&[dot[1], b'b']), b"\x1b[0;0;183;1;0;1_b");
     // 옛 마우스 좌표처럼 UTF-8이 아닌 바이트는 바꾸지 않는다
     assert_eq!(input.encode(b"\x1b[M \xff!"), b"\x1b[M \xff!");
 }
