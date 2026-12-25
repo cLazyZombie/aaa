@@ -1075,6 +1075,12 @@ fn win32_input_sends_a_trailing_escape_as_a_key() {
     assert_eq!(input.encode("가\x1b".as_bytes()), format!("가{esc}").as_bytes());
     assert_eq!(input.encode(b"\x1b["), b"\x1b[219;26;91;1;2;1_\x1b[219;26;91;0;2;1_");
     assert_eq!(input.encode(b"\x1bO"), b"\x1b[79;24;79;1;18;1_\x1b[79;24;79;0;18;1_");
+    assert_eq!(input.encode(b"\x1b\x7f"), b"\x1b[8;14;8;1;2;1_\x1b[8;14;8;0;2;1_");
+    assert_eq!(input.encode(b"\x1b\x1b"), [esc, esc].concat().as_bytes());
+    for tail in ["]", "P", "X", "^", "_"] {
+        let key = String::from_utf8(input.encode(format!("\x1b{tail}").as_bytes())).unwrap();
+        assert!(key.contains(&format!(";{};1;", tail.as_bytes()[0])), "{key:?}");
+    }
     // 덜 온 글자는 Esc 뒤로 밀리지 않는다
     assert_eq!(input.encode(b"\xc2\x1b"), [b"\xc2", esc.as_bytes()].concat());
     assert_eq!(input.encode(b"a"), b"a");

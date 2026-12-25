@@ -96,11 +96,16 @@ async fn typed_symbols_reach_a_program_that_reads_pressed_keys() {
         let (r, w) = tokio::io::split(stream);
         let (tx, mut rx) = (spawn_writer(w, MAX_FRAME), FrameRx::new(r, MAX_FRAME));
         tx.json(&SessionMsg::Hello { proto: SESSION_IPC, token }).await.unwrap();
-        // 기호를 받은 뒤의 Esc·Alt+[·Alt+O는 따로 쓴 채로 끝나도 바로 가야 한다. 앞 글이 자식에게 간 표지를 보고 다음 글을 쓴다.
+        // 기호를 받은 뒤의 Esc와 Alt 키는 따로 쓴 채로 끝나도 바로 가야 한다. 앞 글이 자식에게 간 표지를 보고 다음 글을 쓴다.
         let long = "·…→—✓😀".repeat(40);
         let mut wanted = String::new();
         let mut mark = "key-reader-ready".to_owned();
-        for data in [TEXT, "\x1b", "가", "\x1b[", "나", "\x1bO", "다", "라\x1b", &long, "\r"] {
+        // 하나씩 따로 쓰는 Alt+글자(Backspace 포함)와 Alt+Esc
+        let alt: Vec<String> = (' '..='\x7f').chain(['\x1b']).map(|key| format!("\x1b{key}")).collect();
+        let mut writes: Vec<Vec<&str>> = [TEXT, "\x1b", "가", "라\x1b", &long].map(|data| vec![data]).into();
+        writes.push(alt.iter().map(String::as_str).collect());
+        writes.push(vec!["\r"]);
+        for group in writes {
             loop {
                 tx.json(&SessionMsg::Req { id: "screen".into(), body: SessionRequest::Screen }).await.unwrap();
                 let shown = loop {
@@ -120,9 +125,11 @@ async fn typed_symbols_reach_a_program_that_reads_pressed_keys() {
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            let body = SessionRequest::Input { data: B64(data.as_bytes().to_vec()) };
-            tx.json(&SessionMsg::Req { id: "input".into(), body }).await.unwrap();
-            wanted.push_str(data);
+            for data in group {
+                let body = SessionRequest::Input { data: B64(data.as_bytes().to_vec()) };
+                tx.json(&SessionMsg::Req { id: "input".into(), body }).await.unwrap();
+                wanted.push_str(data);
+            }
             mark = format!("key-reader-got={};", wanted.encode_utf16().count());
         }
         while rx.next().await.is_ok_and(|m| m.is_some()) {}

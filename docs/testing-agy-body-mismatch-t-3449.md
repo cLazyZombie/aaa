@@ -30,10 +30,10 @@ ConPTY는 시작할 때 `CSI ? 9001 h`(win32-input-mode)로 키를 `CSI Vk ; Sc 
 
 ### 기호 뒤의 Esc
 
-ConPTY는 이 꼴을 한 번 받으면 모든 키가 이 꼴로 온다고 보고, 쓰기 끝에 남은 `ESC`·`ESC [`·`ESC O`를 다음 글까지 붙든다(Windows
-Terminal의 `StateMachine::ProcessString`). 기호만 바꿔 보냈을 때 실제 Claude 입력창에서 기호 뒤의 Esc가 두 번 다 듣지 않았다. 그래서
-쓰기 끝의 이 셋(Esc, Alt+[, Alt+O)도 ConPTY가 만들던 것과 같은 누름과 뗌으로 보낸다. 고친 뒤 Claude에서 Esc 한 번에 `esc again to
-clear`가 뜨고 두 번에 글이 지워졌다.
+ConPTY는 이 꼴을 한 번 받으면 모든 키가 이 꼴로 온다고 보고, 쓰기 끝의 덜 끝난 열을 다음 글까지 붙든다(Windows Terminal의
+`StateMachine::ProcessString`·`_EventEscape`). 기호만 바꿔 보냈을 때 실제 Claude 입력창에서 기호 뒤의 Esc가 두 번 다 듣지 않았다.
+따로 누른 Esc, Alt+Esc, Alt+Backspace, Alt와 `[` `]` `O` `P` `X` `^` `_`가 여기에 든다. 쓰기 끝의 이 키들도 ConPTY가 만들던 것과
+같은 누름과 뗌으로 보낸다(Alt+Esc는 Esc 두 번). 고친 뒤 Claude에서 Esc 한 번에 `esc again to clear`가 뜨고 두 번에 글이 지워졌다.
 
 - Windows 빌드 26100(11 24H2, Server 2025)부터만 이 꼴로 보낸다. 공개 소스의 옛 conhost(1.14·1.18)는 입력을 256바이트씩 읽고 경계에
   걸린 열을 글자로 흘려 긴 글이 깨질 수 있다. 그런 Windows에서는 전처럼 보내므로 agy의 기호는 여전히 사라지고 제출이 멈춘다.
@@ -88,7 +88,8 @@ host의 제출 함수(`submit_traced`)에도 실제 agy를 물려 보았다. Ent
 
 - `aaa-vt`: `tab_stops_move_the_cursor_both_ways`, `text_width_counts_cells_like_the_screen`, `win32_input_*`.
 - `aaa-session`(Windows): `host::windows_input::typed_symbols_reach_a_program_that_reads_pressed_keys`는 실제 session host와
-  ConPTY를 띄워 자식이 받은 누름을 적는다. 기호 뒤에 따로 쓴 Esc·Alt+[·Alt+O와 기호 200개의 글도 본다. 인코딩을 끄면 기호가 빠져,
+  ConPTY를 띄워 자식이 받은 누름을 적는다. 기호 뒤에 따로 쓴 Esc, Alt+ASCII
+  96자(Backspace 포함), Alt+Esc와 기호 240개의 글도 본다. 인코딩을 끄면 기호가 빠져,
   Esc를 날것으로 보내면 Esc가 오지 않아 실패하는 것을 Windows 11 실기에서 확인했다.
 - `aaa-host`: `agy_counts_spaces_that_overflow_a_full_row`, `agy_paste_segments_stay_below_the_fold_limit_of_the_screen`,
   `agy_distinguishes_paste_summaries_from_other_text`, `agy_reads_the_middle_rows_of_a_long_draft_before_one_enter`.
