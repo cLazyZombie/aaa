@@ -2524,6 +2524,20 @@ async fn agy_waits_for_the_complete_draft_and_sends_at_most_one_enter() {
     }
 }
 
+/// agy 1.6.4는 붙인 줄이 화면 높이의 절반을 넘으면 접는다(t-3449 실측: 10행 5줄, 14행 7줄, 24행 12줄까지 펼친다).
+#[test]
+fn agy_paste_segments_stay_below_the_fold_limit_of_the_screen() {
+    let modes = aaa_vt::KeyModes { bracketed_paste: true, ..Default::default() };
+    let text = (0..30).map(|i| format!("줄 {i}")).collect::<Vec<_>>().join("\n");
+    for (screen_rows, lines) in [(10, 5), (14, 7), (16, 8), (24, 8), (60, 8)] {
+        let paste = String::from_utf8(super::input::agy_segmented_paste(&modes, &text, screen_rows).unwrap()).unwrap();
+        let paste = paste.strip_prefix("\x1b[200~").unwrap().strip_suffix("\x1b[201~").unwrap();
+        let parts: Vec<_> = paste.split("\x1b[201~\x1b[200~").collect();
+        assert_eq!(parts.concat(), text);
+        assert_eq!(parts.iter().map(|part| part.split('\n').count()).max(), Some(lines), "{screen_rows}행");
+    }
+}
+
 /// 실제 agy 1.5.32 편집기의 이동(t-3077 PTY 확인): Ctrl+Home·Ctrl+End는 양끝, Down은 화면 행 하나씩 내려가며
 /// 커서가 보이는 마지막 행을 넘을 때만 창이 따라 내려간다. 마지막 행에서는 더 내려가지 않는다.
 struct FakeAgyEditor {
@@ -2697,6 +2711,10 @@ async fn agy_reads_the_middle_rows_of_a_long_draft_before_one_enter() {
         }
         if case == Case::StaleFrame {
             assert!(events.iter().any(|e| e.detail.starts_with("result=move_pending ")), "이전 화면을 기다리지 않았다");
+        }
+        if case == Case::MiddleMismatch {
+            // 첫 차이의 행과 종류만 남긴다
+            assert!(events.iter().any(|e| e.detail.contains(" diff_row=18 diff=char")), "첫 차이를 남기지 않았다");
         }
         assert!(events.iter().all(|e| !e.detail.contains("착지 안내")), "진단에 본문을 남겼다");
         assert_eq!(events.iter().filter(|e| e.event == "enter_written").count(), usize::from(submit), "{case:?}");

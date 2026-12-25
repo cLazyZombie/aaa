@@ -3,6 +3,9 @@
 //! agent backend가 띄우지만 자기 세션(setsid)으로 분리되어 agent·host가 재시작해도 살아 있다.
 //! agent는 세션별 IPC로 다시 붙는다(token 확인). 자식이 끝나면 마지막 화면을 파일로 남기고 끝난다.
 
+#[cfg(all(test, windows))]
+mod windows_input;
+
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -111,6 +114,8 @@ struct State {
     master: Box<dyn portable_pty::MasterPty + Send>,
     killer: Killer,
     input: std::sync::mpsc::Sender<Vec<u8>>,
+    /// Windows ConPTY가 요청한 꼴로 글을 바꾼다. 다른 OS에서는 쓰지 않는다.
+    win32_input: aaa_vt::Win32Input,
 }
 
 impl State {
@@ -200,12 +205,14 @@ impl State {
         }
     }
 
-    fn write_input(&self, data: B64) -> Result<AgentResponse, ErrorBody> {
+    fn write_input(&mut self, data: B64) -> Result<AgentResponse, ErrorBody> {
         tracing::info!(session = %self.id, bytes = data.0.len(), exited = self.exit.is_some(), "pane 입력: session 수신");
         if self.exit.is_some() {
             return Err(ErrorBody::new(ErrorCode::SessionExited, "세션이 끝났다"));
         }
-        self.input.send(data.0).map(|_| AgentResponse::Done).map_err(|source_error| {
+        // ssh 안의 ConPTY도 같은 요청을 낸다. 끊긴 뒤 남은 요청을 따르지 않게 자기 PTY가 ConPTY일 때만 바꾼다(t-3449)
+        let data = if cfg!(windows) && self.vt.win32_input() { self.win32_input.encode(&data.0) } else { data.0 };
+        self.input.send(data).map(|_| AgentResponse::Done).map_err(|source_error| {
             aaa_common::diagnostic::context(
                 source_error,
                 ErrorBody::new(ErrorCode::SessionExited, "입력 통로가 닫혔다"),
@@ -559,6 +566,7 @@ async fn run(dir: PathBuf, startup: Option<super::files::Startup>) -> Result<()>
         master: pair.master,
         killer,
         input: in_tx,
+        win32_input: aaa_vt::Win32Input::default(),
     };
 
     let mut reader_open = true;

@@ -672,6 +672,20 @@ impl Grid {
         self.col_clamp();
     }
 
+    // aaa(t-3449): CSI I·CSI Z. 줄 끝에 걸린 커서는 xterm.js처럼 옮기지 않는다
+    pub fn col_tab_forward(&mut self, count: u16) {
+        if self.pos.col < self.size.cols {
+            let stop = (self.pos.col / 8).saturating_add(count);
+            self.col_set(stop.saturating_mul(8));
+        }
+    }
+
+    pub fn col_tab_backward(&mut self, count: u16) {
+        if self.pos.col < self.size.cols {
+            self.pos.col = self.pos.col.div_ceil(8).saturating_sub(count) * 8;
+        }
+    }
+
     pub fn col_set(&mut self, i: u16) {
         self.pos.col = i;
         self.col_clamp();

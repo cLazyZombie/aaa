@@ -3,7 +3,19 @@
 //! 기획서는 ghostty-vt를 1순위로 두었지만 빌드에 Zig 0.16이 필요해 M1-1은 순수 Rust `vt100`을 쓴다.
 //! 이 adapter 뒤에서 엔진을 바꿀 수 있게 front·host 쪽은 replay bytes와 글자 화면만 본다.
 
+mod win32_input;
+
 use aaa_proto::{ReadFormat, ReadSource, ScreenText, TermColors};
+pub use win32_input::Win32Input;
+
+/// 한 줄 글이 화면에서 차지하는 칸 수. 화면과 같은 폭 표로 센다.
+pub fn text_width(text: &str) -> usize {
+    // 글자의 폭은 UTF-8 바이트 수를 넘지 않는다
+    let cols = u16::try_from(text.len() + 1).unwrap_or(u16::MAX);
+    let mut p = vt100::Parser::new(1, cols, 0);
+    p.process(text.as_bytes());
+    p.screen().cursor_position().1.into()
+}
 
 pub struct Vt {
     parser: vt100::Parser<Modes>,
@@ -15,6 +27,8 @@ pub struct Vt {
 struct Modes {
     /// modifyOtherKeys 단계(`CSI > 4 ; n m`). Claude Code는 2를 요청하고 Ctrl+Enter를 `CSI 27;5;13~`로 받는다.
     modify_other_keys: u16,
+    /// ConPTY가 요청한 win32-input-mode(`CSI ? 9001 h`)
+    win32_input: bool,
     /// harness 상태 감지에 쓰는 마지막 OSC 0/2 제목과 OSC 9 진행 payload(herdr `AgentOscStateTracker`, pane/osc.rs 494~565).
     /// Claude·Codex는 제목 앞 spinner로 작업 중을 알린다. 빈 제목은 지운다.
     osc_title: Option<String>,
@@ -57,6 +71,10 @@ impl vt100::Callbacks for Modes {
     }
 
     fn unhandled_csi(&mut self, _: &mut vt100::Screen, i1: Option<u8>, i2: Option<u8>, params: &[&[u16]], c: char) {
+        if i1 == Some(b'?') && matches!(c, 'h' | 'l') && params.contains(&[9001].as_slice()) {
+            self.win32_input = c == 'h';
+            return;
+        }
         if i1 != Some(b'>') || i2.is_some() || !matches!(c, 'm' | 'n') {
             return;
         }
@@ -437,6 +455,11 @@ impl Vt {
             bracketed_paste: s.bracketed_paste(),
             modify_other_keys: self.parser.callbacks().modify_other_keys,
         }
+    }
+
+    /// 터미널 쪽이 글을 win32-input-mode 꼴로 달라고 했나(`Win32Input`)
+    pub fn win32_input(&self) -> bool {
+        self.parser.callbacks().win32_input
     }
 
     /// 마지막 OSC 0/2 제목(없거나 지웠으면 빈 글)

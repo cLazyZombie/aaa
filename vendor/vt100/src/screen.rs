@@ -1085,6 +1085,16 @@ impl Screen {
         self.grid_mut().col_dec(offset);
     }
 
+    // CSI I
+    pub(crate) fn cht(&mut self, count: u16) {
+        self.grid_mut().col_tab_forward(count);
+    }
+
+    // CSI Z
+    pub(crate) fn cbt(&mut self, count: u16) {
+        self.grid_mut().col_tab_backward(count);
+    }
+
     // CSI E
     pub(crate) fn cnl(&mut self, offset: u16) {
         self.grid_mut().col_set(0);

@@ -1,0 +1,118 @@
+//! 실제 ConPTY 자식이 받는 키 사건으로 글 입력을 본다(t-3449). agy처럼 누른 키의 글자만 읽는 프로그램을 흉내 낸다.
+
+use super::*;
+use aaa_proto::SpawnSpec;
+use windows_sys::Win32::System::Console::{
+    ENABLE_EXTENDED_FLAGS, ENABLE_VIRTUAL_TERMINAL_INPUT, GetStdHandle, INPUT_RECORD, KEY_EVENT, ReadConsoleInputW,
+    STD_INPUT_HANDLE, SetConsoleMode,
+};
+
+const READER: &str = "AAA_TEST_KEY_READER";
+const TEXT: &str = "\x1b[200~가·나…다→라—마「바」사“아”자✓차😀끝\x1b[201~";
+
+/// 아래 시험이 PTY 안에서 이 시험만 다시 띄운다. 따로 돌면 아무것도 하지 않는다.
+#[test]
+fn key_reader() {
+    let Some(out) = std::env::var_os(READER) else { return };
+    let mut units = Vec::new();
+    unsafe {
+        let input = GetStdHandle(STD_INPUT_HANDLE);
+        assert_ne!(SetConsoleMode(input, ENABLE_EXTENDED_FLAGS | ENABLE_VIRTUAL_TERMINAL_INPUT), 0);
+        println!("key-reader-ready");
+        'read: loop {
+            let mut records: [INPUT_RECORD; 64] = std::mem::zeroed();
+            let mut count = 0;
+            assert_ne!(ReadConsoleInputW(input, records.as_mut_ptr(), records.len() as u32, &mut count), 0);
+            for record in records[..count as usize].iter().filter(|r| u32::from(r.EventType) == KEY_EVENT) {
+                let key = record.Event.KeyEvent;
+                let unit = key.uChar.UnicodeChar;
+                if key.bKeyDown == 0 || unit == 0 {
+                    continue;
+                }
+                if unit == u16::from(b'\r') {
+                    break 'read;
+                }
+                units.push(unit);
+            }
+        }
+    }
+    std::fs::write(out, String::from_utf16(&units).unwrap()).unwrap();
+}
+
+#[tokio::test]
+async fn typed_symbols_reach_a_program_that_reads_pressed_keys() {
+    let root = std::env::temp_dir().join(format!("aaa-keys-{}", std::process::id()));
+    let paths = SessionPaths::new(&root, "s");
+    util::ensure_private_dir(&paths.dir).unwrap();
+    util::ensure_private_dir(paths.sock.parent().unwrap()).unwrap();
+    let got = root.join("got.txt");
+    let token = aaa_test_support::token("windows-key-input");
+    let exe = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+    let spec = SpecFile {
+        id: "s".into(),
+        token: token.clone(),
+        boot_id: util::boot_id(),
+        created_at_ms: util::now_ms(),
+        label: None,
+        colors: None,
+        account_run: None,
+        account_generation: None,
+        spec: SpawnSpec {
+            name: "keys".into(),
+            argv: [&exe, "--exact", "host::windows_input::key_reader", "--nocapture"].map(str::to_owned).into(),
+            cwd: None,
+            env: vec![(READER.into(), got.to_string_lossy().into_owned())],
+            cols: 80,
+            rows: 24,
+            role: None,
+            harness: None,
+            profile: None,
+            resolved_profile: None,
+        },
+    };
+    util::write_json(&paths.spec(), &spec).unwrap();
+    // 기다림은 표지와 세션 종료로 끝난다. 30초는 멈췄을 때의 상한이다.
+    let limit = Duration::from_secs(30);
+    let dir = paths.dir.clone();
+    let host = tokio::task::spawn_blocking(move || main_with_startup(dir, false));
+    let talk = async {
+        let stream = loop {
+            match aaa_common::ipc::connect(&paths.sock).await {
+                Ok(stream) => break stream,
+                Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+            }
+        };
+        let (r, w) = tokio::io::split(stream);
+        let (tx, mut rx) = (spawn_writer(w, MAX_FRAME), FrameRx::new(r, MAX_FRAME));
+        tx.json(&SessionMsg::Hello { proto: SESSION_IPC, token }).await.unwrap();
+        // 자식의 표지가 화면에 온 뒤에 쓴다. 화면을 물어 확인한다.
+        loop {
+            tx.json(&SessionMsg::Req { id: "screen".into(), body: SessionRequest::Screen }).await.unwrap();
+            let shown = loop {
+                match rx.next().await.unwrap().expect("session host가 먼저 끝났다") {
+                    Incoming::Control(b) => {
+                        if let SessionMsg::Res { result: Outcome::Ok(AgentResponse::Screen(s)), .. } =
+                            serde_json::from_slice(&b).unwrap()
+                        {
+                            break s.lines.concat();
+                        }
+                    }
+                    Incoming::Terminal(_) => {}
+                }
+            };
+            if shown.contains("key-reader-ready") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        for data in [TEXT, "\r"] {
+            let body = SessionRequest::Input { data: B64(data.as_bytes().to_vec()) };
+            tx.json(&SessionMsg::Req { id: "input".into(), body }).await.unwrap();
+        }
+        while rx.next().await.is_ok_and(|m| m.is_some()) {}
+    };
+    tokio::time::timeout(limit, talk).await.expect("자식이 글을 받고 끝나지 않았다");
+    tokio::time::timeout(limit, host).await.expect("session host가 끝나지 않았다").unwrap().unwrap();
+    assert_eq!(std::fs::read_to_string(&got).unwrap(), TEXT);
+    std::fs::remove_dir_all(&root).unwrap();
+}

@@ -464,19 +464,23 @@ impl AgyDraft {
     }
 
     pub(crate) fn collapsed(&self) -> bool {
-        self.rows.iter().any(|row| {
-            row.split("[Pasted text #").skip(1).any(|part| {
-                let Some((hint, _)) = part.split_once(']') else { return false };
-                let Some((id, size)) = hint.split_once(' ') else { return false };
-                let Some((count, unit)) = size.split_once(' ') else { return false };
-                let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-                digits(id)
-                    && match unit {
-                        "line" | "lines" => count.strip_prefix('+').is_some_and(digits),
-                        "char" | "chars" => digits(count),
-                        _ => false,
-                    }
-            })
+        Self::folded(&self.rows)
+    }
+
+    /// 붙여넣은 글 대신 그린 요약(`[Pasted text #1 +8 lines]`)이 있나. 좁은 화면에서는 요약이 여러 행에 걸치므로 이어서 본다.
+    pub(crate) fn folded<'a>(rows: impl IntoIterator<Item = &'a String>) -> bool {
+        let joined: String = rows.into_iter().flat_map(|row| row.chars()).filter(|ch| !ch.is_whitespace()).collect();
+        joined.split("[Pastedtext#").skip(1).any(|part| {
+            let Some((hint, _)) = part.split_once(']') else { return false };
+            let size = hint.trim_start_matches(|ch: char| ch.is_ascii_digit());
+            let unit = size.strip_prefix('+').unwrap_or(size).trim_start_matches(|ch: char| ch.is_ascii_digit());
+            // 줄 수에는 `+`가 붙고 글자 수에는 붙지 않는다. 글자 수는 공백을 빼면 번호와 이어진다.
+            size.len() < hint.len()
+                && match unit {
+                    "line" | "lines" => size.starts_with('+') && unit.len() + 1 < size.len(),
+                    "char" | "chars" => !size.starts_with('+'),
+                    _ => false,
+                }
         })
     }
 
@@ -491,19 +495,66 @@ impl AgyDraft {
         (at < self.rows.len()).then_some(self.above + at)
     }
 
-    /// 줄 끝 공백과 화면 줄바꿈은 터미널이 숨긴다. 각 행 내부의 공백과 모든 문자는 그대로 대조한다.
-    pub(crate) fn matches_rows<'a>(rows: impl IntoIterator<Item = &'a String>, text: &str) -> bool {
+    /// 편집기의 행 전체가 원문과 같은지 본다. 다르면 처음 달라진 자리만 알린다. 각 행 안의 공백과 모든 문자는 그대로 대조한다.
+    ///
+    /// 화면 줄바꿈 자리의 공백만 화면 모양으로 셈한다: agy는 행의 남은 칸까지는 공백을 숨기고, 넘친 공백은 다음 행 앞에 그린다.
+    /// 넘친 공백 뒤가 개행이면 그 행은 비어 보인다. 본문 폭은 전체 열에서 들여쓰기 두 칸과 끝 한 칸을 뺀 값이다(t-3449 실측).
+    pub(crate) fn compare<'a>(
+        rows: impl IntoIterator<Item = &'a String>,
+        text: &str,
+        cols: u16,
+    ) -> Result<(), AgyDiff> {
+        let width = usize::from(cols).saturating_sub(3);
         let mut rest = text.trim_end();
-        for row in rows {
-            let Some(left) = rest.strip_prefix(row.as_str()) else { return false };
-            rest = left.trim_start_matches([' ', '\r']);
-            if let Some(next) = rest.strip_prefix('\n') {
+        let mut count = 0;
+        for (row_number, row) in rows.into_iter().enumerate() {
+            count = row_number + 1;
+            let differs = |kind| Err(AgyDiff { row: row_number, kind });
+            if rest.is_empty() {
+                return differs("extra");
+            }
+            let Some(left) = rest.strip_prefix(row.as_str()) else { return differs(agy_diff_kind(row, rest)) };
+            let after_spaces = left.trim_start_matches(' ');
+            let spaces = left.len() - after_spaces.len();
+            let after = after_spaces.trim_start_matches([' ', '\r']);
+            if after.is_empty() {
+                rest = after;
+                continue;
+            }
+            let hidden = if spaces == 0 { 0 } else { width.saturating_sub(aaa_vt::text_width(row)).min(spaces) };
+            if hidden < spaces {
+                rest = &left[hidden..];
+            } else if let Some(next) = after.strip_prefix('\n') {
                 rest = next;
-            } else if row.is_empty() {
-                return false;
+            } else {
+                // 빈 행이 개행 없이 끝나는 것은 공백 뒤의 낱말이 그 행에 들어가지 않을 때뿐이다.
+                let word = after.split([' ', '\r', '\n']).next().unwrap_or_default();
+                if row.is_empty() && (spaces == 0 || spaces + aaa_vt::text_width(word) <= width) {
+                    return differs("newline");
+                }
+                rest = after;
             }
         }
-        rest.is_empty()
+        if rest.is_empty() { Ok(()) } else { Err(AgyDiff { row: count, kind: "missing" }) }
+    }
+}
+
+/// 초안과 원문이 처음 달라진 행(0부터)과 종류. 본문은 담지 않는다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AgyDiff {
+    pub(crate) row: usize,
+    /// `newline`·`space`·`char`는 그 자리의 글자 종류, `extra`는 원문보다 행이 많음, `missing`은 원문이 남음
+    pub(crate) kind: &'static str,
+}
+
+fn agy_diff_kind(row: &str, text: &str) -> &'static str {
+    let mut text = text.chars();
+    let first = row.chars().map(|shown| (shown, text.next())).find(|&(shown, sent)| sent != Some(shown));
+    match first {
+        Some((_, None)) => "extra",
+        Some((_, Some('\r' | '\n'))) => "newline",
+        Some((shown, Some(sent))) if shown.is_whitespace() || sent.is_whitespace() => "space",
+        _ => "char",
     }
 }
 
@@ -730,7 +781,10 @@ mod tests {
         assert_eq!(draft.above, 2);
         assert_eq!(draft.below, 0);
         assert_eq!(draft.rows, ["third line"]);
-        assert!(!AgyDraft::matches_rows(&draft.rows, "first\nsecond\nthird line"));
+        assert_eq!(
+            AgyDraft::compare(&draft.rows, "first\nsecond\nthird line", 20),
+            Err(AgyDiff { row: 0, kind: "char" })
+        );
     }
 
     #[test]
@@ -755,6 +809,47 @@ mod tests {
         }
     }
 
+    /// 실제 agy 1.6.4의 44열 화면에서 읽은 행이다(본문 폭 41칸, t-3449). 40자 커밋 이름 뒤의 문장부호가 행을 꽉 채운다.
+    #[test]
+    fn agy_counts_spaces_that_overflow_a_full_row() {
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let full = format!("{sha}.");
+        let compare = |rows: &[&str], text: &str| {
+            let rows: Vec<String> = rows.iter().map(|row| (*row).to_owned()).collect();
+            AgyDraft::compare(&rows, text, 44)
+        };
+        for (rows, text) in [
+            (vec![sha, "뒤"], format!("{sha} 뒤")),
+            (vec![sha, " 뒤"], format!("{sha}  뒤")),
+            (vec![sha, "", "", "뒤"], format!("{sha}  \n\n뒤")),
+            (vec![&full, "뒤"], format!("{full}\n뒤")),
+            (vec![&full, " 뒤"], format!("{full} 뒤")),
+            (vec![&full, "", "뒤"], format!("{full} \n뒤")),
+            (vec![&full, "1   뒤"], format!("{full}1   뒤")),
+            (vec!["가가가가가가가가가가가가가가가가가가가가", "뒤"], format!("{} 뒤", "가".repeat(20))),
+            (vec!["", sha], format!("     {sha}")),
+        ] {
+            // 앞 줄이 있어야 줄 앞의 공백이 본문에 남는다
+            let rows: Vec<&str> = std::iter::once("앞").chain(rows).collect();
+            assert_eq!(compare(&rows, &format!("앞\n{text}")), Ok(()), "{text:?}");
+        }
+        let diff = |row, kind| Err(AgyDiff { row, kind });
+        for (rows, text, want) in [
+            // 넘친 공백의 수, 개행과 공백의 뒤바뀜, 빠진 글자는 같은 것으로 보지 않는다
+            (vec![&full, "뒤"], format!("{full} 뒤"), diff(1, "space")),
+            (vec![&full, "  뒤"], format!("{full} 뒤"), diff(1, "space")),
+            (vec!["가", "", "뒤"], "가 \n뒤".into(), diff(1, "newline")),
+            (vec!["가", "", "뒤"], "가\n  뒤".into(), diff(1, "newline")),
+            (vec!["가 나", "다"], "가\n나\n다".into(), diff(0, "newline")),
+            (vec!["가나"], "가·나".into(), diff(0, "char")),
+            (vec!["a    b"], "a\tb".into(), diff(0, "space")),
+            (vec!["가", "나"], "가\n나\n다".into(), diff(2, "missing")),
+            (vec!["가", "나", ""], "가\n나".into(), diff(2, "extra")),
+        ] {
+            assert_eq!(compare(&rows, &text), want, "{text:?}");
+        }
+    }
+
     #[test]
     fn agy_distinguishes_paste_summaries_from_other_text() {
         let mut draft = AgyDraft { screen_start: 7, mode_hint: false, above: 0, below: 0, rows: Vec::new() };
@@ -766,6 +861,14 @@ mod tests {
         ] {
             draft.rows = vec![row.into()];
             assert_eq!(draft.collapsed(), collapsed, "{row}");
+        }
+        // 좁은 화면에서는 요약이 낱말 가운데서도 다음 행으로 넘어간다(44열 실측)
+        for rows in [
+            ["crates/aaa-host/src/harness/input.r[Paste", "d text #5 +8", "lines]"],
+            ["커밋은 — —[Pasted text #11 +8", "lines]/harness/input.rs", "끝"],
+        ] {
+            draft.rows = rows.map(str::to_owned).into();
+            assert!(draft.collapsed(), "{rows:?}");
         }
     }
 

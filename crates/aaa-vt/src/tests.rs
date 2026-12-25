@@ -1008,3 +1008,73 @@ fn screen_grid_puts_cells_back_where_the_screen_drew_them() {
     assert_eq!(v.text("s").cursor_visible, Some(true));
     assert!(screen_grid("").is_empty());
 }
+
+/// agy는 다시 그릴 때 `CSI Z`로 커서를 앞 탭 자리로 되돌린다. 무시하면 뒤 글자가 밀려 남은 글과 섞였다(t-3449)
+#[test]
+fn tab_stops_move_the_cursor_both_ways() {
+    for (bytes, col) in [
+        ("\x1b[1;20H\x1b[Z", 16),
+        ("\x1b[1;17H\x1b[Z", 8),
+        ("\x1b[1;20H\x1b[2Z", 8),
+        ("\x1b[1;20H\x1b[9Z", 0),
+        ("\x1b[1;4H\x1b[I", 8),
+        ("\x1b[1;9H\x1b[2I", 24),
+        ("\x1b[1;9H\x1b[99I", 39),
+    ] {
+        let mut v = Vt::new(2, 40);
+        v.feed(bytes.as_bytes());
+        assert_eq!(v.cursor().1, col, "{bytes:?}");
+    }
+    // 줄 끝에 걸린 커서는 xterm.js처럼 그대로 둔다: 다음 글자는 새 줄에 놓인다
+    let mut v = Vt::new(2, 8);
+    v.feed(b"01234567\x1b[Zx");
+    assert_eq!(v.text("s").lines, ["01234567", "x"]);
+}
+
+#[test]
+fn text_width_counts_cells_like_the_screen() {
+    for (text, width) in [("", 0), ("abc", 3), ("한글 ·…", 7), ("「", 2), ("❤\u{fe0f}", 2), ("e\u{301}", 1)] {
+        assert_eq!(text_width(text), width, "{text:?}");
+    }
+}
+
+/// ConPTY가 요청한 동안만 켜지고, 폭을 바꿔 화면을 다시 써도 남는다
+#[test]
+fn win32_input_follows_the_conpty_request() {
+    let mut v = Vt::new(4, 20);
+    assert!(!v.win32_input());
+    v.feed(b"\x1b[6n\x1b[?9001h\x1b[?1004h0123456789abcdefghij");
+    assert!(v.win32_input());
+    v.resize(4, 8);
+    assert!(v.win32_input());
+    v.feed(b"\x1b[?9001l");
+    assert!(!v.win32_input());
+}
+
+#[test]
+fn win32_input_sends_symbols_as_pressed_keys() {
+    let mut input = Win32Input::default();
+    // 제어열·ASCII·한글은 그대로
+    let plain = "\x1b[200~첫 줄 a-Z\n둘째\x1b[201~\r";
+    assert_eq!(input.encode(plain.as_bytes()), plain.as_bytes());
+    assert_eq!(input.encode("가·나".as_bytes()), "가\x1b[0;0;183;1;0;1_\x1b[0;0;183;0;0;1_나".as_bytes());
+    for ch in ['…', '→', '—', '「', '“', '・', '✓'] {
+        let unit = ch as u32;
+        assert_eq!(
+            input.encode(ch.to_string().as_bytes()),
+            format!("\x1b[0;0;{unit};1;0;1_\x1b[0;0;{unit};0;0;1_").as_bytes()
+        );
+    }
+    // 두 단위로 나뉘는 글자는 누름 둘
+    assert_eq!(input.encode("😀".as_bytes()), b"\x1b[0;0;55357;1;0;1_\x1b[0;0;56832;1;0;1_");
+}
+
+#[test]
+fn win32_input_holds_a_split_character_and_keeps_other_bytes() {
+    let mut input = Win32Input::default();
+    let dot = "·".as_bytes();
+    assert_eq!(input.encode(&[b'a', dot[0]]), b"a");
+    assert_eq!(input.encode(&[dot[1], b'b']), b"\x1b[0;0;183;1;0;1_\x1b[0;0;183;0;0;1_b");
+    // 옛 마우스 좌표처럼 UTF-8이 아닌 바이트는 바꾸지 않는다
+    assert_eq!(input.encode(b"\x1b[M \xff!"), b"\x1b[M \xff!");
+}

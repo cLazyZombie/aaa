@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::answer_delivery::MessageOrigin;
-use crate::prompt_box::{AgyDraft, agy_generating, agy_idle_footer};
+use crate::prompt_box::{AgyDiff, AgyDraft, agy_generating, agy_idle_footer};
 
 fn agy_busy_frame(screen: &aaa_proto::ScreenText, draft: Option<&AgyDraft>, activity: Option<AgentActivity>) -> bool {
     draft.is_none_or(AgyDraft::empty)
@@ -41,24 +41,25 @@ fn agy_prompt_detail(screen: Option<&aaa_proto::ScreenText>, phase: &str) -> (Op
     (inspected.and_then(Result::ok), detail)
 }
 
-fn agy_segmented_paste(modes: &aaa_vt::KeyModes, text: &str) -> Option<Vec<u8>> {
-    // agy 1.5.25는 큰 붙여넣기를 원문 대신 요약으로 표시하며, 각 붙여넣기 끝의 개행을 버린다.
+pub(super) fn agy_segmented_paste(modes: &aaa_vt::KeyModes, text: &str, screen_rows: u16) -> Option<Vec<u8>> {
+    // agy는 큰 붙여넣기를 원문 대신 요약으로 표시하며, 각 붙여넣기 끝의 개행을 버린다.
     // 개행은 다음 조각의 시작에 둔다. 모든 조각은 같은 감시된 PTY 쓰기 한 번에 들어간다.
     const MAX_BYTES: usize = 512;
-    const MAX_NEWLINES: usize = 7;
+    // agy 1.6.4는 한 번에 붙인 줄이 화면 높이의 절반(최대 15줄)을 넘으면 접는다. 14행 화면은 8줄부터다(t-3449 실측).
+    let max_newlines = usize::from(screen_rows / 2).clamp(2, 8) - 1;
     let mut parts = Vec::new();
     let mut start = 0;
     let mut newlines = 0;
     for (at, ch) in text.char_indices() {
         let newline = usize::from(ch == '\n');
-        if at + ch.len_utf8() - start > MAX_BYTES || newlines + newline > MAX_NEWLINES {
+        if at + ch.len_utf8() - start > MAX_BYTES || newlines + newline > max_newlines {
             let end = start + text[start..at].trim_end_matches(['\r', '\n']).len();
             // 긴 빈 행 묶음은 빈 조각 없이 나눌 수 없다. 원래 붙여넣기와 전체 대조를 유지한다.
             if end == start || at + ch.len_utf8() - end > MAX_BYTES {
                 return None;
             }
             newlines = text[end..at].bytes().filter(|&b| b == b'\n').count();
-            if newlines + newline > MAX_NEWLINES {
+            if newlines + newline > max_newlines {
                 return None;
             }
             parts.extend(modes.paste(&text[start..end]));
@@ -514,6 +515,7 @@ impl Host {
                 resume_session.is_some(),
             ),
         );
+        let mut agy_rows = 0;
         if agy && submission.card.is_none() {
             let latest = tokio::time::timeout_at(deadline, self.screen(mid, pane)).await.ok().flatten();
             if !latest.as_ref().is_some_and(|s| self.delivery_screen_ready(pane, s)) {
@@ -521,6 +523,7 @@ impl Host {
                 submission.agy_busy = latest.as_ref().and_then(|s| agy_wait(s, draft.as_ref(), watch.as_ref()));
                 return Err(before("입력하기 전에 agy의 빈 입력창이 바뀌었다".into()));
             }
+            agy_rows = latest.map_or(0, |s| s.rows);
         }
         if let Some(card) = submission.card {
             if let CardSend::Resume(pending) = card
@@ -530,6 +533,7 @@ impl Host {
             }
             let screen =
                 self.screen(mid, pane).await.ok_or_else(|| before("카드 답을 보낼 화면을 읽지 못했다".into()))?;
+            agy_rows = screen.rows;
             if limit_wait_screen(&screen.lines) {
                 submission.limit_wait = true;
                 return Err(before("사용량 한도 대기 화면에 입력하지 않았다".into()));
@@ -630,7 +634,7 @@ impl Host {
             let text = text.trim_end();
             let paste = modes.paste(text);
             let meta = crate::input_log::submit_meta(&String::from_utf8_lossy(&paste), false);
-            let segmented = agy.then(|| agy_segmented_paste(&modes, text)).flatten();
+            let segmented = agy.then(|| agy_segmented_paste(&modes, text, agy_rows)).flatten();
             let separated = segmented.is_some();
             submission.input = MessageInput::PasteUnconfirmed;
             conn.request_watched(
@@ -906,6 +910,7 @@ impl Host {
                 }
                 let cursor = draft.as_ref().and_then(|d| d.cursor(&screen));
                 let mut send = None;
+                let mut diff = None::<AgyDiff>;
                 let reason = if !self.pane_agent(pane).is_some_and(|a| a.activity == AgentActivity::Idle)
                     || agy_generating(&screen, draft.as_ref())
                 {
@@ -917,7 +922,8 @@ impl Host {
                     } else if draft.collapsed() {
                         "collapsed_preview"
                     } else if draft.above == 0 && draft.below == 0 {
-                        if AgyDraft::matches_rows(&draft.rows, text) { "full_match" } else { "body_mismatch" }
+                        diff = AgyDraft::compare(&draft.rows, text, screen.cols).err();
+                        if diff.is_none() { "full_match" } else { "body_mismatch" }
                     } else {
                         let total = draft.end() + draft.below;
                         // 열 수나 전체 행 수가 바뀌면 행 배치가 달라진 것이다. 앞서 읽은 행과 이동을 버린다.
@@ -937,8 +943,16 @@ impl Host {
                                 rows.merge(draft);
                             }
                             let decided = match rows.unresolved() {
-                                None if AgyDraft::matches_rows(rows.rows.iter().flatten(), text) => "joined_match",
-                                None => "body_mismatch",
+                                None => {
+                                    let read = || rows.rows.iter().flatten();
+                                    diff = AgyDraft::compare(read(), text, screen.cols).err();
+                                    match diff {
+                                        None => "joined_match",
+                                        // 요약이 화면 경계에 걸쳐 한 화면에서는 보이지 않았다
+                                        Some(_) if AgyDraft::folded(read()) => "collapsed_preview",
+                                        Some(_) => "body_mismatch",
+                                    }
+                                }
                                 Some(_) if moves >= AGY_MAX_MOVES => "no_progress",
                                 Some(0) => {
                                     send = Some(AgyMove::Home);
@@ -954,7 +968,7 @@ impl Host {
                                 }
                             };
                             match decided {
-                                "joined_match" | "body_mismatch" | "no_progress" => decided,
+                                "joined_match" | "body_mismatch" | "collapsed_preview" | "no_progress" => decided,
                                 _ if changed => "range_changed",
                                 _ if conflict => "overlap_mismatch",
                                 _ => decided,
@@ -978,6 +992,10 @@ impl Host {
                             }
                             None => detail.push_str(" cursor=unknown"),
                         }
+                    }
+                    // 본문 없이 첫 차이의 행과 종류만 남긴다
+                    if let Some(diff) = diff {
+                        let _ = write!(detail, " diff_row={} diff={}", diff.row, diff.kind);
                     }
                     if let Some(target) = send.or(pending) {
                         let _ = write!(detail, " move={}", target.label());
