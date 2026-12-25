@@ -5,6 +5,9 @@
 //! `CSI Vk ; Sc ; Uc ; Kd ; Cs ; Rc _` 꼴로 보내 달라고 한다. 그 요청이 있으면 ASCII와 한글 음절 밖의 글자를 이 꼴로 바꾼다.
 //! ASCII(제어열 포함)와 한글 음절은 그대로 두어도 보통 키로 들어간다.
 //!
+//! ConPTY는 이 꼴을 한 번 받으면 쓰기 끝에 남은 `ESC`·`ESC [`·`ESC O`를 키로 보지 않고 다음 글까지 붙든다(Windows Terminal
+//! `StateMachine::ProcessString`). 그 뒤 따로 누른 Esc가 사라지므로 쓰기 끝의 이 셋도 같은 꼴로 보낸다.
+//!
 //! 형식은 Windows Terminal의 명세(doc/specs/#4999, MIT)를 따른다. wezterm(MIT)도 같은 꼴로 보낸다.
 
 /// 글을 ConPTY가 읽을 입력으로 바꾼다. 쓰기 경계에 걸린 UTF-8 글자는 다음 쓰기까지 붙든다.
@@ -17,31 +20,50 @@ impl Win32Input {
     pub fn encode(&mut self, data: &[u8]) -> Vec<u8> {
         let mut input = std::mem::take(&mut self.held);
         input.extend_from_slice(data);
+        let key = TAIL_KEYS.iter().find(|(tail, _)| input.ends_with(tail));
+        if let Some((tail, _)) = key {
+            input.truncate(input.len() - tail.len());
+        }
         let mut out = Vec::with_capacity(input.len());
-        let mut rest = input.as_slice();
-        loop {
-            let (valid, bad) = match std::str::from_utf8(rest) {
-                Ok(text) => (text, None),
-                Err(error) => {
-                    let text = std::str::from_utf8(&rest[..error.valid_up_to()]).expect("검사한 앞부분");
-                    (text, Some(error.error_len()))
-                }
-            };
-            for ch in valid.chars() {
-                push_char(&mut out, ch);
+        self.held = push_text(&mut out, &input);
+        if let Some((_, key)) = key {
+            // 끝이 ASCII이므로 앞에 덜 온 글자는 이어질 수 없다
+            out.append(&mut self.held);
+            out.extend_from_slice(key);
+        }
+        out
+    }
+}
+
+/// 쓰기 끝에 남으면 ConPTY가 붙드는 키와, 붙들지 않을 때 ConPTY가 만드는 누름·뗌
+const TAIL_KEYS: [(&[u8], &[u8]); 3] = [
+    (b"\x1b", b"\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_"),
+    (b"\x1b[", b"\x1b[219;26;91;1;2;1_\x1b[219;26;91;0;2;1_"),
+    (b"\x1bO", b"\x1b[79;24;79;1;18;1_\x1b[79;24;79;0;18;1_"),
+];
+
+/// 글을 바꿔 넣고, 끝에서 덜 온 UTF-8 글자를 돌려준다.
+fn push_text(out: &mut Vec<u8>, input: &[u8]) -> Vec<u8> {
+    let mut rest = input;
+    loop {
+        let (valid, bad) = match std::str::from_utf8(rest) {
+            Ok(text) => (text, None),
+            Err(error) => {
+                let text = std::str::from_utf8(&rest[..error.valid_up_to()]).expect("검사한 앞부분");
+                (text, Some(error.error_len()))
             }
-            rest = &rest[valid.len()..];
-            match bad {
-                None => return out,
-                Some(None) => {
-                    self.held = rest.to_vec();
-                    return out;
-                }
-                // UTF-8이 아닌 바이트(옛 마우스 좌표 등)는 건드리지 않는다
-                Some(Some(len)) => {
-                    out.extend_from_slice(&rest[..len]);
-                    rest = &rest[len..];
-                }
+        };
+        for ch in valid.chars() {
+            push_char(out, ch);
+        }
+        rest = &rest[valid.len()..];
+        match bad {
+            None => return Vec::new(),
+            Some(None) => return rest.to_vec(),
+            // UTF-8이 아닌 바이트(옛 마우스 좌표 등)는 건드리지 않는다
+            Some(Some(len)) => {
+                out.extend_from_slice(&rest[..len]);
+                rest = &rest[len..];
             }
         }
     }
@@ -53,7 +75,7 @@ fn push_char(out: &mut Vec<u8>, ch: char) {
         out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
         return;
     }
-    // 뗌은 보내지 않는다: agy는 뗌까지 받으면 이모지를 두 번 넣고, 뗌이 필요한 프로그램은 없었다(cmd·PowerShell·Claude·crossterm 확인)
+    // 뗌은 보내지 않는다: agy는 뗌까지 받으면 이모지를 두 번 넣고, 잰 프로그램(cmd·PowerShell·Claude·crossterm)은 뗌 없이 받았다
     for unit in ch.encode_utf16(&mut [0; 2]) {
         out.extend_from_slice(format!("\x1b[0;0;{unit};1;0;1_").as_bytes());
     }

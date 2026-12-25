@@ -40,6 +40,8 @@ fn key_reader() {
                 }
                 units.push(unit);
             }
+            // 시험이 다음 글을 쓸 때를 안다
+            println!("key-reader-got={};", units.len());
         }
     }
     std::fs::write(out, String::from_utf16(&units).unwrap()).unwrap();
@@ -47,6 +49,9 @@ fn key_reader() {
 
 #[tokio::test]
 async fn typed_symbols_reach_a_program_that_reads_pressed_keys() {
+    if !conpty_takes_split_keys() {
+        return;
+    }
     let root = std::env::temp_dir().join(format!("aaa-keys-{}", std::process::id()));
     let paths = SessionPaths::new(&root, "s");
     util::ensure_private_dir(&paths.dir).unwrap();
@@ -91,34 +96,40 @@ async fn typed_symbols_reach_a_program_that_reads_pressed_keys() {
         let (r, w) = tokio::io::split(stream);
         let (tx, mut rx) = (spawn_writer(w, MAX_FRAME), FrameRx::new(r, MAX_FRAME));
         tx.json(&SessionMsg::Hello { proto: SESSION_IPC, token }).await.unwrap();
-        // 자식의 표지가 화면에 온 뒤에 쓴다. 화면을 물어 확인한다.
-        loop {
-            tx.json(&SessionMsg::Req { id: "screen".into(), body: SessionRequest::Screen }).await.unwrap();
-            let shown = loop {
-                match rx.next().await.unwrap().expect("session host가 먼저 끝났다") {
-                    Incoming::Control(b) => {
-                        if let SessionMsg::Res { result: Outcome::Ok(AgentResponse::Screen(s)), .. } =
-                            serde_json::from_slice(&b).unwrap()
-                        {
-                            break s.lines.concat();
+        // 기호를 받은 뒤의 Esc·Alt+[·Alt+O는 따로 쓴 채로 끝나도 바로 가야 한다. 앞 글이 자식에게 간 표지를 보고 다음 글을 쓴다.
+        let long = "·…→—✓😀".repeat(40);
+        let mut wanted = String::new();
+        let mut mark = "key-reader-ready".to_owned();
+        for data in [TEXT, "\x1b", "가", "\x1b[", "나", "\x1bO", "다", "라\x1b", &long, "\r"] {
+            loop {
+                tx.json(&SessionMsg::Req { id: "screen".into(), body: SessionRequest::Screen }).await.unwrap();
+                let shown = loop {
+                    match rx.next().await.unwrap().unwrap_or_else(|| panic!("{mark}이 오기 전에 끝났다")) {
+                        Incoming::Control(b) => {
+                            if let SessionMsg::Res { result: Outcome::Ok(AgentResponse::Screen(s)), .. } =
+                                serde_json::from_slice(&b).unwrap()
+                            {
+                                break s.lines.concat();
+                            }
                         }
+                        Incoming::Terminal(_) => {}
                     }
-                    Incoming::Terminal(_) => {}
+                };
+                if shown.contains(&mark) {
+                    break;
                 }
-            };
-            if shown.contains("key-reader-ready") {
-                break;
+                tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        for data in [TEXT, "\r"] {
             let body = SessionRequest::Input { data: B64(data.as_bytes().to_vec()) };
             tx.json(&SessionMsg::Req { id: "input".into(), body }).await.unwrap();
+            wanted.push_str(data);
+            mark = format!("key-reader-got={};", wanted.encode_utf16().count());
         }
         while rx.next().await.is_ok_and(|m| m.is_some()) {}
+        wanted
     };
-    tokio::time::timeout(limit, talk).await.expect("자식이 글을 받고 끝나지 않았다");
+    let wanted = tokio::time::timeout(limit, talk).await.expect("자식이 글을 받고 끝나지 않았다");
     tokio::time::timeout(limit, host).await.expect("session host가 끝나지 않았다").unwrap().unwrap();
-    assert_eq!(std::fs::read_to_string(&got).unwrap(), TEXT);
+    assert_eq!(std::fs::read_to_string(&got).unwrap() + "\r", wanted);
     std::fs::remove_dir_all(&root).unwrap();
 }

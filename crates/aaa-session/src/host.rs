@@ -211,7 +211,8 @@ impl State {
             return Err(ErrorBody::new(ErrorCode::SessionExited, "세션이 끝났다"));
         }
         // ssh 안의 ConPTY도 같은 요청을 낸다. 끊긴 뒤 남은 요청을 따르지 않게 자기 PTY가 ConPTY일 때만 바꾼다(t-3449)
-        let data = if cfg!(windows) && self.vt.win32_input() { self.win32_input.encode(&data.0) } else { data.0 };
+        let data =
+            if self.vt.win32_input() && conpty_takes_split_keys() { self.win32_input.encode(&data.0) } else { data.0 };
         self.input.send(data).map(|_| AgentResponse::Done).map_err(|source_error| {
             aaa_common::diagnostic::context(
                 source_error,
@@ -333,6 +334,29 @@ impl State {
             aaa_common::diagnostic::ignored(tx.json(&msg).await, "수신자가 끝난 뒤에도 현재 작업은 마친다");
         }
     }
+}
+
+/// 자기 PTY가 키 열을 이어 읽는 ConPTY인가. Windows 11 24H2(빌드 26100) 앞의 conhost는 입력을 256바이트씩 읽고 경계에 걸린
+/// 열을 글자로 흘려, 기호가 많은 긴 글이 깨진다. 그런 Windows에는 전처럼 글을 그대로 보낸다(t-3449).
+#[cfg(windows)]
+fn conpty_takes_split_keys() -> bool {
+    use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn RtlGetVersion(version: *mut OSVERSIONINFOW) -> i32;
+    }
+    static MODERN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *MODERN.get_or_init(|| {
+        let mut version =
+            OSVERSIONINFOW { dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32, ..Default::default() };
+        // SAFETY: 크기를 적은 구조체 하나를 이 호출 동안만 빌려준다
+        unsafe { RtlGetVersion(&mut version) == 0 && version.dwBuildNumber >= 26100 }
+    })
+}
+
+#[cfg(not(windows))]
+fn conpty_takes_split_keys() -> bool {
+    false
 }
 
 pub fn main_with_startup(dir: PathBuf, startup_stdin: bool) -> Result<()> {

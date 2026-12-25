@@ -1066,6 +1066,24 @@ fn win32_input_sends_symbols_as_pressed_keys() {
     assert_eq!(input.encode("😀".as_bytes()), b"\x1b[0;0;55357;1;0;1_\x1b[0;0;56832;1;0;1_");
 }
 
+/// ConPTY는 win32-input-mode 키를 한 번 받으면 쓰기 끝의 ESC를 다음 글까지 붙든다(t-3449).
+#[test]
+fn win32_input_sends_a_trailing_escape_as_a_key() {
+    let mut input = Win32Input::default();
+    let esc = "\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_";
+    assert_eq!(input.encode(b"\x1b"), esc.as_bytes());
+    assert_eq!(input.encode("가\x1b".as_bytes()), format!("가{esc}").as_bytes());
+    assert_eq!(input.encode(b"\x1b["), b"\x1b[219;26;91;1;2;1_\x1b[219;26;91;0;2;1_");
+    assert_eq!(input.encode(b"\x1bO"), b"\x1b[79;24;79;1;18;1_\x1b[79;24;79;0;18;1_");
+    // 덜 온 글자는 Esc 뒤로 밀리지 않는다
+    assert_eq!(input.encode(b"\xc2\x1b"), [b"\xc2", esc.as_bytes()].concat());
+    assert_eq!(input.encode(b"a"), b"a");
+    // 끝난 열은 그대로
+    for keys in ["\x1b[A", "\x1bOP", "\x1ba", "\x1b\r", "\x1b[200~", "\x1b[<0;10;20M", "\x1b[1;5C", "\x03", "\x1b가"] {
+        assert_eq!(input.encode(keys.as_bytes()), keys.as_bytes(), "{keys:?}");
+    }
+}
+
 #[test]
 fn win32_input_holds_a_split_character_and_keeps_other_bytes() {
     let mut input = Win32Input::default();
