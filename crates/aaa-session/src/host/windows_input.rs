@@ -14,6 +14,11 @@ const TEXT: &str = "\x1b[200~가·나…다→라—마「바」사“아”자�
 #[test]
 fn key_reader() {
     let Some(out) = std::env::var_os(READER) else { return };
+    // 글이 끝내 오지 않으면 스스로 끝난다. 남으면 session host와 시험도 끝나지 못한다.
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(25));
+        std::process::exit(1);
+    });
     let mut units = Vec::new();
     unsafe {
         let input = GetStdHandle(STD_INPUT_HANDLE);

@@ -2607,6 +2607,8 @@ async fn agy_reads_the_middle_rows_of_a_long_draft_before_one_enter() {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Case {
         Middle,
+        /// 원문이 접힌 요약의 문구를 그대로 담고 있다(t-3449). 화면과 같으면 보낸다.
+        QuotedSummary,
         StaleFrame,
         MiddleMismatch,
         ManualWhileMoving,
@@ -2614,10 +2616,21 @@ async fn agy_reads_the_middle_rows_of_a_long_draft_before_one_enter() {
     }
     // 12-16 t-3051: 68열에서 38행 착지 안내의 앞뒤 18행만 보여 19·20번째 행을 확인하지 못했다.
     let message: String = (1..=38).map(|n| format!("L{n:02} 착지 안내 줄 {n}")).collect::<Vec<_>>().join("\n");
-    for case in
-        [Case::Middle, Case::StaleFrame, Case::MiddleMismatch, Case::ManualWhileMoving, Case::ConfirmWhileMoving]
-    {
-        let submit = matches!(case, Case::Middle | Case::StaleFrame);
+    for case in [
+        Case::Middle,
+        Case::QuotedSummary,
+        Case::StaleFrame,
+        Case::MiddleMismatch,
+        Case::ManualWhileMoving,
+        Case::ConfirmWhileMoving,
+    ] {
+        let submit = matches!(case, Case::Middle | Case::QuotedSummary | Case::StaleFrame);
+        let mut message = message.clone();
+        if case == Case::QuotedSummary {
+            for line in ["L01 ", "L19 ", "L38 "] {
+                message = message.replace(line, &format!("{line}[Pasted text #1 +8 lines] "));
+            }
+        }
         let (h, _lab) = host_with_pane();
         agy_test_pane(&h, "idle");
         let (outgoing, mut frames) = aaa_common::conn::frame_channel();
@@ -2698,7 +2711,7 @@ async fn agy_reads_the_middle_rows_of_a_long_draft_before_one_enter() {
         fake.abort();
         let events = h.db.input_events(Some("s"), None, 0).unwrap();
         let reasons: &[&str] = match case {
-            Case::Middle | Case::StaleFrame => &["reading_head", "no_overlap", "joined_match"],
+            Case::Middle | Case::QuotedSummary | Case::StaleFrame => &["reading_head", "no_overlap", "joined_match"],
             Case::MiddleMismatch => &["reading_head", "no_overlap", "body_mismatch"],
             Case::ManualWhileMoving => &["reading_head", "no_overlap"],
             Case::ConfirmWhileMoving => &["reading_head", "no_overlap", "modal"],

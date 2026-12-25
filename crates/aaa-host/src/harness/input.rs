@@ -890,6 +890,8 @@ impl Host {
         // 여러 화면에서 읽은 행을 절대 행 번호로 모은다. 이동 키를 보낸 뒤에는 그 자리에 도착한 화면만 쓴다.
         let mut known = None::<AgyRows>;
         let mut pending = None::<AgyMove>;
+        // 원문이 요약 문구를 그대로 담고 있으면 화면의 문구만으로는 접혔는지 모른다. 멈추지 않고 행 전체를 대조한다.
+        let quotes_summary = AgyDraft::folded([&text.to_owned()]);
         let mut moves = 0;
         let mut last = ("no_frame", String::new());
         loop {
@@ -919,7 +921,7 @@ impl Host {
                 } else if let Some(draft) = draft.as_ref() {
                     if draft.empty() {
                         "empty_editor"
-                    } else if draft.collapsed() {
+                    } else if draft.collapsed() && !quotes_summary {
                         "collapsed_preview"
                     } else if draft.above == 0 && draft.below == 0 {
                         diff = AgyDraft::compare(&draft.rows, text, screen.cols).err();
