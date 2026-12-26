@@ -64,6 +64,20 @@ Safari가 스스로 H.264로 바꿔 올리므로 서버에 변환 프로그램�
 | Playwright WebKit | 재생 | 재생 |
 | 시험용 Chromium 156 | 재생 | 못 함: 이름, 크기, 내려받기를 보인다 |
 
+## Windows로 전달
+
+맥의 실험실 host에 실제 Windows 11의 agent를 TLS로 붙이고, 웹의 터미널 화면과 영상이 달린 할 일의 thread 시작으로 보냈다.
+agent는 작업 전용 폴더에서 서비스 등록 없이 띄웠다. 서비스·예약 작업·Run 키·사용자 PATH·방화벽 규칙은 시험 전후가 같았다.
+
+| 자리 | 파일 | 결과 |
+|---|---|---|
+| 터미널 | HEVC MOV 5.9MB | Windows 경로가 pane에 들어가고 SHA-256이 같다 |
+| 터미널 | MP4 166MB | 20초, SHA-256이 같다 |
+| thread 작업 폴더 `attachments/` | HEVC MOV 5.9MB | SHA-256이 같다 |
+
+새 agent와 옛 host(0.1.12)를 섞어도 그림 첨부와 그림이 달린 할 일의 시작은 그대로 된다.
+여러 조각짜리 영상이 원격 agent의 작업 폴더로 가고 다시 시작해도 남는 것은 `m13`의 `task_attachments_reach_a_remote_agent`가 지킨다.
+
 ## 독립 리뷰에서 고친 것
 
 | 문제 | 고친 뒤 |

@@ -1158,6 +1158,11 @@ fn task_attachments_reach_a_remote_agent() {
     // 올린 파일 이름은 내용 hash다(host가 정한다, 넘길 때 이름과 내용을 대조한다)
     let png = format!("{}.png", &hex::encode(sha2::Sha256::digest(&img))[..16]);
     std::fs::write(demo.join("uploads").join(&png), &img).unwrap();
+    // 영상은 여러 조각으로 간다(한 조각 512 KiB)
+    let mut clip = b"\0\0\0\x14ftypqt  \0\0\0\0qt  ".to_vec();
+    clip.extend((0..1_300_000u32).map(|n| (n % 251) as u8));
+    let mov = format!("{}.mov", &hex::encode(sha2::Sha256::digest(&clip))[..16]);
+    std::fs::write(demo.join("uploads").join(&mov), &clip).unwrap();
     let report = w.lab.root.join("plan-report");
     std::fs::create_dir_all(&report).unwrap();
     std::fs::write(report.join("index.html"), "<!doctype html><title>계획</title>").unwrap();
@@ -1166,7 +1171,7 @@ fn task_attachments_reach_a_remote_agent() {
     std::fs::write(
         demo.join("TASKS.md"),
         format!(
-            "# Tasks\n\n## Backlog\n- [ ] 첨부 일\n  고칠 화면\n  ![그림](uploads/{png})\n  \
+            "# Tasks\n\n## Backlog\n- [ ] 첨부 일\n  고칠 화면\n  ![그림](uploads/{png})\n  ![영상](uploads/{mov})\n  \
              [계획서](library/plan-report/plan.md)\n  [없는 그림](uploads/fedcba9876543210.png)\n"
         ),
     )
@@ -1182,7 +1187,8 @@ fn task_attachments_reach_a_remote_agent() {
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
-    assert_eq!(names.len(), 2, "그림·보고서 문서 둘만 넘긴다: {names:?}");
+    assert_eq!(names.len(), 3, "그림·영상·보고서 문서 셋만 넘긴다: {names:?}");
+    assert_eq!(std::fs::read(work.join("attachments").join(&mov)).unwrap(), clip);
     assert_eq!(std::fs::read(work.join("attachments").join(&png)).unwrap(), img);
     let doc = names.iter().find(|n| n.ends_with(".md")).expect("보고서 문서 사본");
     assert_eq!(std::fs::read_to_string(work.join("attachments").join(doc)).unwrap(), "# 계획서\n\n- 첫 단계\n");
@@ -1200,7 +1206,7 @@ fn task_attachments_reach_a_remote_agent() {
     );
     assert!(task.contains("[없는 그림](uploads/fedcba9876543210.png)"), "넘기지 못한 줄은 그대로 둔다: {task}");
     assert!(
-        brief.contains(&format!("- task 첨부 2개(할 일의 `attachments/…`): `{}`", work.join("attachments").display())),
+        brief.contains(&format!("- task 첨부 3개(할 일의 `attachments/…`): `{}`", work.join("attachments").display())),
         "{brief}"
     );
 
@@ -1212,9 +1218,11 @@ fn task_attachments_reach_a_remote_agent() {
     wait_for("세션 끝남", T, || (w.h.pane(&pane)["state"] != "running").then_some(()));
     std::fs::remove_file(demo.join("uploads").join(&png)).unwrap();
     std::fs::remove_file(demo.join("library/plan-report/plan.md")).unwrap();
+    std::fs::remove_file(demo.join("uploads").join(&mov)).unwrap();
     let again = w.h.ok(&["thread", "restart", "demo", &id]);
     assert_ne!(again["pane"].as_str(), Some(pane.as_str()), "{again}");
     assert_eq!(std::fs::read(work.join("attachments").join(&png)).unwrap(), img, "첫 사본은 그대로다");
+    assert_eq!(std::fs::read(work.join("attachments").join(&mov)).unwrap(), clip, "첫 영상 사본은 그대로다");
 }
 
 /// 옛 대화 첨부의 무작위 이름과 실제로 바뀐 원본 모두 시작을 막고, 원본은 그대로 보존한다.
