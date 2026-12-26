@@ -406,13 +406,17 @@ impl Host {
         if new_dir.exists() {
             return Err(err(ErrorCode::NameTaken, format!("이미 있다: {}", new_dir.display())));
         }
-        let open: Vec<String> = self.open_recs(project).into_iter().map(|r| r.id).collect();
-        if !open.is_empty() {
-            return Err(err(
+        let no_open_threads = || {
+            let open: Vec<String> = self.open_recs(project).into_iter().map(|r| r.id).collect();
+            if open.is_empty() {
+                return Ok(());
+            }
+            Err(err(
                 ErrorCode::BadRequest,
                 format!("끝나지 않은 thread가 있어 이름을 바꾸지 않는다: {}(`aaa thread resolve`)", open.join(", ")),
-            ));
-        }
+            ))
+        };
+        no_open_threads()?;
         let coords: Vec<String> = self.coordinator_panes(&dir).into_iter().map(|p| p.id).collect();
         if !coords.is_empty() {
             return Err(err(
@@ -459,8 +463,10 @@ impl Host {
             .collect();
         // 폴더와 기록의 이름이 어긋난 동안 정리가 돌면, 새 이름의 사본이 원장에 없는 것으로 보여 지워진다. 기록까지 옮기거나 폴더를
         // 되돌릴 때까지 정리를 막고 사본 읽기를 멈춘다.
-        crate::orch::blocking(|| {
+        let renamed = crate::orch::blocking(|| {
             let _ops = self.library_ops.lock().unwrap();
+            // 잠금을 기다리는 사이 다시 연 thread가 있을 수 있다.
+            no_open_threads()?;
             let _moves = [self.library_move(project), self.library_move(to)];
             std::fs::rename(&dir, &new_dir).map_err(|e| internal(format!("폴더 이름을 바꾸지 못했다: {e}")))?;
             let moved =
@@ -482,7 +488,10 @@ impl Host {
                 );
                 internal(format!("host 기록을 옮기지 못해 되돌렸다: {e:#}"))
             })
-        })?;
+        });
+        // 옮기는 동안 빈 목록을 받은 화면이 다시 읽게 한다. 되돌렸을 때도 같다.
+        self.reports_bump();
+        renamed?;
         self.accounts_bump();
         for cap in self.view_caps.lock().unwrap().values_mut().filter(|cap| cap.project == project) {
             cap.project = to.to_string();

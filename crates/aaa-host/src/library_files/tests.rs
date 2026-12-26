@@ -342,6 +342,7 @@ async fn pruning_never_runs_between_moving_the_folder_and_the_ledger() {
         assert!(lab.h.library_reports(None, false).is_ok());
     }
     // 이름 바꾸기는 정리와 같은 잠금을 쥔 채 읽던 것이 끝나기를 기다린다.
+    let changed = lab.h.reports_changed.subscribe();
     let (send, rename) = std::sync::mpsc::channel();
     *lab.h.library_files.after_scan.lock().unwrap() = Some(Box::new({
         let h = lab.h.clone();
@@ -360,6 +361,7 @@ async fn pruning_never_runs_between_moving_the_folder_and_the_ledger() {
     }));
     lab.h.library_rescan().unwrap();
     rename.recv().unwrap().join().unwrap();
+    assert!(changed.has_changed().unwrap(), "옮기는 동안 빈 목록을 받은 화면이 다시 읽는다");
     assert_eq!(lab.h.library_inventory().unwrap().len(), before);
     assert_counts_match_a_recount(&lab.h, "이름을 바꾼 뒤");
 }
