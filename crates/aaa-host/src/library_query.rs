@@ -18,47 +18,69 @@ pub(crate) struct Queries {
 }
 
 /// 동시에 하나만 셈한다. 내가 온 뒤에 시작한 셈만 받아, 방금 한 지우기·보관이 빠진 답을 받지 않는다.
-pub(crate) struct Shared<T> {
+/// 셈하던 요청이 끊겨도 자리는 셈이 끝날 때까지 셈이 쥔다. 끊고 다시 묻기를 되풀이해도 셈이 겹치지 않는다.
+pub(crate) struct Shared<T>(Arc<State<T>>);
+
+struct State<T> {
     clock: AtomicU64,
     waiting: AtomicUsize,
-    /// (셈을 시작한 때, 값). 기다리는 요청이 없으면 비운다.
-    last: tokio::sync::Mutex<Option<(u64, T)>>,
+    /// (셈을 시작한 때, 값)
+    last: Arc<tokio::sync::Mutex<Option<(u64, T)>>>,
 }
 
 impl<T> Default for Shared<T> {
     fn default() -> Self {
-        Self { clock: AtomicU64::new(0), waiting: AtomicUsize::new(0), last: tokio::sync::Mutex::new(None) }
+        Self(Arc::new(State { clock: AtomicU64::new(0), waiting: AtomicUsize::new(0), last: Default::default() }))
     }
 }
 
-struct Waiting<'a>(&'a AtomicUsize);
+impl<T> State<T> {
+    /// 자리를 놓은 뒤마다 부른다. 기다리는 요청이 없으면 큰 답을 붙들지 않는다.
+    fn tidy(&self) {
+        if self.waiting.load(Ordering::SeqCst) == 0
+            && let Ok(mut last) = self.last.try_lock()
+        {
+            *last = None;
+        }
+    }
+}
 
-impl Drop for Waiting<'_> {
+/// 자리를 기다리는 요청. 기다리다 끊기면 앞 요청이 남긴 답도 치운다.
+struct Waiting<T>(Arc<State<T>>);
+
+impl<T> Drop for Waiting<T> {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        self.0.waiting.fetch_sub(1, Ordering::SeqCst);
+        self.0.tidy();
     }
 }
 
 impl<T: Clone + Send + 'static> Shared<T> {
     pub(crate) async fn get(&self, compute: impl FnOnce() -> T + Send + 'static) -> Result<T, ErrorBody> {
-        let arrived = self.clock.fetch_add(1, Ordering::SeqCst);
-        self.waiting.fetch_add(1, Ordering::SeqCst);
-        let waiting = Waiting(&self.waiting);
-        let mut last = self.last.lock().await;
+        let state = self.0.clone();
+        let arrived = state.clock.fetch_add(1, Ordering::SeqCst);
+        state.waiting.fetch_add(1, Ordering::SeqCst);
+        let waiting = Waiting(state.clone());
+        let mut last = state.last.clone().lock_owned().await;
         drop(waiting);
-        let value = match last.as_ref() {
-            Some((started, value)) if *started > arrived => value.clone(),
-            _ => {
-                let started = self.clock.fetch_add(1, Ordering::SeqCst);
-                let value = tokio::task::spawn_blocking(compute).await.map_err(internal)?;
-                *last = Some((started, value.clone()));
-                value
-            }
-        };
-        if self.waiting.load(Ordering::SeqCst) == 0 {
-            *last = None;
+        if let Some((started, value)) = last.as_ref()
+            && *started > arrived
+        {
+            let value = value.clone();
+            drop(last);
+            state.tidy();
+            return Ok(value);
         }
-        Ok(value)
+        tokio::task::spawn_blocking(move || {
+            let started = state.clock.fetch_add(1, Ordering::SeqCst);
+            let value = compute();
+            *last = Some((started, value.clone()));
+            drop(last);
+            state.tidy();
+            value
+        })
+        .await
+        .map_err(internal)
     }
 }
 
@@ -128,7 +150,7 @@ mod tests {
             })
             .collect();
         // 일꾼이 하나뿐이다. 셈이 일꾼을 잡고 있으면 여기까지 오지 못한다.
-        while shared.waiting.load(Ordering::SeqCst) < 3 {
+        while shared.0.waiting.load(Ordering::SeqCst) < 3 {
             tokio::task::yield_now().await;
         }
         release.send(()).unwrap();
@@ -137,6 +159,56 @@ mod tests {
             assert_eq!(request.await.unwrap(), 2, "뒤에 온 셋은 한 번 셈한 새 값을 나눈다");
         }
         assert_eq!(runs.load(Ordering::SeqCst), 2);
-        assert!(shared.last.lock().await.is_none(), "기다리는 요청이 없으면 큰 답을 붙들지 않는다");
+        assert!(shared.0.last.lock().await.is_none(), "기다리는 요청이 없으면 큰 답을 붙들지 않는다");
+    }
+
+    /// 앞 요청이 셈하다 끊기거나 panic해도 뒤 요청은 새로 셈해 답을 받는다. 끊긴 셈이 끝나기 전에는 다음 셈을 시작하지 않는다.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_dropped_or_panicked_computation_does_not_strand_the_next_request() {
+        let shared = Arc::new(Shared::<u64>::default());
+        let running = Arc::new(AtomicUsize::new(0));
+        let (started, seen) = tokio::sync::oneshot::channel();
+        let (release, held) = mpsc::channel::<()>();
+        let first = tokio::spawn({
+            let (shared, running) = (shared.clone(), running.clone());
+            async move {
+                shared
+                    .get(move || {
+                        running.fetch_add(1, Ordering::SeqCst);
+                        started.send(()).unwrap();
+                        held.recv().unwrap();
+                        running.fetch_sub(1, Ordering::SeqCst);
+                        1
+                    })
+                    .await
+            }
+        });
+        seen.await.unwrap();
+        first.abort();
+        assert!(first.await.unwrap_err().is_cancelled());
+        let request = |value: u64| {
+            let (shared, running) = (shared.clone(), running.clone());
+            tokio::spawn(async move {
+                shared
+                    .get(move || {
+                        assert_eq!(running.load(Ordering::SeqCst), 0, "끊긴 셈과 겹치지 않는다");
+                        value
+                    })
+                    .await
+            })
+        };
+        let next = request(2);
+        let quitter = request(3);
+        while shared.0.waiting.load(Ordering::SeqCst) < 2 {
+            tokio::task::yield_now().await;
+        }
+        quitter.abort();
+        assert!(quitter.await.unwrap_err().is_cancelled());
+        release.send(()).unwrap();
+        assert_eq!(next.await.unwrap().unwrap(), 2, "끊긴 요청의 답을 받지 않는다");
+        assert!(shared.get(|| panic!("셈이 죽는다")).await.is_err());
+        assert_eq!(shared.get(|| 4).await.unwrap(), 4);
+        assert_eq!(shared.0.waiting.load(Ordering::SeqCst), 0);
+        assert!(shared.0.last.lock().await.is_none());
     }
 }

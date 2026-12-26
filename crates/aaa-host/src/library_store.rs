@@ -336,8 +336,9 @@ impl Host {
                 }
             };
             let candidates = self.restore_neighbors(project, &target.source, &id);
-            let _change = (!dry_run).then(|| self.library_change(project, [id.as_str()]));
-            match restore_version(&source.join(&id), &library, &id, &files, &candidates, dry_run) {
+            let staging = format!(".restore-{id}-{}", aaa_common::util::new_id());
+            let _change = (!dry_run).then(|| self.library_change(project, [id.as_str(), &staging]));
+            match restore_version(&source.join(&id), &library, &staging, &id, &files, &candidates, dry_run) {
                 Ok((linked, linked_bytes, copied)) => {
                     out.versions += 1;
                     out.linked_files += linked;
@@ -433,13 +434,14 @@ fn compact_version(root: &Path, prev: &Path, dry_run: bool, out: &mut LibraryCom
 fn restore_version(
     from: &Path,
     library: &Path,
+    staging: &str,
     id: &str,
     files: &[LibraryFile],
     candidates: &[PathBuf],
     dry_run: bool,
 ) -> Result<(u32, u64, u64), ErrorBody> {
     let from = std::fs::canonicalize(from).map_err(io_error)?;
-    let staging = library.join(format!(".restore-{id}-{}", aaa_common::util::new_id()));
+    let staging = library.join(staging);
     if !dry_run {
         std::fs::create_dir_all(&staging).map_err(io_error)?;
     }

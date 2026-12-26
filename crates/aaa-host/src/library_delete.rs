@@ -112,7 +112,7 @@ impl Host {
         let prepare_us = prepare_started.elapsed().as_micros() as u64;
         let copies: Vec<_> = families.iter().flat_map(|f| f.copies.iter().cloned()).collect();
         let reaper = self.report_delete_reaper()?;
-        let _changes: Vec<_> = families
+        let changes: Vec<_> = families
             .iter()
             .map(|f| self.library_change(&f.project, f.copies.iter().map(|c| c.name.as_str())))
             .collect();
@@ -157,6 +157,8 @@ impl Host {
         for batch in batches.into_values() {
             reaper.submit(batch);
         }
+        // 알림을 받은 화면이 다시 읽기 전에 옛 기억을 버린다.
+        drop(changes);
         self.reports_bump();
         tracing::info!(
             requested = reports.len(),

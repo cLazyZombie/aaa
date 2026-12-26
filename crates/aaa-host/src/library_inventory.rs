@@ -96,7 +96,7 @@ impl Host {
             let referenced = referenced_versions(self, p, aaa_common::util::now_ms())
                 .inspect_err(|error| aaa_common::diagnostic::observe(error, "참조를 못 읽어 판을 모두 남긴다"))
                 .ok();
-            for name in names {
+            for name in names.keys() {
                 let target = library.sources.get(name);
                 let source = target.map_or(name.as_str(), String::as_str);
                 let row = catalog.rows.get(name);
@@ -124,16 +124,20 @@ impl Host {
                     || cap == 0
                     || position.is_none_or(|i| (i as u64) < cap)
                     || referenced.as_ref().is_none_or(|names| names.contains(name));
-                let protected = protected_names.as_ref().is_none_or(|names| names.contains(name))
+                // 아직 만드는 중인 판이다. 만들다 멈춘 host가 남긴 것은 하루가 지나면 정리할 수 있다.
+                let unfinished = catalog.pending.contains(name)
+                    && found.dir_ms.is_none_or(|at| aaa_common::util::now_ms().saturating_sub(at) < 86_400_000);
+                let protected = unfinished
+                    || protected_names.as_ref().is_none_or(|names| names.contains(name))
                     || name.starts_with('.')
                     || catalog.rows.get(source).is_some_and(|r| r.live.is_some())
                     || (active && thread_keeps);
-                let family = if target.is_some() && latest && names.contains(source) && !catalog.archived.contains(name)
-                {
-                    source.to_string()
-                } else {
-                    name.clone()
-                };
+                let family =
+                    if target.is_some() && latest && names.contains_key(source) && !catalog.archived.contains(name) {
+                        source.to_string()
+                    } else {
+                        name.clone()
+                    };
                 copies.push(LibraryCopy {
                     family,
                     project: p.clone(),

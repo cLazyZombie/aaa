@@ -333,6 +333,7 @@ impl Host {
         let task_lock = self.file_locks.of(&dir.join("TASKS.md"));
         {
             let _task_guard = task_lock.lock().unwrap();
+            let _move = self.library_move(project);
             std::fs::rename(&dir, &target)
                 .map_err(|e| internal(format!("{}를 휴지통으로 옮기지 못했다: {e}", dir.display())))?;
             let json = serde_json::to_vec_pretty(&records).map_err(internal)?;
@@ -342,7 +343,6 @@ impl Host {
             self.accounts_bump();
             // 같은 이름을 다시 만들어도 옛 앱 보기 경로가 새 thread 번호를 읽지 못한다.
             self.view_caps.lock().unwrap().retain(|_, cap| cap.project != project);
-            self.library_files.forget(project);
             // 작업 요약 표지도: 같은 이름의 새 프로젝트 t-0001이 옛 기억을 쓰지 않게(plan §8.259)
             self.summary_marks.lock().unwrap().retain(|(p, _), _| p != project);
             // 할 일 기억도: 같은 이름의 새 프로젝트 TASKS.md를 옛 글과 비교해 「파일 직접」 기록을 지어내지 않게(plan §8.311)
@@ -457,9 +457,9 @@ impl Host {
                     .ok()
             })
             .collect();
+        // 기록을 못 옮겨 폴더를 되돌릴 때까지 든다.
+        let moves = [self.library_move(project), self.library_move(to)];
         std::fs::rename(&dir, &new_dir).map_err(|e| internal(format!("폴더 이름을 바꾸지 못했다: {e}")))?;
-        self.library_files.forget(project);
-        self.library_files.forget(to);
         let moved = self.db.project_rename(project, to, |json| match serde_json::from_str::<serde_json::Value>(json) {
             Ok(mut v) => {
                 v["project"] = to.into();
@@ -478,6 +478,7 @@ impl Host {
             );
             return Err(internal(format!("host 기록을 옮기지 못해 되돌렸다: {e:#}")));
         }
+        drop(moves);
         self.accounts_bump();
         for cap in self.view_caps.lock().unwrap().values_mut().filter(|cap| cap.project == project) {
             cap.project = to.to_string();

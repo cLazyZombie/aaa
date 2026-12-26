@@ -522,7 +522,8 @@ impl Host {
                 old_manifest = Some(Vec::new());
             } else {
                 let lib_root = dir.join("library");
-                let tmp = lib_root.join(format!(".{id}.tmp-{}", aaa_common::util::new_id()));
+                let tmp_name = format!(".{id}.tmp-{}", aaa_common::util::new_id());
+                let tmp = lib_root.join(&tmp_name);
                 let mut failed_files = Vec::new();
                 let fetch = async {
                     std::fs::create_dir_all(&tmp).map_err(internal)?;
@@ -581,7 +582,7 @@ impl Host {
                     .ok();
                 let same_files = blocking(|| {
                     let same = same_tree(&tmp, &dest);
-                    let _change = self.library_change(project, [id]);
+                    let _change = self.library_change(project, [id, tmp_name.as_str()]);
                     if dest.exists() {
                         std::fs::remove_dir_all(&dest).map_err(internal)?;
                     }

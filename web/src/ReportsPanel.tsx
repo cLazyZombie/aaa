@@ -64,6 +64,7 @@ export function ReportsPanel({ role, rev, viewing, onView }: {
   const [reports, setReports] = useState<LibraryReport[] | null>(null);
   const [usage, setUsage] = useState<Extract<FrontResponse, { kind: "library_usage" }> | null>(null);
   const [problem, setProblem] = useState("");
+  const [usageProblem, setUsageProblem] = useState("");
   const [tab, setTab] = useState<Tab>("mine");
   const archiving = useAsyncAction();
   const saving = archiving.pending;
@@ -97,8 +98,10 @@ export function ReportsPanel({ role, rev, viewing, onView }: {
     const id = ++usageId.current;
     try {
       const u = await call({ op: "library_usage" });
-      if (id === usageId.current && u.kind === "library_usage") setUsage(u);
-    } catch (e) { if (id === usageId.current) setProblem(String(e)); }
+      if (id !== usageId.current || u.kind !== "library_usage") return;
+      setUsage(u);
+      setUsageProblem("");
+    } catch (e) { if (id === usageId.current) setUsageProblem(String(e)); }
   }, []);
   const reload = useCallback(() => { void load(); void loadUsage(); }, [load, loadUsage]);
   useEffect(() => { void load(); return () => { ++loadId.current; }; }, [load, rev]);
@@ -213,6 +216,7 @@ export function ReportsPanel({ role, rev, viewing, onView }: {
     {saving && <p role="status" data-testid="action-progress">{archiving.progress ?? "보관 상태를 바꾸는 중…"}</p>}
     {archiving.error && <p role="alert">{archiving.error}</p>}
     {problem && <p role="alert">{problem}</p>}
+    {usageProblem && <p role="alert">{usageProblem}</p>}
     <div id="reports-tabpanel" role="tabpanel" aria-labelledby={`reports-tab-${tab}`}>
     {reports === null ? <p>보고서를 읽고 있다…</p> : repoOn !== null && (tab === "work" ? work : cards).length === 0 ? <p className="muted">이 저장소의 보고서가 없다</p> : tab !== "work" ? (
       cards.length === 0 ? <p className="muted">{tab === "archive" ? "보관함이 비었다" : "아직 내 보고서가 없다"}</p> : cards.slice(0, visible[tab]).map((r) => {

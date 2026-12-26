@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use aaa_proto::{FrontResponse, LibraryRef};
+use aaa_proto::{DeviceRole, FrontRequest, FrontResponse, LibraryRef};
 
 use super::*;
 
@@ -168,22 +168,122 @@ fn pruning_reads_every_copy_again() {
     assert_eq!(assert_counts_match_a_recount(&lab.h, "밖에서 바뀜").0, size);
 }
 
+/// 바꾸는 쪽은 읽던 것이 끝난 뒤에 시작하고(Windows는 안의 파일이 열려 있으면 폴더 이름을 바꾸지 못한다), 바꾸는 동안의
+/// 물음은 폴더를 열지 않고 바뀌기 전 값을 받는다.
 #[test]
-fn a_copy_changed_while_it_was_read_is_not_remembered() {
+fn a_change_waits_for_the_running_read_and_readers_never_wait() {
     let lab = Lab::new();
     lab.publish("week", "a");
+    lab.h.library_files.forget("demo");
     let dir = lab.h.project_dir("demo").unwrap();
+    let names = HashMap::from([("week", Present { manifest: true, dir: true })]);
+    let scanned = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (send, changer) = std::sync::mpsc::channel();
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    *lab.h.library_files.after_scan.lock().unwrap() = Some(Box::new({
+        let (h, dir, scanned) = (lab.h.clone(), dir.clone(), scanned.clone());
+        move || {
+            let changing = h.clone();
+            let seen = scanned.clone();
+            let handle = std::thread::spawn(move || {
+                let change = changing.library_change("demo", ["week"]);
+                assert!(seen.load(Ordering::SeqCst), "읽는 중에 바꾸기 시작했다");
+                wait.recv().unwrap();
+                std::fs::write(dir.join("library/week/index.html"), "다 바꾼 본문").unwrap();
+                drop(change);
+            });
+            // 바꾸려는 표지가 선 것을 보고 읽기를 끝낸다.
+            while !h.library_files.lock().projects["demo"].changing.contains_key("week") {
+                std::thread::yield_now();
+            }
+            send.send(handle).unwrap();
+            scanned.store(true, Ordering::SeqCst);
+        }
+    }));
     let files = &lab.h.library_files;
-    let names = HashSet::from(["week"]);
-    let change = lab.h.library_change("demo", ["week"]);
-    let middle = files.read("demo", &dir, &names, false)["week"].clone();
-    std::fs::write(dir.join("library/week/index.html"), "다 바꾼 본문").unwrap();
-    drop(change);
-    let after = files.read("demo", &dir, &names, false)["week"].clone();
-    assert_ne!(middle, after);
+    let before = files.read("demo", &dir, &names, false)["week"].clone();
     let reads = lab.reads();
-    assert_eq!(files.read("demo", &dir, &names, false)["week"], after);
-    assert_eq!(lab.reads(), reads, "끝난 뒤 읽은 것은 기억한다");
+    assert_eq!(files.read("demo", &dir, &names, true)["week"], before, "바꾸는 동안에는 바뀌기 전 값이다");
+    assert_eq!(lab.reads(), reads, "바꾸는 폴더를 열지 않는다");
+    go.send(()).unwrap();
+    changer.recv().unwrap().join().unwrap();
+    let after = files.read("demo", &dir, &names, false)["week"].clone();
+    assert_ne!(before, after);
+    assert_eq!(assert_counts_match_a_recount(&lab.h, "바꾼 뒤").1, 1);
+}
+
+/// 재시작 뒤 아직 기억이 없는 사본을 바꾸는 동안에도 목록에서 빠지지 않는다.
+#[test]
+fn a_copy_being_changed_before_its_first_count_stays_listed() {
+    let lab = Lab::new();
+    lab.publish("week", "a");
+    let before = serde_json::to_value(lab.h.library_reports(None, false).unwrap()).unwrap();
+    lab.h.library_files.forget("demo");
+    let change = lab.h.library_change("demo", ["week"]);
+    assert_eq!(serde_json::to_value(lab.h.library_reports(None, false).unwrap()).unwrap(), before);
+    drop(change);
+    assert_counts_match_a_recount(&lab.h, "바꾼 뒤");
+}
+
+/// 읽는 사이 그 이름이 목록에서 빠졌다면 읽은 값을 기억하지 않는다. 같은 이름이 다시 생기면 새로 읽는다.
+#[test]
+fn a_read_that_outlived_its_name_is_not_remembered() {
+    let lab = Lab::new();
+    lab.publish("week", "a");
+    lab.h.library_usage().unwrap();
+    let dir = lab.h.project_dir("demo").unwrap();
+    let names = HashMap::from([("week", Present { manifest: true, dir: true })]);
+    *lab.h.library_files.after_scan.lock().unwrap() = Some(Box::new({
+        let (h, dir) = (lab.h.clone(), dir.clone());
+        move || drop(h.library_files.read("demo", &dir, &HashMap::new(), false))
+    }));
+    lab.h.library_files.read("demo", &dir, &names, true);
+    let reads = lab.reads();
+    lab.h.library_files.read("demo", &dir, &names, false);
+    assert_eq!(lab.reads(), reads + 1);
+    lab.h.library_files.read("demo", &dir, &names, false);
+    assert_eq!(lab.reads(), reads + 1, "끝까지 읽은 것은 기억한다");
+}
+
+/// 복구처럼 aaa 밖에서 넣거나 뺀 보고서도 다음 목록에 바로 반영된다.
+#[test]
+fn copies_that_appear_or_vanish_outside_aaa_are_noticed() {
+    let lab = Lab::new();
+    lab.publish("week", "a");
+    let manifest = manifest_path(&lab.h.project_dir("demo").unwrap(), "week");
+    let bytes = std::fs::read(&manifest).unwrap();
+    let listed = || lab.h.library_reports(None, false).unwrap().iter().any(|r| r.name == "week");
+    assert!(listed());
+    std::fs::remove_file(&manifest).unwrap();
+    assert!(!listed());
+    std::fs::write(&manifest, bytes).unwrap();
+    assert!(listed());
+    std::fs::remove_dir_all(lab.h.project_dir("demo").unwrap().join("library/week")).unwrap();
+    assert_counts_match_a_recount(&lab.h, "폴더만 없어짐");
+}
+
+/// 회수는 `library_ops` 없이 판을 만든다. 정리가 이름과 원장을 읽는 사이 생긴 판이나 아직 만드는 판이, 출처를 모르는 사본으로 보여
+/// 지울 후보가 되면 안 된다.
+#[test]
+fn a_version_made_while_pruning_reads_the_ledger_is_never_an_orphan() {
+    let lab = Lab::new();
+    lab.publish("week", "a");
+    let made = Arc::new(Mutex::new(String::new()));
+    *lab.h.library_files.after_names.lock().unwrap() = Some(Box::new({
+        let (h, source, made) = (lab.h.clone(), lab.source("둘째 판"), made.clone());
+        move || match h.library_publish("demo", "week", &source, false, None, None, "test").unwrap() {
+            FrontResponse::LibraryLink(v) => *made.lock().unwrap() = v.report_id.unwrap(),
+            other => panic!("{other:?}"),
+        }
+    }));
+    let copies = lab.h.library_inventory().unwrap();
+    let made = made.lock().unwrap().clone();
+    assert!(!made.is_empty() && copies.iter().all(|c| c.name != made));
+
+    let pending = lab.h.db.report_reserve("demo", "week", "making", 0).unwrap();
+    std::fs::create_dir_all(lab.h.project_dir("demo").unwrap().join("library").join(&pending)).unwrap();
+    let copies = lab.h.library_inventory().unwrap();
+    assert!(copies.iter().find(|c| c.name == pending).unwrap().protected);
 }
 
 /// 고치기 전에는 이 잠금 하나를 async 일꾼이 모두 기다려 상관없는 요청까지 멈췄다.
@@ -205,15 +305,19 @@ async fn waiting_for_the_library_lock_leaves_the_async_worker_free() {
     ready.await.unwrap();
     let archive = tokio::spawn({
         let h = h.clone();
-        async move { h.library_task(|h| h.library_archive(&[at("week")], true, "test")).await }
+        async move {
+            let request = FrontRequest::LibraryArchive { reports: vec![at("week")], archived: true };
+            h.call(DeviceRole::Local, "cli", request).await
+        }
     });
     tokio::task::yield_now().await;
     // 용량과 목록은 잠금이 잡혀 있어도 답한다.
     tokio::spawn({
         let h = h.clone();
         async move {
-            h.library_usage_shared().await.unwrap();
-            h.library_reports_shared(None, true).await.unwrap();
+            for request in [FrontRequest::LibraryUsage, FrontRequest::LibraryReports { project: None }] {
+                h.call(DeviceRole::Local, "cli", request).await.unwrap();
+            }
         }
     })
     .await
@@ -224,28 +328,31 @@ async fn waiting_for_the_library_lock_leaves_the_async_worker_free() {
     archive.await.unwrap().unwrap();
 }
 
-/// 읽지 못한 사본 하나 때문에 목록까지 비지 않는다. 틀린 합계로 정리하지도 않는다.
+/// 읽지 못한 사본 하나 때문에 목록까지 비지 않는다. 앞서 기억한 크기가 있어도 정리는 그 값으로 고르지 않고 실패한다.
 #[cfg(unix)]
 #[test]
-fn an_unreadable_copy_keeps_the_list_but_fails_the_count() {
+fn an_unreadable_copy_keeps_the_list_but_fails_pruning_and_the_count() {
     use std::os::unix::fs::PermissionsExt;
     let lab = Lab::new();
     lab.publish("week", "a");
     lab.publish("other", "b");
+    lab.h.library_usage().unwrap();
     let before = lab.h.library_reports(None, false).unwrap();
     let dir = lab.h.project_dir("demo").unwrap().join("library/week");
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
     // root는 권한과 상관없이 읽는다.
     let blocked = std::fs::read_dir(&dir).is_err();
-    drop(lab.h.library_change("demo", ["week"]));
-    let list = lab.h.library_reports(None, false);
+    let later = aaa_common::util::now_ms() + 90 * 86_400_000;
+    let plan = lab.h.library_prune_preview(None, Some(1), later);
+    let pruned = lab.h.library_prune_at(None, 1, later, "test");
     let usage = lab.h.library_usage();
-    let plan = lab.h.library_prune_preview(None, Some(1), aaa_common::util::now_ms() + 90 * 86_400_000);
+    let list = lab.h.library_reports(None, false);
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
     if blocked {
-        assert_eq!(serde_json::to_value(list.unwrap()).unwrap(), serde_json::to_value(&before).unwrap());
-        assert!(usage.unwrap_err().message.contains("week"));
         assert!(plan.unwrap_err().message.contains("week"));
+        assert!(pruned.unwrap_err().message.contains("week"));
+        assert!(usage.unwrap_err().message.contains("week"));
+        assert_eq!(serde_json::to_value(list.unwrap()).unwrap(), serde_json::to_value(&before).unwrap());
+        assert_eq!(assert_counts_match_a_recount(&lab.h, "다시 읽을 수 있음").1, 2, "아무것도 지우지 않았다");
     }
-    assert_counts_match_a_recount(&lab.h, "다시 읽을 수 있음");
 }

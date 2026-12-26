@@ -409,10 +409,12 @@ impl Host {
         self.library_space_check(project)?;
         let library = dir.join("library");
         std::fs::create_dir_all(&library).map_err(io_error)?;
-        let _change = self.library_change(project, [name]);
         let dest = library.join(name);
         // Windows에서도 열린 파일 위 rename이나 비어 있지 않은 폴더 위 rename을 하지 않는다.
-        let staging = library.join(format!(".publish-{}", aaa_common::util::new_id()));
+        let staging = format!(".publish-{}", aaa_common::util::new_id());
+        let backup = format!(".previous-{}", aaa_common::util::new_id());
+        let _change = self.library_change(project, [name, &staging, &backup]);
+        let (staging, backup) = (library.join(staging), library.join(backup));
         std::fs::create_dir(&staging).map_err(io_error)?;
         let result = (|| {
             if !live {
@@ -438,7 +440,6 @@ impl Host {
                     }
                 }
             }
-            let backup = library.join(format!(".previous-{}", aaa_common::util::new_id()));
             let existed = dest.exists();
             if existed {
                 std::fs::rename(&dest, &backup).map_err(io_error)?;

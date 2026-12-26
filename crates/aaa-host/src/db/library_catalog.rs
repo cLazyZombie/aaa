@@ -7,6 +7,8 @@ pub(crate) struct LibraryCatalog {
     pub archived: HashSet<String>,
     pub rows: HashMap<String, LibraryReportRow>,
     pub reserved: HashSet<String>,
+    /// 번호만 예약하고 아직 다 만들지 않은 판
+    pub pending: HashSet<String>,
     pub versions: HashMap<String, Vec<String>>,
     pub threads: HashMap<String, String>,
 }
@@ -44,8 +46,10 @@ impl Db {
         for row in rows {
             let (id, source, ready, deleted) = row?;
             catalog.reserved.insert(id.clone());
-            if ready && !deleted {
-                catalog.versions.entry(source).or_default().push(id);
+            match (ready, deleted) {
+                (true, false) => catalog.versions.entry(source).or_default().push(id),
+                (false, false) => drop(catalog.pending.insert(id)),
+                (_, true) => {}
             }
         }
         let mut st = c.prepare("SELECT id,data FROM threads WHERE project=?1")?;

@@ -1,6 +1,6 @@
 //! 목록과 용량은 원장·보관 참조를 프로젝트마다 한 번만 읽고, 사본의 크기는 기억한 것(`library_files`)에서 가져온다.
 //! 첨부 원문·해시는 읽지 않으며 live 폴더만 기존 안전한 순회로 현재 크기를 구한다.
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -8,7 +8,7 @@ use aaa_proto::{ArchivedTask, ErrorBody, LibraryReport};
 
 use crate::db::{LibraryCatalog, LibraryReportRow};
 use crate::library::safe_rel;
-use crate::library_files::CopyFiles;
+use crate::library_files::{CopyFiles, Present};
 use crate::library_publish::{io_error, thread_numbers};
 use crate::orch::ThreadRec;
 use crate::{Host, orch::internal};
@@ -52,7 +52,7 @@ pub(crate) struct ProjectLibrary {
     /// 살아 있는 판 → 그 보고 이름
     pub sources: HashMap<String, String>,
     /// 목록(manifest)이나 사본 폴더가 있는 이름
-    pub names: BTreeSet<String>,
+    pub names: BTreeMap<String, Present>,
     pub files: HashMap<String, Arc<CopyFiles>>,
     /// `library/` 폴더의 이름을 읽지 못한 까닭
     unreadable: Option<ErrorBody>,
@@ -91,7 +91,7 @@ impl ProjectLibrary {
         if let Some(error) = &self.unreadable {
             return Err(error.clone());
         }
-        match self.names.iter().find_map(|name| Some((name, self.files.get(name)?.error.as_ref()?))) {
+        match self.names.keys().find_map(|name| Some((name, self.files.get(name)?.error.as_ref()?))) {
             Some((name, error)) => Err(internal(format!("보고서 사본 {name}을 읽지 못했다: {error}"))),
             None => Ok(()),
         }
@@ -108,12 +108,12 @@ impl ProjectLibrary {
 }
 
 /// `threads/*.files.json`과 `library/`의 이름. 파일은 열지 않는다.
-fn copy_names(dir: &Path) -> Result<(BTreeSet<String>, Option<ErrorBody>), ErrorBody> {
-    let mut names = BTreeSet::new();
+fn copy_names(dir: &Path) -> Result<(BTreeMap<String, Present>, Option<ErrorBody>), ErrorBody> {
+    let mut names: BTreeMap<String, Present> = BTreeMap::new();
     for e in std::fs::read_dir(dir.join("threads")).map_err(io_error)? {
         let e = e.map_err(io_error)?;
         if let Some(name) = e.file_name().to_str().and_then(|s| s.strip_suffix(".files.json")) {
-            names.insert(name.to_string());
+            names.entry(name.to_string()).or_default().manifest = true;
         }
     }
     let root = dir.join("library");
@@ -125,14 +125,14 @@ fn copy_names(dir: &Path) -> Result<(BTreeSet<String>, Option<ErrorBody>), Error
             let mut failed = None;
             for e in entries {
                 match e {
-                    Ok(e) => drop(names.insert(e.file_name().to_string_lossy().into_owned())),
+                    Ok(e) => names.entry(e.file_name().to_string_lossy().into_owned()).or_default().dir = true,
                     Err(e) => failed = Some(io_error(e)),
                 }
             }
             failed
         }
     };
-    names.retain(|name| !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\']));
+    names.retain(|name, _| !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\']));
     Ok((names, unreadable))
 }
 
@@ -146,13 +146,20 @@ impl Host {
     pub(crate) fn library_rescan(&self) -> Result<(), ErrorBody> {
         for (project, dir) in self.project_directories() {
             let (names, _) = copy_names(&dir)?;
-            self.library_files.read(&project, &dir, &names.iter().map(String::as_str).collect(), true);
+            self.library_files.read(&project, &dir, &names.iter().map(|(n, p)| (n.as_str(), *p)).collect(), true);
         }
         Ok(())
     }
 
     pub(crate) fn project_library(&self, project: &str) -> Result<ProjectLibrary, ErrorBody> {
         let dir = self.project_dir(project)?;
+        // 이름을 원장보다 먼저 읽는다. 회수는 `library_ops` 없이 판을 만들므로, 반대로 읽으면 그사이 생긴 판이 원장에 없는 사본으로 보여
+        // 보호에서 빠진다.
+        let (names, unreadable) = copy_names(&dir)?;
+        #[cfg(test)]
+        if let Some(hook) = self.library_files.after_names.lock().unwrap().take() {
+            hook();
+        }
         let catalog = self.db.library_catalog(project).map_err(internal)?;
         // 보관을 읽지 못하면 예전 protected_copy처럼 모두 보호한다.
         let archived_tasks = self
@@ -179,8 +186,11 @@ impl Host {
             .iter()
             .flat_map(|(source, ids)| ids.iter().map(move |id| (id.clone(), source.clone())))
             .collect();
-        let (names, unreadable) = copy_names(&dir)?;
-        let wanted = names.iter().map(String::as_str).chain(sources.keys().map(String::as_str)).collect();
+        let wanted = sources
+            .keys()
+            .map(|n| (n.as_str(), Present::default()))
+            .chain(names.iter().map(|(n, p)| (n.as_str(), *p)))
+            .collect();
         let files = self.library_files.read(project, &dir, &wanted, false);
         Ok(ProjectLibrary {
             project: project.to_string(),
@@ -270,7 +280,7 @@ impl Host {
             }
         };
         let mut reports: Vec<_> =
-            library.names.iter().filter(|name| library.listed(name)).map(|name| view(name, name, false)).collect();
+            library.names.keys().filter(|name| library.listed(name)).map(|name| view(name, name, false)).collect();
         // 보관한 특정 판은 최신 이름과 별도로 표시한다. 최신 이름을 정리한 뒤에도 남는다.
         reports.extend(
             catalog.archived.iter().filter_map(|id| library.sources.get(id).map(|source| view(id, source, true))),
