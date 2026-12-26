@@ -98,6 +98,7 @@ impl Host {
             .max()
             .unwrap_or(0);
         let id = self.db.report_reserve(project, source, revision, floor).map_err(internal)?;
+        let _change = self.library_change(project, [id.as_str()]);
         let dest = dir.join("library").join(&id);
         std::fs::create_dir_all(&dest).map_err(internal)?;
         let result = (|| {

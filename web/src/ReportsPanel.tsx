@@ -54,7 +54,13 @@ const when = (ms: number) => new Date(ms).toLocaleString("ko-KR");
  * 「내 보고서」는 완료·사용자 확인이 필요한 보고와 사용자에게 보낸 보고다. 「작업 보고」는 나머지 사본이고 「보관함」은 자동 정리에서 제외한 특정 판이다.
  * 지우기는 확인 창 한 번 뒤 host 사본·공유 링크·목록에서 영구히 지우며, 진행 중(끝나지 않은) thread의 사본은 고를 수 없다.
  */
-export function ReportsPanel({ role, rev, onView }: { role: DeviceRole; rev: number; onView: (r: LibraryReport) => void }) {
+export function ReportsPanel({ role, rev, viewing, onView }: {
+  role: DeviceRole;
+  rev: number;
+  /** 지금 이 목록을 보고 있다(다른 화면·연 보고서·설정에 가리지 않았다). 용량은 이때만 묻는다 */
+  viewing: boolean;
+  onView: (r: LibraryReport) => void;
+}) {
   const [reports, setReports] = useState<LibraryReport[] | null>(null);
   const [usage, setUsage] = useState<Extract<FrontResponse, { kind: "library_usage" }> | null>(null);
   const [problem, setProblem] = useState("");
@@ -75,21 +81,32 @@ export function ReportsPanel({ role, rev, onView }: { role: DeviceRole; rev: num
   const load = useCallback(async () => {
     const id = ++loadId.current;
     setProblem("");
-    // 용량·보호 판정이 늦거나 실패해도 받은 목록부터 그린다. 새 조회 뒤에 온 옛 답은 버린다.
-    const fail = (e: unknown) => { if (id === loadId.current) setProblem(String(e)); };
-    await Promise.all([
-      call({ op: "library_reports", project: null }).then((r) => {
-        if (id !== loadId.current || r.kind !== "library_reports") return;
-        setReports(r.reports);
-        const can = new Set(r.reports.filter((x) => !x.busy).map(keyOf));
-        setPicked((p) => (([...p].every((k) => can.has(k))) ? p : new Set([...p].filter((k) => can.has(k)))));
-      }).catch(fail),
-      call({ op: "library_usage" }).then((u) => {
-        if (id === loadId.current && u.kind === "library_usage") setUsage(u);
-      }).catch(fail),
-    ]);
+    // 새 조회 뒤에 온 옛 답은 버린다.
+    try {
+      const r = await call({ op: "library_reports", project: null });
+      if (id !== loadId.current || r.kind !== "library_reports") return;
+      setReports(r.reports);
+      const can = new Set(r.reports.filter((x) => !x.busy).map(keyOf));
+      setPicked((p) => (([...p].every((k) => can.has(k))) ? p : new Set([...p].filter((k) => can.has(k)))));
+    } catch (e) { if (id === loadId.current) setProblem(String(e)); }
   }, []);
+  // 용량은 보고서가 올라올 때마다 묻지 않는다(t-3499): 목록을 보기 시작할 때, 새로고침, 올리기·보관·지우기 뒤에만 묻는다.
+  // 설정의 「보고서 정리」 뒤에는 설정을 닫고 돌아오며 다시 보기 시작한다.
+  const usageId = useRef(0);
+  const loadUsage = useCallback(async () => {
+    const id = ++usageId.current;
+    try {
+      const u = await call({ op: "library_usage" });
+      if (id === usageId.current && u.kind === "library_usage") setUsage(u);
+    } catch (e) { if (id === usageId.current) setProblem(String(e)); }
+  }, []);
+  const reload = useCallback(() => { void load(); void loadUsage(); }, [load, loadUsage]);
   useEffect(() => { void load(); return () => { ++loadId.current; }; }, [load, rev]);
+  useEffect(() => {
+    if (!viewing) return;
+    void loadUsage();
+    return () => { ++usageId.current; };
+  }, [loadUsage, viewing]);
   const open = async (r: LibraryReport) => {
     setOpening(keyOf(r));
     try { await openReportWindow(r); }
@@ -115,7 +132,7 @@ export function ReportsPanel({ role, rev, onView }: { role: DeviceRole; rev: num
         // 일부 묶음 실패 뒤 다시 누르면 이미 지운 대상을 보내지 않는다.
         setDoomed((all) => all?.filter((x) => !gone.has(keyOf(x))) ?? null);
       }, progress);
-    } finally { void load(); }
+    } finally { reload(); }
   };
   const canEdit = role !== "reader";
   const startUpload = () => {
@@ -155,7 +172,7 @@ export function ReportsPanel({ role, rev, onView }: { role: DeviceRole; rev: num
         const saved = new Set(batch.map(keyOf));
         setPicked(p => new Set([...p].filter(k => !saved.has(k))));
       }, progress);
-    } finally { void load(); }
+    } finally { reload(); }
   });
   const archiveAction = (r: LibraryReport) => canEdit && <>
     {!r.archived && r.versions.length > 1 && <select aria-label={`${keyOf(r)} 보관할 판`} value={versions[keyOf(r)] ?? r.report_id ?? r.name}
@@ -178,7 +195,7 @@ export function ReportsPanel({ role, rev, onView }: { role: DeviceRole; rev: num
         {tabButton("work", "작업 보고", reports !== null && <span className="reports-count">{work.length}</span>)}
         {tabButton("archive", "보관함", reports !== null && <span className="reports-count">{archive.length}</span>)}
       </div>
-      <button type="button" className="icon-button" aria-label="새로고침" title="새로고침" data-testid="reports-refresh" onClick={() => void load()}>
+      <button type="button" className="icon-button" aria-label="새로고침" title="새로고침" data-testid="reports-refresh" onClick={reload}>
         <RefreshCw aria-hidden="true" />
       </button>
     </div>
@@ -190,7 +207,7 @@ export function ReportsPanel({ role, rev, onView }: { role: DeviceRole; rev: num
           onClick={() => setReading({ tab, rows: unreadRows })}>모두 읽음</button>}
       </span>
     </div>
-    {uploading && <UploadReportDialog project={uploading} onClose={() => setUploading(null)} onDone={() => void load()} />}
+    {uploading && <UploadReportDialog project={uploading} onClose={() => setUploading(null)} onDone={reload} />}
     {usage && <p className="muted" data-testid="reports-usage">합계 {storageSize(usage.size)} / {usage.max_size ? storageSize(usage.max_size) : "상한 꺼짐"}, 기한 {usage.max_days ? `${usage.max_days}일` : "꺼짐"} · 보관함 {storageSize(usage.archived_size)} (상한 제외)</p>}
     {usage && usage.max_size > 0 && usage.protected_size > usage.max_size && <p role="alert">보호 사본만으로 상한을 넘었다. 보호 밖 사본을 오래된 것부터 정리한다</p>}
     {saving && <p role="status" data-testid="action-progress">{archiving.progress ?? "보관 상태를 바꾸는 중…"}</p>}

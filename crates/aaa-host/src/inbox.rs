@@ -756,7 +756,10 @@ impl Host {
         // 알려진 만료 시각에 다가간 계정(곧 만료·끊김)과 이어진 갱신 실패를 알림함에 낸다(plan §8.351)
         self.account_health_pass();
         self.settle_background_waits();
-        if let Err(e) = self.library_retention_pass_at(aaa_common::util::now_ms()) {
+        let now = aaa_common::util::now_ms();
+        if self.library_retention_due(now).unwrap_or(true)
+            && let Err(e) = self.library_task(move |h| h.library_retention_pass_at(now)).await
+        {
             tracing::warn!("보고서 자동 정리 실패: {}", e.message);
         }
         // 멈추거나 보관한 프로젝트는 건너뛴다(herdr-projects ticker, plan §8.180)

@@ -112,6 +112,10 @@ impl Host {
         let prepare_us = prepare_started.elapsed().as_micros() as u64;
         let copies: Vec<_> = families.iter().flat_map(|f| f.copies.iter().cloned()).collect();
         let reaper = self.report_delete_reaper()?;
+        let _changes: Vec<_> = families
+            .iter()
+            .map(|f| self.library_change(&f.project, f.copies.iter().map(|c| c.name.as_str())))
+            .collect();
         let revoke_started = Instant::now();
         // 폐기 commit에 실패하면 파일 삭제를 시작하지 않는다.
         self.db.library_delete_revoke(&copies).map_err(internal)?;

@@ -830,13 +830,24 @@ impl Host {
                 .thread_library(&project, &thread, actor.strip_prefix("device:"), role.can_control())
                 .map(FrontResponse::Library),
             FrontRequest::LibraryPublish { project, name, source, live, to_user, title, from_thread } => {
-                let to_user = to_user.then_some(title.as_deref());
-                self.library_publish(&project, &name, &source, live, to_user, from_thread.as_deref(), actor)
+                let actor = actor.to_string();
+                self.library_task(move |h| {
+                    let to_user = to_user.then_some(title.as_deref());
+                    h.library_publish(&project, &name, &source, live, to_user, from_thread.as_deref(), &actor)
+                })
+                .await
             }
-            FrontRequest::LibraryArchive { reports, archived } => self.library_archive(&reports, archived, actor),
-            FrontRequest::LibraryDelete { reports } => self.library_delete(&reports, actor),
+            FrontRequest::LibraryArchive { reports, archived } => {
+                let actor = actor.to_string();
+                self.library_task(move |h| h.library_archive(&reports, archived, &actor)).await
+            }
+            FrontRequest::LibraryDelete { reports } => {
+                let actor = actor.to_string();
+                self.library_task(move |h| h.library_delete(&reports, &actor)).await
+            }
             FrontRequest::LibraryImport { project, source, prefix } => {
-                self.library_import(&project, &source, &prefix, actor)
+                let actor = actor.to_string();
+                self.library_task(move |h| h.library_import(&project, &source, &prefix, &actor)).await
             }
             FrontRequest::LibraryCompact { project, dry_run } => {
                 let host = self.clone();
@@ -853,23 +864,34 @@ impl Host {
                     .map(FrontResponse::LibraryCompacted)
             }
             FrontRequest::LibraryPrune { project, older_than_days } => {
-                self.library_prune_at(project.as_deref(), older_than_days, util::now_ms(), actor)
+                let actor = actor.to_string();
+                self.library_task(move |h| {
+                    h.library_prune_at(project.as_deref(), older_than_days, util::now_ms(), &actor)
+                })
+                .await
             }
             FrontRequest::LibraryPrunePreview { project, older_than_days } => self
-                .library_prune_preview(project.as_deref(), older_than_days, util::now_ms())
+                .library_task(move |h| h.library_prune_preview(project.as_deref(), older_than_days, util::now_ms()))
+                .await
                 .map(FrontResponse::LibraryPrunePreview),
             FrontRequest::LibraryRotate => {
-                let out = self.library_rotate(actor)?;
+                let actor = actor.to_string();
+                let out = self.library_task(move |h| h.library_rotate(&actor)).await?;
                 self.reports_bump();
                 Ok(out)
             }
             FrontRequest::LibraryUploadPublish { project, upload, name, files, to_user, title } => {
-                self.library_upload_publish(&project, &upload, &name, files, to_user, title.as_deref(), actor)
+                let actor = actor.to_string();
+                self.library_task(move |h| {
+                    h.library_upload_publish(&project, &upload, &name, files, to_user, title.as_deref(), &actor)
+                })
+                .await
             }
-            FrontRequest::LibraryReports { project } => self
-                .library_reports(project.as_deref(), role.can_control())
-                .map(|reports| FrontResponse::LibraryReports { reports }),
-            FrontRequest::LibraryMarkRead { reports } => self.library_mark_read(&reports, actor, role.can_control()),
+            FrontRequest::LibraryReports { project } => self.library_reports_shared(project, role.can_control()).await,
+            FrontRequest::LibraryMarkRead { reports } => {
+                let (actor, reveal) = (actor.to_string(), role.can_control());
+                self.library_task(move |h| h.library_mark_read(&reports, &actor, reveal)).await
+            }
             FrontRequest::LibraryRead { project, name, path, offset } => {
                 self.library_read(&project, &name, &path, offset).await
             }
@@ -879,12 +901,15 @@ impl Host {
                 Ok(FrontResponse::Library(view))
             }
             FrontRequest::LibraryResolve { project, cap } => self.library_resolve(&project, &cap),
-            FrontRequest::LibraryUsage => self.library_usage(),
+            FrontRequest::LibraryUsage => self.library_usage_shared().await,
             FrontRequest::LibraryLink { project, thread, days } => {
                 self.library_link(&project, &thread, days, actor).map(FrontResponse::LibraryLink)
             }
             FrontRequest::LibraryLinks { project } => {
-                self.library_links(project.as_deref()).map(|links| FrontResponse::LibraryLinks { links })
+                // 링크마다 목록 파일을 읽는다.
+                self.library_task(move |h| h.library_links(project.as_deref()))
+                    .await
+                    .map(|links| FrontResponse::LibraryLinks { links })
             }
             FrontRequest::LibraryLinkRevoke { id } => {
                 self.library_link_revoke(&id, actor).map(FrontResponse::LibraryLink)
@@ -893,7 +918,11 @@ impl Host {
                 self.thread_ack(&project, &thread, actor).map(Box::new).map(FrontResponse::Thread)
             }
             FrontRequest::ThreadResolve { project, thread, reopen: true, .. } => {
-                self.thread_reopen(&project, &thread, actor).map(Box::new).map(FrontResponse::Thread)
+                let actor = actor.to_string();
+                self.library_task(move |h| h.thread_reopen(&project, &thread, &actor))
+                    .await
+                    .map(Box::new)
+                    .map(FrontResponse::Thread)
             }
             FrontRequest::ThreadResolve {
                 project,
@@ -1058,7 +1087,11 @@ impl Host {
                 self.thread_resolve_preview(&project, &thread).await.map(FrontResponse::ResolvePreview)
             }
             FrontRequest::LibraryPruneApply { project, older_than_days, expected } => {
-                self.library_prune_apply(project.as_deref(), older_than_days, &expected, util::now_ms(), actor)
+                let actor = actor.to_string();
+                self.library_task(move |h| {
+                    h.library_prune_apply(project.as_deref(), older_than_days, &expected, util::now_ms(), &actor)
+                })
+                .await
             }
             FrontRequest::AutomationConvert { project, dry_run, plan_sha256 } => self
                 .automation_convert(&project, dry_run, plan_sha256.as_deref(), actor)
@@ -1429,7 +1462,10 @@ impl Host {
             }
             FrontRequest::LibraryRetention => self.library_retention_settings().map(FrontResponse::LibraryRetention),
             FrontRequest::LibraryRetentionSet { max_days, max_mb, expected } => {
-                self.library_retention_set(max_days, max_mb, &expected, actor).map(FrontResponse::LibraryRetention)
+                let actor = actor.to_string();
+                self.library_task(move |h| h.library_retention_set(max_days, max_mb, &expected, &actor))
+                    .await
+                    .map(FrontResponse::LibraryRetention)
             }
             FrontRequest::ModelAdmin => self.model_admin().await.map(FrontResponse::ModelAdmin),
             FrontRequest::ModelSet { harness, models, enabled, expected } => {

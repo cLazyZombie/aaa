@@ -76,9 +76,11 @@ mod library;
 mod library_archive;
 mod library_catalog;
 mod library_delete;
+mod library_files;
 mod library_inventory;
 mod library_links;
 mod library_publish;
+mod library_query;
 mod library_retention;
 mod library_store;
 mod library_upload;
@@ -551,7 +553,10 @@ pub struct Host {
     /// 결과물 보기 경로(`/v/<cap>/`) → 대상 thread
     view_caps: Mutex<HashMap<String, library::ViewCap>>,
     library_signing: std::sync::RwLock<library_links::SigningKey>,
+    /// 사본을 바꾸는 일을 차례로 한다. 이 잠금을 잡은 채 사본 전체를 훑지 않는다(t-3499)
     library_ops: std::sync::Mutex<()>,
+    library_files: library_files::LibraryFiles,
+    library_queries: library_query::Queries,
     library_reaper: std::sync::OnceLock<library_delete::Reaper>,
     /// 파일 보기 읽기 경로(`/f/<cap>/`, plan §8.125)
     file_caps: Mutex<HashMap<String, files::FileCap>>,
@@ -829,6 +834,8 @@ impl Host {
             view_caps: Mutex::new(HashMap::new()),
             library_signing: std::sync::RwLock::new(library_signing),
             library_ops: std::sync::Mutex::new(()),
+            library_files: Default::default(),
+            library_queries: Default::default(),
             library_reaper: std::sync::OnceLock::new(),
             file_caps: Mutex::new(HashMap::new()),
             design_trees: Mutex::new(HashMap::new()),

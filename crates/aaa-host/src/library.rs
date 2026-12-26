@@ -436,7 +436,10 @@ impl Host {
         if !safe_rel(path) {
             return Err(err(ErrorCode::BadRequest, "library 상대 경로가 아니다"));
         }
-        let view = self.report_library(project, name, None, false)?;
+        let view = {
+            let (project, name) = (project.to_string(), name.to_string());
+            self.library_task(move |h| h.report_library(&project, &name, None, false)).await?
+        };
         let cap = view.base.trim_start_matches("/v/").trim_end_matches('/');
         let source = self.view_source(cap, path).await;
         self.view_caps.lock().unwrap().remove(cap);
@@ -462,6 +465,11 @@ impl Host {
 
     /// 보기 경로의 파일을 찾는다. 읽기는 `ViewSource::open`이다.
     pub(crate) async fn view_source(self: &Arc<Self>, cap: &str, path: &str) -> Result<ViewFile, ErrorBody> {
+        let (cap, path) = (cap.to_string(), path.to_string());
+        self.library_task(move |h| h.find_view_source(&cap, &path)).await
+    }
+
+    fn find_view_source(&self, cap: &str, path: &str) -> Result<ViewFile, ErrorBody> {
         let signed = !self.view_caps.lock().unwrap().contains_key(cap);
         let (project, id) = self.view_target(cap)?;
         let view = |source| ViewFile { source, project: project.clone(), name: id.clone() };

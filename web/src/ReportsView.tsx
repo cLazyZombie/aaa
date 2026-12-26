@@ -102,6 +102,7 @@ export function TaskAddButton({ path, onAdd }: { path: string; onAdd: (path: str
 
 export function ReportsView({
   shown,
+  covered,
   open,
   role,
   rev,
@@ -110,6 +111,8 @@ export function ReportsView({
   sendNotesTo,
 }: {
   shown: boolean;
+  /** 설정 화면이 본문을 가리고 있다 */
+  covered: boolean;
   /** 연 보고서(없으면 목록) */
   open: ReportRef | null;
   role: DeviceRole;
@@ -146,7 +149,7 @@ export function ReportsView({
         </header>
         <div className="thread-body" ref={listScroll} data-testid="reports-scroll">
           <div className="thread-col">
-            <ReportsPanel role={role} rev={rev} onView={openReport} />
+            <ReportsPanel role={role} rev={rev} viewing={shown && !covered && open === null} onView={openReport} />
           </div>
         </div>
       </div>

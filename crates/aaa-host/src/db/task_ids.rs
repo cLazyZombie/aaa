@@ -1,6 +1,10 @@
 //! 표시 번호는 ULID와 별개이며 프로젝트 안에서 영구 예약한다. 삭제·기록 정리는 이 표를 지우지 않는다.
 use super::*;
 
+pub(crate) fn short_task_id(n: i64) -> String {
+    format!("d-{n:04}")
+}
+
 impl Db {
     pub(crate) fn task_short_id(&self, project: &str, id: &str) -> Result<String> {
         let mut c = self.conn.lock().unwrap();
@@ -10,7 +14,7 @@ impl Db {
             })
             .optional()?
         {
-            return Ok(format!("d-{n:04}"));
+            return Ok(short_task_id(n));
         }
         let tx = c.transaction()?;
         tx.execute(
@@ -24,7 +28,7 @@ impl Db {
                 r.get(0)
             })?;
         tx.commit()?;
-        Ok(format!("d-{n:04}"))
+        Ok(short_task_id(n))
     }
 
     pub(crate) fn task_long_id(&self, project: &str, short: &str) -> Result<Option<String>> {

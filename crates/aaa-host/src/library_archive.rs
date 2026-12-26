@@ -46,7 +46,7 @@ impl Host {
         if reports.is_empty() || reports.len() > 500 {
             return Err(err(ErrorCode::BadRequest, "보관할 보고서는 1~500개다"));
         }
-        let _lock = self.library_ops.lock().unwrap();
+        let lock = self.library_ops.lock().unwrap();
         // 먼저 전부 검증한다. 이름은 현재 불변 판으로 고정하며 이후 publish를 따라가지 않는다.
         let mut versions = Vec::new();
         for r in reports {
@@ -71,6 +71,7 @@ impl Host {
                 &format!("{project}/{id}"),
             );
         }
+        drop(lock);
         self.reports_bump();
         Ok(FrontResponse::LibraryReports { reports: self.library_reports(None, true)? })
     }

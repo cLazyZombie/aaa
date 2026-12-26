@@ -186,6 +186,21 @@ impl Db {
         Ok(q.query_map([project], library_link_row)?.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// `library_links`의 차례에서 그 보고서의 첫 링크(폐기된 것도 그대로)
+    pub(crate) fn library_link_latest(&self, project: &str, thread: &str) -> Result<Option<LibraryLinkRow>> {
+        Ok(self
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT id,project,thread,created,expires,opened,revoked FROM library_links
+                 WHERE project=?1 AND thread=?2 ORDER BY created DESC, rowid DESC LIMIT 1",
+                params![project, thread],
+                library_link_row,
+            )
+            .optional()?)
+    }
+
     pub(crate) fn library_link_revoke(&self, id: &str) -> Result<bool> {
         Ok(self.conn.lock().unwrap().execute("UPDATE library_links SET revoked=1 WHERE id=?1", [id])? != 0)
     }

@@ -105,6 +105,12 @@ impl Db {
             .optional()?)
     }
 
+    /// 기록 전문을 읽지 않고 수만 센다. 프로젝트 목록은 tick과 요청마다 읽는다(t-3499).
+    pub(crate) fn thread_count(&self, project: &str) -> Result<u32> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.query_row("SELECT count(*) FROM threads WHERE project=?1", [project], |r| r.get(0))?)
+    }
+
     /// (project, data) 목록. `project`가 없으면 전부.
     pub fn threads(&self, project: Option<&str>) -> Result<Vec<String>> {
         let c = self.conn.lock().unwrap();

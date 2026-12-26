@@ -162,8 +162,10 @@ async fn restore_brings_moved_versions_back_linked_and_leaves_the_source_untouch
     assert_eq!(dry.restored, ids[..2].to_vec());
     assert_eq!((dry.linked_files, dry.copied_bytes), (2, 1 + 2));
     assert!(!lab.dir().join("library").join(&ids[0]).exists(), "미리 보기는 쓰지 않는다");
+    crate::library_files::tests::assert_counts_match_a_recount(&lab.h, "되돌리기 앞");
     let done = lab.h.library_restore("demo", source, false).unwrap();
     assert_eq!(done.restored, ids[..2].to_vec());
+    crate::library_files::tests::assert_counts_match_a_recount(&lab.h, "되돌리기");
     assert_eq!(done.skipped.len(), 1);
     assert_eq!(done.skipped[0].name, "r-9999");
     assert_eq!((done.linked_files, done.copied_bytes), (2, 1 + 2));

@@ -1802,6 +1802,7 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
         {reportsAt !== null && (
           <ReportsView
             shown={reportsShown}
+            covered={settingsOpen}
             open={reportOf(reportsAt)}
             role={role}
             rev={reportsRev}

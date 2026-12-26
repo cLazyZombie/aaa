@@ -607,7 +607,7 @@ pub(super) async fn chat_media_get(
     if device(&host, &headers).is_none() {
         return unauthorized();
     }
-    let (source, mime) = match host.chat_media_source(&report, &path) {
+    let (source, mime) = match host.library_task(move |h| h.chat_media_source(&report, &path)).await {
         Ok(found) => found,
         Err(e) => return error_response(e),
     };

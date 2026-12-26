@@ -342,6 +342,7 @@ impl Host {
             self.accounts_bump();
             // 같은 이름을 다시 만들어도 옛 앱 보기 경로가 새 thread 번호를 읽지 못한다.
             self.view_caps.lock().unwrap().retain(|_, cap| cap.project != project);
+            self.library_files.forget(project);
             // 작업 요약 표지도: 같은 이름의 새 프로젝트 t-0001이 옛 기억을 쓰지 않게(plan §8.259)
             self.summary_marks.lock().unwrap().retain(|(p, _), _| p != project);
             // 할 일 기억도: 같은 이름의 새 프로젝트 TASKS.md를 옛 글과 비교해 「파일 직접」 기록을 지어내지 않게(plan §8.311)
@@ -457,6 +458,8 @@ impl Host {
             })
             .collect();
         std::fs::rename(&dir, &new_dir).map_err(|e| internal(format!("폴더 이름을 바꾸지 못했다: {e}")))?;
+        self.library_files.forget(project);
+        self.library_files.forget(to);
         let moved = self.db.project_rename(project, to, |json| match serde_json::from_str::<serde_json::Value>(json) {
             Ok(mut v) => {
                 v["project"] = to.into();

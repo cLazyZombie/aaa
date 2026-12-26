@@ -157,11 +157,9 @@ impl Host {
 
     pub(crate) fn latest_library_link(&self, project: &str, thread: &str) -> Option<LinkView> {
         self.db
-            .library_links(Some(project))
+            .library_link_latest(project, thread)
             .inspect_err(|error| aaa_common::diagnostic::observe(error, "선택 자료를 읽지 못해 기존 fallback을 쓴다"))
             .ok()?
-            .into_iter()
-            .find(|r| r.thread == thread)
             .map(|r| self.link_view(r))
     }
 

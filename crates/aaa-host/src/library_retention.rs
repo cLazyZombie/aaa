@@ -165,6 +165,7 @@ impl Host {
         days: Option<u32>,
         now: u64,
     ) -> Result<LibraryPrunePlan, ErrorBody> {
+        self.library_rescan()?;
         let _lock = self.library_ops.lock().unwrap();
         let (max_days, limit) = self.library_limits()?;
         self.retention_plan(project, days.map(u64::from).unwrap_or(max_days), limit, true, now)
@@ -180,6 +181,7 @@ impl Host {
         now: u64,
         actor: &str,
     ) -> Result<FrontResponse, ErrorBody> {
+        self.library_rescan()?;
         let _lock = self.library_ops.lock().unwrap();
         let (max_days, limit) = self.library_limits()?;
         let plan = self.retention_plan(project, days.map(u64::from).unwrap_or(max_days), limit, true, now)?;
@@ -197,10 +199,14 @@ impl Host {
     }
 
     pub(crate) fn library_usage(&self) -> Result<FrontResponse, ErrorBody> {
-        let _lock = self.library_ops.lock().unwrap();
         let (max_days, max_size) = self.library_limits()?;
-        let reports = self.library_reports(None, false)?;
-        let inventory = self.library_inventory()?;
+        // 보여 주는 값이라 `library_ops`를 잡지 않는다. 지우는 판정은 아래 정리 경로가 새로 읽어 셈한다.
+        let libraries = self.project_libraries()?;
+        let mut reports = Vec::new();
+        for library in &libraries {
+            reports.extend(self.project_reports(library, false)?);
+        }
+        let inventory = self.library_copies(&libraries)?;
         let archived_keys: std::collections::HashSet<_> =
             inventory.iter().filter(|r| r.archived).flat_map(|r| r.files.iter().map(|(k, _)| *k)).collect();
         let none = std::collections::HashSet::new();
@@ -252,6 +258,7 @@ impl Host {
     /// 호출자가 링크 폐기를 먼저 확정한다. 이 함수 안에서는 DB를 잠그거나 쓰지 않는다.
     pub(crate) fn remove_report_files(&self, project: &str, name: &str, with_report: bool) -> Result<(), ErrorBody> {
         let dir = self.project_dir(project)?;
+        let _change = self.library_change(project, [name]);
         let dest = dir.join("library").join(name);
         if dest.exists() {
             let remove = if dest.is_dir() { std::fs::remove_dir_all(&dest) } else { std::fs::remove_file(&dest) };
@@ -293,28 +300,32 @@ impl Host {
         if days == 0 {
             return Err(err(ErrorCode::BadRequest, "정리 기준은 1일 이상이다"));
         }
+        self.library_rescan()?;
         let _lock = self.library_ops.lock().unwrap();
         // 기존 수동 명령은 명시한 기한만 쓴다.
         let plan = self.retention_plan(project, u64::from(days), 0, false, now)?;
         self.remove_copies(&plan, actor).map(|removed| FrontResponse::LibraryPruned { removed })
     }
 
+    /// 자동 정리 회차가 됐는가. ticker가 매번 물으므로 `library_ops`를 기다리지 않는다.
+    pub(crate) fn library_retention_due(&self, now: u64) -> Result<bool, ErrorBody> {
+        let last = self.db.meta(LAST_PASS).map_err(crate::orch::internal)?.and_then(|n| {
+            n.parse::<u64>()
+                .inspect_err(|error| {
+                    aaa_common::diagnostic::observe(error, "선택 자료를 읽지 못해 기존 fallback을 쓴다")
+                })
+                .ok()
+        });
+        Ok(!last.is_some_and(|last| now >= last && now - last < EVERY_MS))
+    }
+
     pub(crate) fn library_retention_pass_at(&self, now: u64) -> Result<FrontResponse, ErrorBody> {
-        let _lock = self.library_ops.lock().unwrap();
         let skipped = || FrontResponse::LibraryPruned { removed: Vec::new() };
-        if self
-            .db
-            .meta(LAST_PASS)
-            .map_err(crate::orch::internal)?
-            .and_then(|n| {
-                n.parse::<u64>()
-                    .inspect_err(|error| {
-                        aaa_common::diagnostic::observe(error, "선택 자료를 읽지 못해 기존 fallback을 쓴다")
-                    })
-                    .ok()
-            })
-            .is_some_and(|last| now >= last && now - last < EVERY_MS)
-        {
+        if !self.library_retention_due(now)? {
+            return Ok(skipped());
+        }
+        let lock = self.library_ops.lock().unwrap();
+        if !self.library_retention_due(now)? {
             return Ok(skipped());
         }
         let (days, limit) = match self.library_limits() {
@@ -334,6 +345,12 @@ impl Host {
         }
         // 실패도 다음 정해진 회차에 확인한다. tick 사건마다 같은 실패를 재시도하지 않는다.
         self.db.set_meta(LAST_PASS, &now.to_string()).map_err(crate::orch::internal)?;
+        drop(lock);
+        // 지울 것을 고르기 전에 디스크를 새로 읽는다. 잠금 안에서는 그사이 바뀐 사본만 다시 읽는다.
+        self.library_rescan()?;
+        let _lock = self.library_ops.lock().unwrap();
+        // 훑는 사이 저장한 한도가 있으면 그 값을 따른다.
+        let (days, limit) = self.library_limits()?;
         let plan = self.retention_plan(None, days, limit, true, now)?;
         if limit > 0 && plan.protected_size > limit {
             if self.db.meta(OVERFLOW).map_err(crate::orch::internal)?.is_none() {

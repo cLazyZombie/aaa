@@ -143,14 +143,26 @@ impl Db {
 
     pub(crate) fn archive_list(&self, project: &str) -> Result<Vec<ArchivedTask>> {
         let c = self.conn.lock().unwrap();
-        let mut st = c.prepare("SELECT data FROM task_archive WHERE project=?1 ORDER BY task_id")?;
-        let rows = st.query_map([project], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        // 짧은 번호를 행마다 따로 묻지 않는다(t-3499). 아직 번호가 없는 옛 행만 아래에서 매긴다.
+        let mut st = c.prepare(
+            "SELECT a.data, a.task_id, i.number FROM task_archive a
+             LEFT JOIN task_ids i ON i.project=a.project AND i.task_id=a.task_id
+             WHERE a.project=?1 ORDER BY a.task_id",
+        )?;
+        let rows = st
+            .query_map([project], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i64>>(2)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         drop(st);
         drop(c);
         rows.into_iter()
-            .map(|j| {
-                let mut row: ArchivedTask = serde_json::from_str(&j)?;
-                row.task.short_id = Some(self.task_short_id(project, &row.task_id)?);
+            .map(|(json, id, number)| {
+                let mut row: ArchivedTask = serde_json::from_str(&json)?;
+                row.task.short_id = Some(match number {
+                    Some(n) if id == row.task_id => super::task_ids::short_task_id(n),
+                    _ => self.task_short_id(project, &row.task_id)?,
+                });
                 Ok(row)
             })
             .collect()

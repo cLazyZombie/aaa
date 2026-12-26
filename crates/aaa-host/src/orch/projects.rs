@@ -185,8 +185,7 @@ impl Host {
     pub(crate) fn project_view(&self, name: &str, dir: &Path) -> ProjectView {
         let threads = self
             .db
-            .threads(Some(name))
-            .map(|v| v.len() as u32)
+            .thread_count(name)
             .inspect_err(|error| aaa_common::diagnostic::observe(error, "thread 개수 관측 실패 뒤 기존 0 표시"))
             .unwrap_or(0);
         ProjectView {

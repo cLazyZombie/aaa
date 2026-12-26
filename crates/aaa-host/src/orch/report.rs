@@ -510,6 +510,7 @@ impl Host {
                 changed = false;
                 // 첫 보고면 아직 사본 목록이 없다. 빈 목록을 두어 링크·본문 갱신을 잇고 첨부는 다음 회수에 받는다.
                 let manifest = crate::library::manifest_path(&dir, id);
+                let _change = self.library_change(project, [id]);
                 if manifest.is_file() {
                     old_manifest = Some(Vec::new());
                 } else {
@@ -578,12 +579,16 @@ impl Host {
                         aaa_common::diagnostic::observe(error, "선택 자료를 읽지 못해 기존 fallback을 쓴다")
                     })
                     .ok();
-                let same_files = same_tree(&tmp, &dest);
-                if dest.exists() {
-                    std::fs::remove_dir_all(&dest).map_err(internal)?;
-                }
-                std::fs::rename(&tmp, &dest).map_err(internal)?;
-                crate::library::write_manifest(&dir, id, &snap).map_err(internal)?;
+                let same_files = blocking(|| {
+                    let same = same_tree(&tmp, &dest);
+                    let _change = self.library_change(project, [id]);
+                    if dest.exists() {
+                        std::fs::remove_dir_all(&dest).map_err(internal)?;
+                    }
+                    std::fs::rename(&tmp, &dest).map_err(internal)?;
+                    crate::library::write_manifest(&dir, id, &snap).map_err(internal)?;
+                    Ok::<_, ErrorBody>(same)
+                })?;
                 changed = !same_files
                     || std::fs::read(crate::library::manifest_path(&dir, id))
                         .inspect_err(|error| {
@@ -604,15 +609,17 @@ impl Host {
                         from_thread: Some(id.into()),
                         ..self.db.library_report(project, id).map_err(internal)?.unwrap_or_default()
                     };
-                    match self.snapshot_report_version(
-                        project,
-                        id,
-                        &snap.hash,
-                        &dest,
-                        &files,
-                        Some(&snap.report.0),
-                        &meta,
-                    ) {
+                    match blocking(|| {
+                        self.snapshot_report_version(
+                            project,
+                            id,
+                            &snap.hash,
+                            &dest,
+                            &files,
+                            Some(&snap.report.0),
+                            &meta,
+                        )
+                    }) {
                         Ok(_) => version_created = true,
                         Err(e) => {
                             // 판 보존의 실패도 첨부 전송 실패처럼 기록한다. 최신 본문·단계·ack 처리는
@@ -906,7 +913,12 @@ impl Host {
         {
             return Err(missing("아직 받지 못한 보고·결과물·자동화 기억이 있을 수 있다"));
         }
-        // 판 삭제·정리와 같은 잠금에서 목록과 실제 보존 파일을 검사한다.
+        blocking(|| self.verify_kept_report(rec, dir))
+    }
+
+    /// 판 삭제·정리와 같은 잠금에서 목록과 실제 보존 파일을 검사한다.
+    fn verify_kept_report(&self, rec: &ThreadRec, dir: &Path) -> Result<(), ErrorBody> {
+        let missing = |reason| bad(format!("작업 폴더가 없다. {reason}"));
         let _lock = self.library_ops.lock().unwrap();
         let latest = self
             .db

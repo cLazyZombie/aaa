@@ -2206,6 +2206,7 @@ async fn queued_background_copy_keeps_the_last_report_after_resolve_or_park() {
         }
         h.collect("p", "t-0001", false).await.unwrap();
         let previous = h.report_id("p", "t-0001").unwrap();
+        crate::library_files::tests::assert_counts_match_a_recount(h, "첫 회수");
         let gate = Arc::new(ReportGate::default());
         *lab.report_gate.lock().unwrap() = Some(gate.clone());
         *lab.report.lock().unwrap() = if park { "[보류 준비됨] 인계\n" } else { "[완료] 종료 보고\n" };
@@ -2240,6 +2241,7 @@ async fn queued_background_copy_keeps_the_last_report_after_resolve_or_park() {
         assert_eq!(lab.requests.load(Ordering::SeqCst), 2);
         assert_eq!(lab.hash_requests.load(Ordering::SeqCst), 0, "닫힌 자리의 hash도 요청하지 않는다");
         let latest = h.report_id("p", "t-0001").unwrap();
+        crate::library_files::tests::assert_counts_match_a_recount(h, "회수");
         assert_eq!(h.report_version_names("p", "t-0001"), [latest.clone(), previous.clone()]);
         assert!(h.inbox("p", true, true).unwrap().items.iter().all(|item| item.item_kind != "report-copy-failed"));
         assert!(h.events(Some("p"), 0, None, false).unwrap().iter().all(|event| event.kind != "copy_failed"));

@@ -226,6 +226,8 @@ impl Host {
                         continue;
                     }
                     out.versions += 1;
+                    // 크기는 그대로여도 파일 식별이 바뀐다.
+                    let _change = (!dry_run).then(|| self.library_change(&p, [id.as_str()]));
                     if let Some(prev) = previous.as_ref().filter(|prev| prev.is_dir()) {
                         compact_version(&root, prev, dry_run, &mut out).map_err(|e| {
                             aaa_common::diagnostic::context(
@@ -334,6 +336,7 @@ impl Host {
                 }
             };
             let candidates = self.restore_neighbors(project, &target.source, &id);
+            let _change = (!dry_run).then(|| self.library_change(project, [id.as_str()]));
             match restore_version(&source.join(&id), &library, &id, &files, &candidates, dry_run) {
                 Ok((linked, linked_bytes, copied)) => {
                     out.versions += 1;

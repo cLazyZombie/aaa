@@ -409,6 +409,7 @@ impl Host {
         self.library_space_check(project)?;
         let library = dir.join("library");
         std::fs::create_dir_all(&library).map_err(io_error)?;
+        let _change = self.library_change(project, [name]);
         let dest = library.join(name);
         // Windows에서도 열린 파일 위 rename이나 비어 있지 않은 폴더 위 rename을 하지 않는다.
         let staging = library.join(format!(".publish-{}", aaa_common::util::new_id()));
@@ -616,8 +617,12 @@ impl Host {
         if let Some(thread) = &view.from_thread {
             let catalog = self.db.library_catalog(project).map_err(super::orch::internal)?;
             let archived = self.db.archive_list(project).map_err(super::orch::internal)?;
-            view.repo = crate::library_catalog::report_repos(&self.project_dir(project)?, &catalog.threads, &archived)?
-                .remove(thread);
+            view.repo = crate::library_catalog::report_repos(
+                &self.project_dir(project)?,
+                &crate::library_catalog::thread_records(&catalog.threads),
+                &archived,
+            )?
+            .remove(thread);
         }
         Ok(view)
     }
