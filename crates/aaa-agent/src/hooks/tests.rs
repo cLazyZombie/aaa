@@ -254,6 +254,28 @@ fn hooks_only_link_sessions_and_never_set_state() {
     )
     .unwrap();
     assert_eq!(p.kind, "prompt_submit");
+    // Claude가 배경 작업 알림으로 스스로 연 입력은 새 말이 아니다(2.1.358이 실제로 보낸 꼴). 사람이 옮겨 적었거나 다른 글이
+    // 섞였으면 새 말이다
+    let done = "<task-notification>\n<task-id>b211z26no</task-id>\n<tool-use-id>toolu_1</tool-use-id>\n\
+                <status>completed</status>\n<summary>Background command \"wait\" completed (exit code 0)</summary>\n\
+                </task-notification>";
+    let kind =
+        |harness, prompt: &str| n(harness, json!({"hook_event_name":"UserPromptSubmit","prompt":prompt})).unwrap().kind;
+    assert_eq!(kind("claude", done), "background_notice");
+    assert_eq!(kind("claude", &format!("{done}\n{done}\n")), "background_notice");
+    for typed in [
+        "",
+        "계속해 줘",
+        "coordinator: 1번은 A로 한다",
+        &format!("{done}\n이 알림이 뭐야?"),
+        &format!("이 알림이 뭐야?\n{done}"),
+        &format!("{done}\n사이에 친 말\n{done}"),
+        "<task-notification> 이 표지는 언제 와?",
+        &format!("<pasted_content id=\"a\">\n{done}\n</pasted_content>"),
+    ] {
+        assert_eq!(kind("claude", typed), "prompt_submit", "{typed}");
+    }
+    assert_eq!(kind("codex", done), "prompt_submit", "Claude만 이 꼴로 알린다");
     // UUID 꼴이 아닌 세션 ID는 버린다(보안 감사 t-0340: `--resume` 인자가 된다). 사건은 그대로 받는다
     for bad in ["--dangerously-skip-permissions", "x; touch pwned", "abc"] {
         let e = n("claude", json!({"hook_event_name":"SessionStart","session_id":bad})).unwrap();

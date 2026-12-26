@@ -463,6 +463,9 @@ impl Host {
                 st.provider_turn = provider_turn_after(&st, &ev, p.info.started_at_ms);
             }
             let next = next_activity(prev.as_ref(), &ev);
+            // 배경 작업 알림도 턴을 열고, 배경 기다림의 한도(bgwait.rs)도 지금은 입력처럼 새로 세게 한다. 「새 말」(아래
+            // `thread_prompt_submit`)로만 세지 않는다
+            let submitted = matches!(ev.kind.as_str(), "prompt_submit" | "background_notice");
             if matches!(
                 ev.kind.as_str(),
                 "turn_start" | "working" | "compacting" | "turn_end" | "idle" | "question" | "error" | "exited"
@@ -496,7 +499,7 @@ impl Host {
                 let generation = ev.provider_turn.as_ref().map_or(p.info.started_at_ms, |n| n.generation_ms);
                 st.provider_turn = provider_boundary(&st, generation, generation);
             }
-            if ev.kind == "prompt_submit" && st.provider_turn.as_ref().is_none_or(|n| ev.at_ms >= n.at_ms) {
+            if submitted && st.provider_turn.as_ref().is_none_or(|n| ev.at_ms >= n.at_ms) {
                 let generation = st.provider_turn.as_ref().map_or(p.info.started_at_ms, |n| n.generation_ms);
                 st.provider_turn = provider_boundary(&st, ev.at_ms, generation);
             }
@@ -537,7 +540,7 @@ impl Host {
             {
                 let now = aaa_common::util::now_ms();
                 let mut w = self.bgwait.lock().unwrap();
-                if ev.kind == "prompt_submit" {
+                if submitted {
                     w.prompt(&ev.session, now, now);
                 }
                 if ev.kind == "plan" || next == Some(AgentActivity::Exited) {
@@ -558,11 +561,8 @@ impl Host {
             let mut finished = None;
             // 턴 안에서 온 사람 입력은 턴을 끝내지 않는다: 그 입력이 연 일은 곧 화면에 작업 중으로 보인다(참고 herdr는
             // UserPromptSubmit에 작업 중이다). 그 입력이 배경 기다림을 지워도 BG에서 다음 턴으로 이어진다
-            let now_alert = if ev.kind == "prompt_submit" && crate::notice::in_turn(was_alert) {
-                was_alert.unwrap_or(now_alert)
-            } else {
-                now_alert
-            };
+            let now_alert =
+                if submitted && crate::notice::in_turn(was_alert) { was_alert.unwrap_or(now_alert) } else { now_alert };
             if was_alert != Some(now_alert) {
                 if !crate::notice::in_turn(was_alert) && crate::notice::in_turn(Some(now_alert)) {
                     p.turn_reported = false;

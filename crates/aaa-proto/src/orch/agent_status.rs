@@ -28,7 +28,8 @@ pub struct HarnessEvent {
     /// claude·codex·agy
     pub harness: String,
     /// session_start·turn_start·turn_end·question·idle·error·exited·released(셸 앞 agent를 놓음)·
-    /// compacting(대화 정리 중인 작업 중, plan §8.309: 옛 host는 모르는 kind로 버린다)
+    /// compacting(대화 정리 중인 작업 중, plan §8.309: 옛 host는 모르는 kind로 버린다)·prompt_submit(입력)·
+    /// background_notice(Claude가 배경 작업 알림으로 스스로 연 입력, plan §8.578: 새 말로 세지 않는다)
     pub kind: String,
     /// harness 자기 세션 ID(resume에 쓴다)
     pub harness_session: Option<String>,

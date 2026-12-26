@@ -28,7 +28,7 @@ impl Slot {
             "codex_speed" => Some(Slot::CodexSpeed),
             "turn_reply" => Some(Slot::Reply),
             "provider_turn" => Some(Slot::ProviderTurn),
-            "prompt_submit" | "agy_receipt" => None,
+            "prompt_submit" | "background_notice" | "agy_receipt" => None,
             _ => Some(Slot::State),
         }
     }

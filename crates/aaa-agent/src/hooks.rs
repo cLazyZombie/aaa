@@ -93,6 +93,24 @@ fn s(v: &Value, k: &str) -> Option<String> {
     v.get(k).and_then(|x| x.as_str()).map(|x| x.to_string())
 }
 
+/// Claude는 배경 작업이 끝나거나 감시가 글을 내면 `<task-notification>` 덩어리를 입력으로 넣고 UserPromptSubmit을 낸다
+/// (2.1.358 실측: 다른 칸으로는 사람 입력과 구별되지 않고, 본문의 `<`는 `&lt;`로 온다). 덩어리로만 된 입력만 알림이다: 다른 글이 섞이면 새 말로 본다.
+fn background_notice(prompt: &str) -> bool {
+    let mut rest = prompt.trim();
+    if rest.is_empty() {
+        return false;
+    }
+    while !rest.is_empty() {
+        let Some((_, after)) =
+            rest.strip_prefix("<task-notification>").and_then(|r| r.split_once("</task-notification>"))
+        else {
+            return false;
+        };
+        rest = after.trim_start();
+    }
+    true
+}
+
 /// harness 사건 → 정규화. 모르는 사건은 None(무시). 옛 agent가 띄운 세션은 Stop·PermissionRequest·Notification 등도
 /// 보내지만 상태는 화면 감지가 정하므로 버린다(herdr 0.9.5 `integration/assets/claude/herdr-agent-state.sh`도 옛 설치의
 /// 상태 hook을 `session` 말고는 exit 0으로 버린다). 답한 확인창 뒤 늦게 온 Notification이 질문을 다시 열지 않는다(t-0333).
@@ -126,6 +144,9 @@ pub fn normalize(session: &str, harness: &str, p: &Value, now_ms: u64) -> Option
     ev.kind = match name.as_str() {
         // herdr `claude_settings::install`: SessionStart(startup·resume·clear·compact·fork)로 세션 ID를 잇는다
         "SessionStart" => "session_start",
+        "UserPromptSubmit" if harness == "claude" && s(p, "prompt").is_some_and(|text| background_notice(&text)) => {
+            "background_notice"
+        }
         "UserPromptSubmit" => "prompt_submit",
         _ => return None,
     }

@@ -321,6 +321,27 @@ async fn asking_reports_notify_once_and_interim_reports_are_coalesced() {
     h.db.conn_for_test().execute("UPDATE flow_events SET at_ms=at_ms-1 WHERE kind='message_accepted'", []).unwrap();
     let reported_at = reported_at - 1;
     assert_eq!(work_and_stop().len(), 1, "새 말 없이 깨어난 쉼은 되풀이하지 않는다");
+    // agent가 보내는 실제 입력 사건: Claude의 배경 작업 알림은 몇 번 와도 새 말이 아니고, 직접 친 말은 새 말이다
+    let input = |kind: &str| {
+        h.db.conn_for_test().execute("UPDATE inbox SET created_at=created_at-1", []).unwrap();
+        let ev = serde_json::json!({"session":"s", "harness":"claude", "kind":kind,
+            "at_ms":aaa_common::util::now_ms()});
+        h.on_harness("m", serde_json::from_value(ev).unwrap());
+    };
+    let red = || {
+        let mut r = h.load("p", "t-0001").unwrap();
+        r.acked_hash = r.report_hash.clone();
+        h.thread_view(&r).user_wait
+    };
+    h.db.conn_for_test().execute("DELETE FROM flow_events WHERE kind='message_accepted'", []).unwrap();
+    for _ in 0..2 {
+        input("background_notice");
+        assert_eq!(work_and_stop().len(), 1, "배경 작업 알림으로 깨어난 쉼");
+        assert_eq!(red(), Some(aaa_proto::UserWait::Report), "답하기 전에는 확인 필요가 꺼지지 않는다");
+    }
+    input("prompt_submit");
+    assert_eq!(work_and_stop(), ["waiting on you", "waiting on you"], "친 말을 받고도 보고를 고치지 않고 멈췄다");
+    assert_eq!(red(), None, "답이 들어가면 확인 필요가 끝난다");
     // 확인한 보고: 답할 agent가 있는 동안만 사용자를 기다리고, 끝난 보고 뒤에 남은 배경 작업은 새 말이 들어가야 센다
     let acked = |body: &str| {
         write(body);
