@@ -27,6 +27,8 @@ struct Pages {
     json: Arc<str>,
     /// 공유 링크를 볼 수 있는 연결에 낸 답인가. 다른 권한의 연결은 이어 읽지 못한다.
     reveal: bool,
+    /// 이 판을 읽는 중인 수. 같은 때 온 같은 물음은 같은 판을 함께 읽고, 마지막으로 다 읽은 쪽이 지운다.
+    readers: usize,
 }
 
 /// 끊긴 읽기가 남긴 답은 이만큼까지만 붙든다.
@@ -150,7 +152,10 @@ impl Host {
             };
             let (json, next) = front::json_page_of(&pages[at].json, revision, Some(cursor), label)?;
             if next.is_none() {
-                pages.remove(at);
+                pages[at].readers -= 1;
+                if pages[at].readers == 0 {
+                    pages.remove(at);
+                }
             }
             return Ok(FrontResponse::JsonPage { json, next });
         }
@@ -160,10 +165,14 @@ impl Host {
         let (json, next) = front::json_page_of(&whole, &revision, None, label)?;
         if next.is_some() {
             let mut pages = self.library_queries.pages.lock().unwrap();
-            if pages.len() == PAGED_ANSWERS {
-                pages.pop_front();
+            if let Some(same) = pages.iter_mut().find(|p| p.reveal == reveal && p.revision == revision) {
+                same.readers += 1;
+            } else {
+                if pages.len() == PAGED_ANSWERS {
+                    pages.pop_front();
+                }
+                pages.push_back(Pages { revision, json: whole.into(), reveal, readers: 1 });
             }
-            pages.push_back(Pages { revision, json: whole.into(), reveal });
         }
         Ok(FrontResponse::JsonPage { json, next })
     }

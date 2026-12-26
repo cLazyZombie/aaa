@@ -837,9 +837,10 @@ impl Host {
                 })
                 .await
             }
-            FrontRequest::LibraryArchive { reports, archived } => {
+            FrontRequest::LibraryArchive { reports, archived, page } => {
                 let actor = actor.to_string();
-                self.library_task(move |h| h.library_archive(&reports, archived, &actor)).await
+                let answer = self.library_task(move |h| h.library_archive(&reports, archived, &actor));
+                self.library_paged(page, role.can_control(), "보관 답", answer).await
             }
             FrontRequest::LibraryDelete { reports } => {
                 let actor = actor.to_string();

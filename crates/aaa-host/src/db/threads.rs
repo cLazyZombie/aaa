@@ -8,11 +8,15 @@ use super::*;
 pub(super) const UNFINISHED: &str = "CASE WHEN json_valid(data) THEN json_extract(data, '$.status') IS NOT 'resolved'
      OR json_extract(data, '$.resolve_pending') IS NOT NULL ELSE 1 END";
 
-pub(super) fn unfinished_rows(c: &Connection, project: Option<&str>) -> Result<Vec<String>> {
-    let mut st = c.prepare_cached(&format!(
+pub(super) fn unfinished_sql() -> String {
+    format!(
         "SELECT data FROM threads WHERE (?1 IS NULL OR project=?1) AND {UNFINISHED}
          ORDER BY project, CAST(SUBSTR(id, 3) AS INTEGER)"
-    ))?;
+    )
+}
+
+pub(super) fn unfinished_rows(c: &Connection, project: Option<&str>) -> Result<Vec<String>> {
+    let mut st = c.prepare_cached(&unfinished_sql())?;
     Ok(st.query_map([project], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?)
 }
 

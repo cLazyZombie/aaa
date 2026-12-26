@@ -385,7 +385,7 @@ pub const AGENT_LINK: Version = Version { major: 1, minor: 11 };
 // 1.213: 자동화 실행 목록(AutomationExecutions·RoutineRuns.executions)은 이력 없이 크기로 나누고(RoutineRuns.executions_next),
 //        실행 하나의 이력은 AutomationExecution.before·older로 나눠 읽는다. 같은 까닭의 대기는 AutomationRunEvent.repeat로 묶는다.
 // 1.214: 음성 API(`/api/v1/voice/`)의 켜기·끄기 `voice`·`voice_set`과 coordinator의 답 `voice_reply`. 옛 host는 모르는 요청으로 거절한다.
-// 1.215: 보고서 목록·정리 미리 보기의 페이지(`library_reports.page`·`library_prune_preview.page`). 옛 host는 칸을 무시하고 한 답으로,
+// 1.215: 보고서 목록·정리 미리 보기·보관 답의 페이지(`page`). 옛 host는 칸을 무시하고 한 답으로,
 // 옛 CLI는 칸 없이 묻는다. `library_archive`의 답은 모양이 그대로고 바뀐 보고서만 싣는다.
 pub const FRONT_API: Version = Version { major: 1, minor: 215 };
 /// agent ↔ session host(내부). 세션이 몇 주 이어질 수 있으므로 이전 session host와 호환해야 한다.

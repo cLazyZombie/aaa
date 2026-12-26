@@ -2,6 +2,10 @@
 
 use super::*;
 
+/// 끝낸 항목은 수만이고 남은 것은 수십이다. `done=0`을 글자로 써야 `inbox_open` 색인을 쓴다(t-3504)
+pub(super) const OPEN_ITEMS: &str =
+    "SELECT data FROM inbox WHERE (?1 IS NULL OR project=?1) AND done=0 ORDER BY created_at, id";
+
 impl Db {
     pub(super) const INBOX_UPSERT: &str =
         "INSERT INTO inbox(id,project,kind,subject,event,done,done_at,created_at,data) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)
@@ -147,11 +151,10 @@ impl Db {
     /// 만든 순서대로. `all`이 아니면 끝내지 않은 것만.
     pub fn inbox_list(&self, project: Option<&str>, all: bool) -> Result<Vec<aaa_proto::InboxItem>> {
         let c = self.conn.lock().unwrap();
-        // 끝낸 항목은 수만이고 남은 것은 수십이다. 조건을 글자로 써야 `inbox_open` 색인을 쓴다(t-3504)
         let mut st = c.prepare_cached(if all {
             "SELECT data FROM inbox WHERE (?1 IS NULL OR project=?1) ORDER BY created_at, id"
         } else {
-            "SELECT data FROM inbox WHERE (?1 IS NULL OR project=?1) AND done=0 ORDER BY created_at, id"
+            OPEN_ITEMS
         })?;
         let rows = st.query_map([project], |r| r.get::<_, String>(0))?;
         let mut out = Vec::new();

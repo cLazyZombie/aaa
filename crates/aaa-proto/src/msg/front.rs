@@ -1315,6 +1315,10 @@ pub enum FrontRequest {
     LibraryArchive {
         reports: Vec<LibraryRef>,
         archived: bool,
+        /// FRONT_API 1.215. 답을 같은 판의 JSON 페이지로 받는다. 이어지는 페이지는 다시 보관하지 않는다.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        page: Option<crate::JsonPageQuery>,
     },
     /// FRONT_API 1.119. 확인한 목록의 안 본 보고서를 한 번에 읽음 처리한다. Reader도 기존 열람과 같은 권한이다.
     LibraryMarkRead {

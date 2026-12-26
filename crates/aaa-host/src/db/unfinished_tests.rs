@@ -51,12 +51,7 @@ fn rec(project: &str, n: usize, status: ThreadStatus, pending: bool) -> (String,
 
 fn plan(db: &Db, project: Option<&str>) -> String {
     let c = db.conn.lock().unwrap();
-    let mut st = c
-        .prepare(&format!(
-            "EXPLAIN QUERY PLAN SELECT data FROM threads WHERE (?1 IS NULL OR project=?1) AND {}",
-            threads::UNFINISHED
-        ))
-        .unwrap();
+    let mut st = c.prepare(&format!("EXPLAIN QUERY PLAN {}", threads::unfinished_sql())).unwrap();
     let steps: Vec<String> = st.query_map([project], |r| r.get(3)).unwrap().map(Result::unwrap).collect();
     steps.join("\n")
 }
@@ -196,7 +191,7 @@ fn open_inbox_matches_a_full_scan_and_uses_the_partial_index() {
     assert_eq!(db.inbox_list(None, false).unwrap().len(), 18);
     let c = db.conn_for_test();
     for sql in [
-        "SELECT data FROM inbox WHERE (?1 IS NULL OR project=?1) AND done=0 ORDER BY created_at, id",
+        inbox::OPEN_ITEMS,
         "SELECT 1 FROM inbox WHERE project=?1 AND kind='k' AND subject='s' AND event='e' AND done=0 LIMIT 1",
     ] {
         let steps: Vec<String> = c

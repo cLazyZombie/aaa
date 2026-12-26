@@ -306,7 +306,7 @@ async fn waiting_for_the_library_lock_leaves_the_async_worker_free() {
     let archive = tokio::spawn({
         let h = h.clone();
         async move {
-            let request = FrontRequest::LibraryArchive { reports: vec![at("week")], archived: true };
+            let request = FrontRequest::LibraryArchive { reports: vec![at("week")], archived: true, page: None };
             h.call(DeviceRole::Local, "cli", request).await
         }
     });

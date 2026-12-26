@@ -631,7 +631,7 @@ async fn archive_validates_batch_permissions_and_invalidates_prune_preview() {
     let lab = Lab::new();
     let first = lab.publish("week", "first", false);
     let refs = vec![LibraryRef { project: "demo".into(), name: first.clone() }];
-    let request = FrontRequest::LibraryArchive { reports: refs.clone(), archived: true };
+    let request = FrontRequest::LibraryArchive { reports: refs.clone(), archived: true, page: None };
     assert_eq!(
         lab.h.call(DeviceRole::Reader, "device:r", request).await.unwrap_err().code,
         aaa_proto::ErrorCode::Forbidden
@@ -646,7 +646,7 @@ async fn archive_validates_batch_permissions_and_invalidates_prune_preview() {
         .call(
             DeviceRole::Controller,
             "device:c",
-            FrontRequest::LibraryArchive { reports: refs.clone(), archived: true },
+            FrontRequest::LibraryArchive { reports: refs.clone(), archived: true, page: None },
         )
         .await
         .unwrap();
@@ -725,6 +725,20 @@ async fn long_library_lists_are_read_in_pages_of_one_version() {
     }
     assert!(pages > 2);
     assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap(), serde_json::to_value(&whole).unwrap());
+    // 같은 판을 여럿이 나란히 읽어도 먼저 끝난 읽기가 남의 판을 지우지 않는다
+    let mut readers = Vec::new();
+    for _ in 0..9 {
+        let FrontResponse::JsonPage { next, .. } = page(None, true).await.unwrap() else { panic!() };
+        readers.push(next);
+    }
+    while readers.iter().any(Option::is_some) {
+        for cursor in &mut readers {
+            if cursor.is_some() {
+                let FrontResponse::JsonPage { next, .. } = page(cursor.take(), true).await.unwrap() else { panic!() };
+                *cursor = next;
+            }
+        }
+    }
     // 버려진 읽기는 오래된 것부터 밀려나고, 그 커서는 첫 페이지부터 다시 읽으라고 답한다
     let mut cursors = Vec::new();
     for n in 0..5 {
