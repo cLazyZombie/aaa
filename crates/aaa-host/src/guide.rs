@@ -708,8 +708,8 @@ const TASKS: &str = r#"# TASKS.md(coordinator와 사용자가 고친다)
   남긴다(지운 task는 `aaa task restore`로 되살린다). 파일을 직접 고쳐도 되지만 충돌 감지가 없다.
 - 사용자는 웹 할 일 화면에서 고친다. 그 결과는 `aaa context`의 task 목록에 이미 들어 있다. 따로 묻지 않고 되돌리지 않는다.
 - 모델·머신은 `aaa assignable`이 보인 것을 쓴다(`aaa task`가 같은 판정을 하고, 한 값은 `aaa assignable --check <모델@머신>`).
-- 메모의 첨부 줄(`![그림](uploads/…)`·`[제목](uploads/….md)`·`[제목](library/<보고서>/<경로>)`·`[제목](https://…)`)은 사용자가
-  웹에서 붙인 그림·문서다. 메모 추가는 `aaa task edit <ID> --add-note "한 줄"`(여러 번)로 한다.
+- 메모의 첨부 줄(`![그림](uploads/…)`·`![영상](uploads/….mp4|webm|mov)`·`[제목](uploads/….md)`·`[제목](library/<보고서>/<경로>)`·`[제목](https://…)`)은 사용자가
+  웹에서 붙인 그림·영상·문서다. 메모 추가는 `aaa task edit <ID> --add-note "한 줄"`(여러 번)로 한다.
   대화에 붙은 그림은 사용자가 그 작업의 참고로 준 것만 `![그림](uploads/<파일명>)` 첨부 줄로 해당 할 일 메모에 추가한다.
   `--note`는 메모 전체 교체, `--clear-notes`는 전체 삭제다(서로 함께 쓰지 않는다). 교체할 때 첨부 줄도 함께 남긴다.
   기존 줄이 빠지거나 바뀌면 저장 결과의 「메모 N줄→M줄」과 기록 번호를 확인한다. `aaa --json task log`의 `before`에 변경 전 원문이 있다.
