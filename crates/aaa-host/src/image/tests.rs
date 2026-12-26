@@ -178,7 +178,8 @@ fn account_lab() -> (Lab, Arc<Host>) {
 
 fn account_job(h: &Host, index: usize, state: ImageState) -> Job {
     let mut job = fixture(index);
-    job.begin.prompt = aaa_test_support::token("image-private-prompt");
+    // 토큰 꼴이면 다른 시험이 등록한 무작위 인증과 8바이트가 겹쳐 가려질 수 있다: 그러면 host가 다른 요청으로 본다
+    job.begin.prompt = "목록에 보이면 안 되는 이미지 지시".into();
     job.begin.account = Some("work".into());
     job.begin.inputs.clear();
     job.owner = "thread:t-0001".into();
