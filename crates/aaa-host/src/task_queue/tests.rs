@@ -628,6 +628,29 @@ async fn completed_or_deleted_tasks_retire_pending_reservations_before_the_board
     }
 }
 
+// 필요: 도는 예약의 thread 기록 하나가 깨져도 같은 프로젝트의 다른 할 일 정리와 편집은 이어진다.
+#[tokio::test]
+async fn a_broken_thread_of_a_running_reservation_does_not_stop_cleaning_or_editing() {
+    let lab = Lab::new();
+    let row = one_reservation(&lab).await;
+    lab.h
+        .db
+        .queue_change("demo", "host", |rows| {
+            rows[0].state = S::Running;
+            rows[0].thread = Some("t-0001".into());
+            Ok(())
+        })
+        .unwrap();
+    assert!(lab.h.db.thread_import("demo", "t-0001", "open", "{").unwrap());
+    lab.write(&format!("{}- [x] 끝난 일\n- [ ] 고칠 일\n", lab.text()));
+    lab.h.task_clean_pass("demo", &lab.h.project_dir("demo").unwrap());
+    assert_eq!(lab.h.db.archive_list("demo").unwrap()[0].task.title, "끝난 일");
+    // 보드는 도는 예약의 단계를 보이려고 그 기록을 읽으므로 파일에서 할 일을 고른다
+    let task = tasks::parse(&lab.text()).into_iter().find(|t| t.title == "고칠 일").unwrap();
+    lab.h.task_edit("demo", vec![TaskOp::Delete { at: at(&task) }], None, None, "device:user").await.unwrap();
+    assert!(!lab.text().contains("고칠 일") && lab.text().contains(&row.task.title));
+}
+
 // 필요: 판정이 같으면 예약 기록과 화면 사건을 만들지 않고, 근거가 바뀌면 바로 다음 판정에서 상태·기록·사건이 함께 바뀐다.
 #[tokio::test]
 async fn repeated_verdicts_write_nothing_and_a_changed_one_shows_on_the_next_pass() {

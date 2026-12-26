@@ -104,10 +104,20 @@ impl Db {
 
     /// 끝나지 않은 예약만 차례대로 읽는다. ticker가 되풀이해 물어 끝난 예약 이력은 풀지 않는다.
     pub(crate) fn queue_live(&self, project: &str) -> Result<Vec<TaskReservation>> {
+        self.queue_live_where(project, |_| true)
+    }
+
+    /// 고른 예약만 보기 칸을 채운다. 고르지 않은 예약의 thread 기록이 깨져 있어도 읽힌다.
+    pub(crate) fn queue_live_where(
+        &self,
+        project: &str,
+        keep: impl Fn(&TaskReservation) -> bool,
+    ) -> Result<Vec<TaskReservation>> {
         let mut rows = {
             let c = self.conn.lock().unwrap();
             queue_select(&c, &live_sql(), project)?
         };
+        rows.retain(|r| keep(r));
         for r in &mut rows {
             self.fill_queue_view(project, r)?;
         }

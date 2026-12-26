@@ -950,8 +950,8 @@ impl Host {
     /// 대기 예약의 수명은 승인 당시 사본이 아니라 현재 할 일·완료 보관을 따른다.
     /// 명시적으로 지운 일만 취소한다. 파일에서 근거 없이 사라진 일은 확인 경고를 남긴다.
     pub(crate) fn retire_task_queue(&self, project: &str, before: Option<&str>, after: &str) -> Result<(), ErrorBody> {
-        let mut pending = self.db.queue_live(project).map_err(internal)?;
-        pending.retain(|r| matches!(r.state, S::Queued | S::Check));
+        let pending =
+            self.db.queue_live_where(project, |r| matches!(r.state, S::Queued | S::Check)).map_err(internal)?;
         let active = tasks::parse(after);
         // 끝낼 예약은 할 일이 완료 체크됐거나 목록에서 빠진 것뿐이다. 없으면 완료 보관을 읽지 않는다(편집마다 부른다)
         if !pending.iter().any(|r| active.iter().find(|t| t.id.as_deref() == Some(&r.task_id)).is_none_or(|t| t.done)) {
