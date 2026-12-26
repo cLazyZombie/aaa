@@ -8,7 +8,7 @@
 //   AAA_LOAD_ANSWERS=<파일> 이면 목록·용량·정리 후보의 답을 남긴다. 두 실행 파일의 파일을 diff로 견준다
 //   AAA_LOAD_PRUNE=1 이면 새 보고를 올리는 동안 정리 미리 보기를 5초마다 함께 부른다
 //   AAA_LOAD_LIVE=1 이면 실제로 쓰는 host의 모양으로 만든다(t-3504, docs/testing-thread-scan-t-3504.md): 목록의 보고서 530개와 그 판 약 8,000개,
-//   끝난 thread 3,500개와 기록 크기, 열린 thread 9개와 그 진행 보고, 자동화 규칙 8개, 예약 708개, 완료 할 일 2,400개(38MB), 끝난 알림 31,600개. AAA_LOAD_EVENT_SECS=<초>는 thread마다 진행 보고 간격이다
+//   끝난 thread 3,500개와 기록 크기, 열린 thread 17개(AAA_LOAD_OPEN)와 그 진행 보고, 자동화 규칙 8개, 예약 708개, 완료 할 일 2,400개(38MB), 끝난 알림 31,600개. AAA_LOAD_EVENT_SECS=<초>는 thread마다 진행 보고 간격이다
 //   AAA_LOAD_SIZES=1 이면 끝에 읽기 명령과 보관 명령의 답 크기를 남긴다
 //   AAA_LOAD_SAMPLE=1 이면 재는 중간에 host를 `sample`(macOS)로 5초 떠서 <결과.json>.sample.txt에 둔다
 import fs from "node:fs";
@@ -28,7 +28,7 @@ const THREADS = LIVE ? REPORTS - 5 : Math.floor(REPORTS * 0.44);
 const versionsOf = (i) => (LIVE ? (i === 0 ? 344 : 1 + ((i * 7919) % 28)) : i < THREADS ? 2 : 1);
 const ALL_THREADS = LIVE ? 3500 : THREADS;
 const EVENT_SECS = Number(process.env.AAA_LOAD_EVENT_SECS ?? 6);
-const OPEN_THREADS = LIVE ? 9 : 0;
+const OPEN_THREADS = LIVE ? Number(process.env.AAA_LOAD_OPEN ?? 17) : 0;
 const DONE_TASKS = LIVE ? 2400 : 1500;
 const ARCHIVED = Number(process.env.AAA_LOAD_ARCHIVED ?? 50);
 
@@ -252,7 +252,7 @@ async function live(dir) {
   for (const name of ["notice-a", "notice-b", "notice-c", "notice-d", "notice-e"]) rule(name, `kind = "notice"\ntext = "점검 안내"`);
   aaa("project", "set", "demo", "thread_profile", "fake");
   aaa("machine", "workspaces", "labA", "--allow", "작업 폴더");
-  aaa("machine", "max-threads", "labA", "20");
+  aaa("machine", "max-threads", "labA", "40");
   for (let i = 0; i < OPEN_THREADS; i++)
     working.push(aaa("thread", "start", "demo", "--title", `일하는 중 ${i}`, "--machine", "labA", "--profile", "fake", "--kind", "dir", "--task-file", `${root}/load-task.md`));
   aaa("task", "add", "앞 할 일");
