@@ -840,21 +840,13 @@ impl Host {
     }
 
     /// 앞 할 일이 끝났나: 활성 목록에 있으면 기다리고, 없으면 완료 보관(복원 안 됨)에 있어야 끝난 것이다.
-    /// 완료 보관은 한 순회에 한 번만 읽는다(`archived`, 선행마다 수천 건을 다시 풀지 않는다).
-    fn after_done(
-        &self,
-        project: &str,
-        active: &[TaskView],
-        after: &str,
-        archived: &mut Option<Vec<aaa_proto::ArchivedTask>>,
-    ) -> Result<Option<bool>, ErrorBody> {
+    /// 판정마다 묻는다. 완료 보관은 그 할 일 한 줄만 읽는다(수천 건을 풀지 않는다).
+    fn after_done(&self, project: &str, active: &[TaskView], after: &str) -> Result<Option<bool>, ErrorBody> {
         if active.iter().any(|t| t.id.as_deref() == Some(after)) {
             return Ok(Some(false));
         }
-        if archived.is_none() {
-            *archived = Some(self.db.archive_list(project).map_err(internal)?);
-        }
-        Ok(archived.iter().flatten().any(|r| r.task_id == after && !r.restored).then_some(true))
+        let archived = self.db.archive_get(project, after).map_err(internal)?;
+        Ok(archived.is_some_and(|r| !r.restored).then_some(true))
     }
 
     fn queue_changed(&self, project: &str) {
@@ -923,7 +915,12 @@ impl Host {
         }
         self.refresh_pool_task_content(project, &edits, actor)
     }
+    /// 판정은 대개 앞과 같다. 그 줄만 읽어 같으면 끝내고, 다를 때만 모든 예약을 읽어 기록과 함께 바꾼다.
     fn queue_status(&self, project: &str, id: &str, state: S, reason: &str) -> Result<(), ErrorBody> {
+        match self.db.queue_get(project, id).map_err(internal)? {
+            Some(r) if r.state != state || r.reason != reason => {}
+            _ => return Ok(()),
+        }
         let changed = self
             .db
             .queue_change(project, "host", |rows| {
@@ -953,8 +950,8 @@ impl Host {
     /// 대기 예약의 수명은 승인 당시 사본이 아니라 현재 할 일·완료 보관을 따른다.
     /// 명시적으로 지운 일만 취소한다. 파일에서 근거 없이 사라진 일은 확인 경고를 남긴다.
     pub(crate) fn retire_task_queue(&self, project: &str, before: Option<&str>, after: &str) -> Result<(), ErrorBody> {
-        let pending =
-            self.db.queue_list_where(project, |r| matches!(r.state, S::Queued | S::Check)).map_err(internal)?;
+        let mut pending = self.db.queue_live(project).map_err(internal)?;
+        pending.retain(|r| matches!(r.state, S::Queued | S::Check));
         let active = tasks::parse(after);
         // 끝낼 예약은 할 일이 완료 체크됐거나 목록에서 빠진 것뿐이다. 없으면 완료 보관을 읽지 않는다(편집마다 부른다)
         if !pending.iter().any(|r| active.iter().find(|t| t.id.as_deref() == Some(&r.task_id)).is_none_or(|t| t.done)) {
@@ -967,16 +964,21 @@ impl Host {
             .filter_map(|t| t.id)
             .filter(|id| !active.iter().any(|t| t.id.as_ref() == Some(id)))
             .collect();
-        let archived = self.db.archive_list(project).map_err(internal)?;
+        // 목록에서 빠진 예약의 완료 보관만 한 줄씩 읽는다. 확인을 기다리는 예약이 남아 있으면 ticker마다 여기에 온다
+        let mut archived = std::collections::HashSet::new();
+        for row in pending.iter().filter(|r| !active.iter().any(|t| t.id.as_deref() == Some(&r.task_id))) {
+            if self.db.archive_get(project, &row.task_id).map_err(internal)?.is_some_and(|a| a.committed && !a.restored)
+            {
+                archived.insert(row.task_id.clone());
+            }
+        }
         let changed = self
             .db
             .queue_change(project, "host", |rows| {
                 let mut changed = false;
                 for row in rows.iter_mut().filter(|r| matches!(r.state, S::Queued | S::Check)) {
                     let task = active.iter().find(|t| t.id.as_deref() == Some(&row.task_id));
-                    let completed = task.is_some_and(|t| t.done)
-                        || (task.is_none()
-                            && archived.iter().any(|a| a.task_id == row.task_id && a.committed && !a.restored));
+                    let completed = task.is_some_and(|t| t.done) || (task.is_none() && archived.contains(&row.task_id));
                     let (state, reason) = if completed {
                         (S::Finished, "할 일 완료 · 예약 종료")
                     } else if removed.contains(&row.task_id) {
@@ -1077,15 +1079,15 @@ impl Host {
         // 빈 주기 조회가 rename의 try_lock을 밀어내지 않게 한다. 파일 제거 뒤
         // DB 완료 전에 중단된 보관 영수증은 예약이 없어도 잠금 아래에서 회수한다.
         // 새 예약은 다음 pass가 보며 실제 작업은 잠금 뒤 다시 읽는다.
-        if self.db.queue_list(project).map_err(internal)?.is_empty()
-            && self.db.archive_list(project).map_err(internal)?.iter().all(|r| r.committed)
+        if self.db.queue_live(project).map_err(internal)?.is_empty()
+            && !self.db.archive_uncommitted(project).map_err(internal)?
         {
             return Ok(());
         }
         let _gate = self.queue_gate.lock().await;
         // 구판의 보관 완료 예약과 파일 제거 직후 중단된 완료 영수증도 먼저 회수한다.
         self.archive_recover(project)?;
-        let rows = self.db.queue_list(project).map_err(internal)?;
+        let rows = self.db.queue_live(project).map_err(internal)?;
         if rows.is_empty() {
             return Ok(());
         }
@@ -1093,9 +1095,8 @@ impl Host {
         // 앞 예약이 한도 부족으로 멈춘 머신은 같은 순회의 뒤 예약이 추월하지 못하게 잠근다.
         // 다른 여유 머신을 쓰는 예약은 그대로 진행한다.
         let mut exhausted_machines: std::collections::HashSet<String> = std::collections::HashSet::new();
-        // 예약마다 같은 판의 할 일 목록·완료 보관을 다시 풀지 않는다(이 순회는 예약 문을 쥐고 있다)
+        // 예약마다 같은 판의 할 일 목록을 다시 풀지 않는다(이 순회는 예약 문을 쥐고 있다)
         let mut listed = None;
-        let mut archived = None;
         for row in rows {
             if matches!(row.state, S::Cancelled | S::Finished) {
                 continue;
@@ -1171,7 +1172,7 @@ impl Host {
             let mut missing = Vec::new();
             for (i, after) in row.predecessors().iter().enumerate() {
                 let name = row.predecessor_labels().get(i).unwrap_or(after);
-                match self.after_done(project, &tasks, after, &mut archived)? {
+                match self.after_done(project, &tasks, after)? {
                     Some(true) => {}
                     Some(false) => waiting.push(name.as_str()),
                     None => missing.push(name.as_str()),

@@ -4,6 +4,47 @@ use std::collections::HashMap;
 use super::*;
 use aaa_proto::{ArchivedTask, QueueState, TaskReservation};
 
+/// 끝나지 않은 예약. 읽을 수 없는 기록도 넣어 판정이 전처럼 멈추게 한다.
+/// `task_queue_live` 색인이 이 글자 그대로의 조건을 쓴다. 고치면 색인 이름도 바꾼다.
+pub(super) const LIVE: &str = "CASE WHEN json_valid(data) THEN COALESCE(json_extract(data, '$.state') NOT IN ('finished', 'cancelled'), 1) ELSE 1 END";
+
+/// 파일에서 뺀 것을 아직 확정하지 않은 완료 보관. `task_archive_uncommitted` 색인이 이 글자 그대로의 조건을 쓴다. 고치면 색인 이름도 바꾼다.
+pub(super) const UNCOMMITTED: &str =
+    "CASE WHEN json_valid(data) THEN json_extract(data, '$.committed') IS NOT 1 ELSE 1 END";
+
+/// 본문이나 이력이 library 첨부를 가리킬 수 있는 완료 보관. 글자를 `\u`로 바꿔 적은 줄과 읽을 수 없는 줄도 넣어 보호 이름을 놓치지 않는다.
+/// `task_archive_library` 색인이 이 글자 그대로의 조건을 쓴다. 고치면 색인 이름도 바꾼다.
+pub(super) const LIBRARY_REFS: &str =
+    "CASE WHEN json_valid(data) THEN instr(data, '](library/') > 0 OR instr(data, '\\u') > 0 ELSE 1 END";
+
+/// 완료 보관의 thread와 저장소. `task_archive_repo` 색인이 이 글자 그대로의 식을 담아 원장 본문을 읽지 않는다. 고치면 색인 이름도 바꾼다.
+pub(super) const ARCHIVED_REPO: &str = "CASE WHEN json_valid(data) THEN json_extract(data, '$.task.thread') END,
+     CASE WHEN json_valid(data) THEN json_extract(data, '$.task.repo') END";
+
+pub(super) fn library_refs_sql() -> String {
+    format!("SELECT data FROM task_archive WHERE project=?1 AND {LIBRARY_REFS}")
+}
+
+pub(super) fn archived_repo_sql() -> String {
+    format!("SELECT {ARCHIVED_REPO} FROM task_archive WHERE project=?1 ORDER BY task_id")
+}
+
+pub(super) fn live_sql() -> String {
+    format!("SELECT data FROM task_queue WHERE project=?1 AND {LIVE}")
+}
+
+pub(super) fn uncommitted_sql() -> String {
+    format!("SELECT 1 FROM task_archive WHERE project=?1 AND {UNCOMMITTED} LIMIT 1")
+}
+
+pub(super) fn commit_sql() -> String {
+    format!(
+        "UPDATE task_archive SET data = json_set(data, '$.committed', json('true'))
+         WHERE project = ?1 AND {UNCOMMITTED} AND json_extract(data, '$.committed') = 0
+         AND json_extract(data, '$.removed_sha256') = ?2"
+    )
+}
+
 /// 머신 하나에서 자리를 차지한 Worker thread 수(모든 프로젝트 합산, 자동화·기획 대화·병합 대기 제외, 착지 1자리 제외).
 pub(crate) fn machine_slots(tx: &Connection, mid: &str, except: Option<(&str, &str)>) -> Result<u32> {
     let mut st = tx.prepare("SELECT project,id,data FROM threads")?;
@@ -59,6 +100,52 @@ impl Db {
             self.fill_queue_view(project, r)?;
         }
         Ok(rows)
+    }
+
+    /// 끝나지 않은 예약만 차례대로 읽는다. ticker가 되풀이해 물어 끝난 예약 이력은 풀지 않는다.
+    pub(crate) fn queue_live(&self, project: &str) -> Result<Vec<TaskReservation>> {
+        let mut rows = {
+            let c = self.conn.lock().unwrap();
+            queue_select(&c, &live_sql(), project)?
+        };
+        for r in &mut rows {
+            self.fill_queue_view(project, r)?;
+        }
+        Ok(rows)
+    }
+
+    /// library 첨부를 가리킬 수 있는 완료 보관만. 이름은 부른 쪽이 `referenced_names`로 찾는다.
+    pub(crate) fn archive_with_library(&self, project: &str) -> Result<Vec<ArchivedTask>> {
+        let texts = {
+            let c = self.conn.lock().unwrap();
+            let mut st = c.prepare_cached(&library_refs_sql())?;
+            st.query_map([project], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        Ok(texts.iter().map(|s| serde_json::from_str(s)).collect::<serde_json::Result<_>>()?)
+    }
+
+    /// 완료 보관의 (thread, 저장소). 둘 다 적힌 것만, `archive_list`와 같은 차례다.
+    pub(crate) fn archive_repos(&self, project: &str) -> Result<Vec<(String, String)>> {
+        let c = self.conn.lock().unwrap();
+        let mut st = c.prepare_cached(&archived_repo_sql())?;
+        let rows = st.query_map([project], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().filter_map(|(t, r)| t.zip(r)).collect())
+    }
+
+    /// 완료 보관 한 줄(짧은 번호는 채우지 않는다)
+    pub(crate) fn archive_get(&self, project: &str, task_id: &str) -> Result<Option<ArchivedTask>> {
+        let c = self.conn.lock().unwrap();
+        let json: Option<String> = c
+            .prepare_cached("SELECT data FROM task_archive WHERE project=?1 AND task_id=?2")?
+            .query_row(params![project, task_id], |r| r.get(0))
+            .optional()?;
+        Ok(json.as_deref().map(serde_json::from_str).transpose()?)
+    }
+
+    /// 파일에서 뺀 것을 아직 확정하지 않은 완료 보관이 있나
+    pub(crate) fn archive_uncommitted(&self, project: &str) -> Result<bool> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.prepare_cached(&uncommitted_sql())?.exists([project])?)
     }
 
     /// 고른 예약만 보기 칸(짧은 ID·thread 단계)을 채운다. 끝난 예약 이력이 많아도 화면에 쓸 것만 읽는다.
@@ -173,12 +260,7 @@ impl Db {
     /// 파일 제거를 확인한 판의 영수증만 확정한다. 이름 이전이 갱신한 본문과 선택은 유지한다.
     pub(crate) fn archive_commit_revision(&self, project: &str, revision: &str) -> Result<()> {
         let c = self.conn.lock().unwrap();
-        c.execute(
-            "UPDATE task_archive SET data = json_set(data, '$.committed', json('true'))
-             WHERE project = ?1 AND json_extract(data, '$.committed') = 0
-             AND json_extract(data, '$.removed_sha256') = ?2",
-            params![project, revision],
-        )?;
+        c.prepare_cached(&commit_sql())?.execute(params![project, revision])?;
         Ok(())
     }
 
@@ -225,7 +307,11 @@ impl Db {
 }
 
 fn queue_rows(c: &Connection, project: &str) -> Result<Vec<TaskReservation>> {
-    let mut st = c.prepare("SELECT data FROM task_queue WHERE project=?1")?;
+    queue_select(c, "SELECT data FROM task_queue WHERE project=?1", project)
+}
+
+fn queue_select(c: &Connection, sql: &str, project: &str) -> Result<Vec<TaskReservation>> {
+    let mut st = c.prepare_cached(sql)?;
     let texts = st.query_map([project], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
     let mut rows: Vec<TaskReservation> =
         texts.into_iter().map(|s| serde_json::from_str(&s)).collect::<serde_json::Result<_>>()?;

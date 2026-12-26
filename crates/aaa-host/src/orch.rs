@@ -769,10 +769,7 @@ impl Host {
     /// thread pane이 살아 있는가와 그 agent 상태(묶음 셈의 입력)
     pub(crate) fn thread_live(&self, r: &ThreadRec) -> (bool, Option<AgentStatus>) {
         let agent = r.pane.as_deref().and_then(|p| self.pane_agent(p));
-        let pane_exists = r
-            .pane
-            .as_deref()
-            .is_some_and(|p| self.pane_view_of(p, aaa_proto::DeviceRole::Local).is_some_and(|v| v.state.is_running()));
+        let pane_exists = r.pane.as_deref().is_some_and(|p| self.pane_running(p));
         (pane_exists, agent)
     }
 

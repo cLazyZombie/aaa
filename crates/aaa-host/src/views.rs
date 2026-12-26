@@ -131,6 +131,11 @@ impl Host {
         v
     }
 
+    /// pane의 프로세스가 도는가. thread마다 되풀이해 물어, 계정·프로젝트까지 찾는 `pane_view_of`를 만들지 않는다.
+    pub(crate) fn pane_running(&self, id: &str) -> bool {
+        self.inner.lock().unwrap().panes.get(id).is_some_and(|p| p.info.state.is_running())
+    }
+
     pub fn pane_view_of(&self, id: &str, role: DeviceRole) -> Option<PaneView> {
         let projects = self.coordinator_projects();
         let snapshot = {

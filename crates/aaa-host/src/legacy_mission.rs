@@ -36,17 +36,10 @@ impl Host {
         if !files(&root).is_empty() && !already_noticed("missions", "removed") {
             self.inbox_once(project, "config-error", "missions", "removed", REMOVED);
         }
-        let query = aaa_proto::ThreadListQuery { open: true, ..Default::default() };
         for rec in self
-            .db
-            .thread_page(Some(project), Some("evaluator"), &query, None, u32::MAX)
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|s| {
-                serde_json::from_str::<crate::orch::ThreadRec>(s)
-                    .inspect_err(|error| aaa_common::diagnostic::observe(error, "옛 평가자 기록 읽기 실패"))
-                    .ok()
-            })
+            .unfinished_recs(Some(project))
+            .into_iter()
+            .filter(|r| r.role == aaa_proto::Role::Evaluator && r.status != aaa_proto::ThreadStatus::Resolved)
         {
             if !already_noticed(&rec.id, "removed role") {
                 self.inbox_once(

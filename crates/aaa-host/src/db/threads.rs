@@ -8,6 +8,18 @@ use super::*;
 pub(super) const UNFINISHED: &str = "CASE WHEN json_valid(data) THEN json_extract(data, '$.status') IS NOT 'resolved'
      OR json_extract(data, '$.resolve_pending') IS NOT NULL ELSE 1 END";
 
+/// 끝났는데 할 일 정리나 자동화 후속 인계가 남았을 수 있는 thread(`task_clean_pass`가 정확히 거르는 것을 모두 담는 넓은 조건).
+/// `threads_to_clean` 색인이 이 글자 그대로의 조건을 쓴다. 고치면 색인 이름도 바꾼다.
+pub(super) const TO_CLEAN: &str = "CASE WHEN json_valid(data) THEN json_extract(data, '$.status') = 'resolved'
+     AND json_extract(data, '$.resolve_pending') IS NULL
+     AND ((json_extract(data, '$.task_clean.why') IS NOT NULL AND json_extract(data, '$.task_clean.judged_ms') IS NULL)
+       OR (json_extract(data, '$.automation') IS NOT NULL
+         AND COALESCE(json_array_length(data, '$.task_clean.followups'), 0) > 0)) ELSE 0 END";
+
+pub(super) fn to_clean_sql() -> String {
+    format!("SELECT data FROM threads WHERE project=?1 AND {TO_CLEAN} ORDER BY CAST(SUBSTR(id, 3) AS INTEGER)")
+}
+
 pub(super) fn unfinished_sql() -> String {
     format!(
         "SELECT data FROM threads WHERE (?1 IS NULL OR project=?1) AND {UNFINISHED}
@@ -21,6 +33,13 @@ pub(super) fn unfinished_rows(c: &Connection, project: Option<&str>) -> Result<V
 }
 
 impl Db {
+    /// 끝난 뒤 정리가 남았을 수 있는 thread 기록. 부른 쪽이 정확한 조건으로 다시 거른다.
+    pub(crate) fn threads_to_clean(&self, project: &str) -> Result<Vec<String>> {
+        let c = self.conn.lock().unwrap();
+        let mut st = c.prepare_cached(&to_clean_sql())?;
+        Ok(st.query_map([project], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+
     // ───────────── thread·흐름 사건(M1-3) ─────────────
 
     /// 프로젝트의 다음 thread 번호(`t-0001`부터)를 잡고 기록을 넣는다. `make`는 ID를 받아 저장할 JSON을 만든다.

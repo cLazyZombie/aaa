@@ -617,7 +617,7 @@ impl Host {
         let mut view = self.report_view_without_repo(project, name, reveal)?;
         if let Some(thread) = &view.from_thread {
             let catalog = self.db.library_catalog(project).map_err(super::orch::internal)?;
-            let archived = self.db.archive_list(project).map_err(super::orch::internal)?;
+            let archived = self.db.archive_repos(project).map_err(super::orch::internal)?;
             view.repo = crate::library_catalog::report_repos(
                 &self.project_dir(project)?,
                 &crate::library_catalog::thread_records(&catalog.threads),

@@ -97,6 +97,15 @@ fn anchor(t: &TaskView) -> TaskAnchor {
 /// 자동 정리 기록의 actor(기록 화면 「host 자동 정리」)
 const HOST_ACTOR: &str = "host";
 
+/// 끝났고 아직 판정하지 않았거나 자동화 후속을 넘기지 않은 thread. 원장은 이것을 모두 담는 넓은 조건(`db::threads::TO_CLEAN`)으로 읽는다.
+pub(crate) fn clean_due(r: &ThreadRec) -> bool {
+    r.status == ThreadStatus::Resolved
+        && r.resolve_pending.is_none()
+        && r.role != Role::Evaluator
+        && ((r.task_clean.why.is_some() && r.task_clean.judged_ms.is_none())
+            || (r.automation.is_some() && crate::followups::pending(r)))
+}
+
 impl Host {
     /// 카드가 본 task와 보고 판을 확인한 뒤 처리한다. 완료는 기록뿐 아니라 완료 보관에도 남긴다.
     pub(crate) async fn task_attention_answer(
@@ -216,7 +225,7 @@ impl Host {
         }
         let due: Vec<ThreadRec> = self
             .db
-            .threads(Some(project))
+            .threads_to_clean(project)
             .unwrap_or_default()
             .iter()
             .filter_map(|j| {
@@ -226,11 +235,7 @@ impl Host {
                     })
                     .ok()
             })
-            .filter(|r| r.status == ThreadStatus::Resolved && r.resolve_pending.is_none() && r.role != Role::Evaluator)
-            .filter(|r| {
-                (r.task_clean.why.is_some() && r.task_clean.judged_ms.is_none())
-                    || (r.automation.is_some() && crate::followups::pending(r))
-            })
+            .filter(clean_due)
             .collect();
         for rec in due {
             let rec = if rec.automation.is_some() && crate::followups::pending(&rec) {

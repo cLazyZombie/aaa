@@ -204,3 +204,210 @@ fn open_inbox_matches_a_full_scan_and_uses_the_partial_index() {
         assert!(steps.iter().any(|s| s.contains("inbox_open")), "{steps:?}");
     }
 }
+
+fn steps(db: &Db, sql: &str, args: &[&dyn rusqlite::ToSql]) -> String {
+    let c = db.conn_for_test();
+    let mut st = c.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+    let steps: Vec<String> = st.query_map(args, |r| r.get(3)).unwrap().map(Result::unwrap).collect();
+    steps.join("\n")
+}
+
+// 필요: ticker가 좁혀 읽는 정리 대상이 전체에서 거른 것과 같다. 빠지면 할 일 정리나 자동화 후속 인계가 영영 오지 않는다.
+#[test]
+fn threads_to_clean_hold_every_due_thread_after_each_write() {
+    let db = Db::open(Path::new(":memory:")).unwrap();
+    let due = |texts: Vec<String>| -> Vec<String> {
+        texts
+            .iter()
+            .filter_map(|t| serde_json::from_str::<ThreadRec>(t).ok())
+            .filter(crate::task_clean::clean_due)
+            .map(|r| r.id)
+            .collect()
+    };
+    let same = |after: &str| {
+        for project in ["a", "b", "none"] {
+            let all = due(db.threads(Some(project)).unwrap());
+            assert_eq!(due(db.threads_to_clean(project).unwrap()), all, "{after}: {project}");
+        }
+        due(db.threads_to_clean("a").unwrap()).len()
+    };
+    let follow = |handled: Option<u64>| serde_json::json!({"id": "f-1", "line": "후속", "handled_ms": handled});
+    let mut n = 0;
+    for status in [ThreadStatus::Open, ThreadStatus::Resolved, ThreadStatus::Parked] {
+        for bits in 0..64_u32 {
+            for followups in [vec![], vec![follow(Some(1))], vec![follow(Some(1)), follow(None)]] {
+                n += 1;
+                let on = |b: u32| bits & (1 << b) != 0;
+                let role = if on(0) { Role::Evaluator } else { Role::Worker };
+                let mut r = ThreadRec::starting("a", "일", "m1", "fake", role, ThreadKind::Dir, 1);
+                r.id = format!("t-{n:04}");
+                r.status = status;
+                r.resolve_pending = on(1).then(Default::default);
+                r.automation = on(2).then(|| "daily".into());
+                r.task_clean.why = on(3).then(|| "manual".into());
+                r.task_clean.judged_ms = on(4).then_some(1);
+                let mut value = serde_json::to_value(&r).unwrap();
+                value["task_clean"]["followups"] = followups.into();
+                // 옛 판이 비운 칸을 null로 썼거나 아예 쓰지 않은 기록
+                if on(5) && r.task_clean.judged_ms.is_none() {
+                    value["task_clean"]["judged_ms"] = serde_json::Value::Null;
+                } else if r.task_clean.judged_ms.is_none() {
+                    value["task_clean"].as_object_mut().unwrap().remove("judged_ms");
+                }
+                assert!(db.thread_import("a", &r.id, status.as_str(), &value.to_string()).unwrap());
+            }
+        }
+    }
+    let before = same("가져오기");
+    assert!(before > 0 && before < n, "정리할 것과 아닌 것이 섞여 있다");
+    let id = due(db.threads_to_clean("a").unwrap()).remove(0);
+    let change = |sql: &str| db.conn_for_test().execute(sql, params![id]).unwrap();
+    change("UPDATE threads SET data=json_set(data,'$.task_clean.judged_ms',5,'$.automation',NULL) WHERE id=?1");
+    assert_eq!(same("판정 저장"), before - 1);
+    change(
+        "UPDATE threads SET data=json_set(data,'$.task_clean.judged_ms',NULL,'$.task_clean.why','manual') WHERE id=?1",
+    );
+    assert_eq!(same("다시 판정하게 함"), before);
+    change("UPDATE threads SET project='b', data=json_set(data,'$.project','b') WHERE id=?1");
+    assert_eq!(same("프로젝트 이동"), before - 1);
+    change("UPDATE threads SET data='{' WHERE id=?1");
+    same("깨진 기록");
+    let plan = steps(&db, &threads::to_clean_sql(), &[&"a"]);
+    assert!(plan.contains("threads_to_clean"), "{plan}");
+}
+
+// 필요: 예약 판정이 끝난 예약 이력을 풀지 않고도 살아 있는 예약을 같은 차례로 빠짐없이 본다. 확정하지 않은 완료 보관도 놓치지 않는다.
+#[test]
+fn live_reservations_and_uncommitted_archives_match_a_full_scan() {
+    use aaa_proto::QueueState::*;
+    let db = Db::open(Path::new(":memory:")).unwrap();
+    let task = crate::tasks::parse("## Backlog\n- [ ] 일 (claude)\n").remove(0);
+    let row = |n: u64, state: aaa_proto::QueueState| -> aaa_proto::TaskReservation {
+        serde_json::from_value(serde_json::json!({
+            "task_id": format!("T{n:02}"), "task": task, "approved_block": "b", "actor": "device:user", "profile": "claude",
+            "model": "m", "effort": "e", "selection": {"profile": "claude", "actor": "device:user", "at_ms": 1}, "profile_revision": "r", "state": state, "reason": "자리 대기", "position": 100 - n, "created_ms": n, "updated_ms": n,
+        }))
+        .unwrap()
+    };
+    let same = |after: &str| {
+        let live = |rows: Vec<aaa_proto::TaskReservation>| -> Vec<_> {
+            rows.into_iter().filter(|r| !matches!(r.state, Finished | Cancelled)).collect()
+        };
+        assert_eq!(db.queue_live("a").unwrap(), live(db.queue_list("a").unwrap()), "{after}");
+        assert!(db.queue_live("none").unwrap().is_empty());
+        db.queue_live("a").unwrap().len()
+    };
+    let states = [Queued, Check, Starting, Running, Finished, Cancelled];
+    db.queue_change("a", "host", |rows| {
+        rows.extend((0..30).map(|n| row(n, states[n as usize % 6])));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(same("넣기"), 20);
+    for state in states {
+        db.queue_change("a", "host", |rows| {
+            rows.iter_mut().find(|r| r.task_id == "T04").unwrap().state = state;
+            Ok(())
+        })
+        .unwrap();
+        same(&format!("{state:?}"));
+    }
+    db.conn_for_test().execute("UPDATE task_queue SET data='{' WHERE task_id='T05'", []).unwrap();
+    assert!(db.queue_list("a").is_err() && db.queue_live("a").is_err(), "끝난 예약이 깨져도 전처럼 멈춘다");
+
+    let archive = |n: u64, committed: bool| aaa_proto::ArchivedTask {
+        task_id: format!("T{n:02}"),
+        task: task.clone(),
+        body: String::new(),
+        reason: "끝냄".into(),
+        report: None,
+        completed_ms: n,
+        restored: false,
+        committed,
+        removed_sha256: format!("rev-{n}"),
+        history: vec![],
+        started_ms: None,
+    };
+    let left = |after: &str| {
+        let any = db.archive_list("a").unwrap().iter().any(|r| !r.committed);
+        assert_eq!(db.archive_uncommitted("a").unwrap(), any, "{after}");
+        any
+    };
+    assert!(!left("빈 보관"));
+    for n in 0..4 {
+        db.archive_save("a", &archive(n, n % 2 == 0)).unwrap();
+    }
+    assert!(left("확정 전"));
+    db.archive_commit_revision("a", "rev-1").unwrap();
+    assert!(left("하나만 확정"));
+    db.archive_commit_revision("b", "rev-3").unwrap();
+    assert!(left("다른 프로젝트의 확정"));
+    db.archive_commit_revision("a", "rev-3").unwrap();
+    assert!(!left("모두 확정"));
+    db.archive_save("a", &archive(1, false)).unwrap();
+    assert!(left("다시 보관"));
+    assert_eq!(db.archive_get("a", "T01").unwrap(), Some(archive(1, false)));
+    assert_eq!((db.archive_get("b", "T01").unwrap(), db.archive_get("a", "T09").unwrap()), (None, None));
+    for (sql, args, index) in [
+        (task_queue::live_sql(), &[&"a" as &dyn rusqlite::ToSql][..], "task_queue_live"),
+        (task_queue::uncommitted_sql(), &[&"a"], "task_archive_uncommitted"),
+        (task_queue::commit_sql(), &[&"a", &"rev"], "task_archive_uncommitted"),
+        (inbox::PRUNABLE.to_string(), &[&5], "inbox_done"),
+        (task_queue::library_refs_sql(), &[&"a"], "task_archive_library"),
+        (task_queue::archived_repo_sql(), &[&"a"], "COVERING INDEX task_archive_repo"),
+    ] {
+        let plan = steps(&db, &sql, args);
+        assert!(plan.contains(index), "{index}: {plan}");
+    }
+}
+
+// 필요: 보고서 목록이 첨부가 있는 완료 보관만 읽어도 보호할 이름과 저장소가 전체에서 찾은 것과 같다. 이름이 빠지면 완료 기록이 가리키는 보고서를 지울 수 있다.
+#[test]
+fn archived_library_names_and_repos_match_a_full_scan() {
+    use crate::library_catalog::referenced_names;
+    let db = Db::open(Path::new(":memory:")).unwrap();
+    let same = |after: &str| {
+        let all = db.archive_list("a").unwrap();
+        let names = referenced_names(&all);
+        assert_eq!(referenced_names(&db.archive_with_library("a").unwrap()), names, "{after}");
+        let repos: Vec<_> = all.iter().filter_map(|r| r.task.thread.clone().zip(r.task.repo.clone())).collect();
+        assert_eq!(db.archive_repos("a").unwrap(), repos, "{after}");
+        (names.len(), repos.len())
+    };
+    let save = |id: &str, line: &str, body: &str, history: Option<(&str, bool)>| {
+        let log = history.map(|(text, before)| {
+            serde_json::from_value(serde_json::json!({
+                "id": 1, "at_ms": 1, "actor": "host", "by": "host", "action": "update", "list": "Backlog", "from_list": null,
+                "title": "일", "before": before.then_some(text), "after": (!before).then_some(text), "thread": null, "restored_by": null,
+            }))
+            .unwrap()
+        });
+        let row = aaa_proto::ArchivedTask {
+            task_id: id.into(),
+            task: crate::tasks::parse(&format!("## Backlog\n- [ ] {line}\n")).remove(0),
+            body: body.into(),
+            reason: "끝냄".into(),
+            report: None,
+            completed_ms: 1,
+            restored: false,
+            committed: true,
+            removed_sha256: String::new(),
+            history: log.into_iter().collect(),
+            started_ms: None,
+        };
+        db.archive_save("a", &row).unwrap();
+    };
+    save("T1", "일 (claude) [engine] · t-0001", "[계획](library/first/plan.md)", None);
+    save("T2", "일 (claude) [작업 폴더] · t-0001", "첨부 없음\n\"따옴표\"", None);
+    save("T3", "일 · t-0003", "", Some(("[앞](library/second/a.md)", true)));
+    save("T4", "일 (claude) [engine]", "\u{1b}[31m색", Some(("줄\n\t[뒤](library/third/b.md)", false)));
+    assert_eq!(same("보관"), (3, 2));
+    // 다른 도구가 괄호를 `\u`로 적어도 같은 글이다
+    let c = "UPDATE task_archive SET data=replace(data,'](library/first','\\u005d(library/fourth') WHERE task_id='T1'";
+    assert_eq!(db.conn_for_test().execute(c, []).unwrap(), 1);
+    assert_eq!(same("바꿔 적은 글"), (3, 2));
+    save("T2", "일 (claude) [engine] · t-0002", "[새 첨부](library/fifth/c.md)", None);
+    assert_eq!(same("다시 보관"), (4, 2));
+    db.conn_for_test().execute("UPDATE task_archive SET data='{' WHERE task_id='T3'", []).unwrap();
+    assert!(db.archive_with_library("a").is_err(), "읽을 수 없으면 모두 보호하게 실패로 알린다");
+}

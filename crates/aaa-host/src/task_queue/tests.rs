@@ -628,6 +628,48 @@ async fn completed_or_deleted_tasks_retire_pending_reservations_before_the_board
     }
 }
 
+// 필요: 판정이 같으면 예약 기록과 화면 사건을 만들지 않고, 근거가 바뀌면 바로 다음 판정에서 상태·기록·사건이 함께 바뀐다.
+#[tokio::test]
+async fn repeated_verdicts_write_nothing_and_a_changed_one_shows_on_the_next_pass() {
+    let lab = Lab::new();
+    lab.write("## Backlog\n- [ ] 앞 일\n- [ ] 뒤 일 (claude@mac-offline) [작업 폴더]\n  완료 범위\n");
+    let tasks = lab.h.task_board("demo").unwrap().tasks;
+    let front = tasks[0].id.clone().unwrap();
+    let reserve = QueueOp::Reserve {
+        account: None,
+        task: tasks[1].title.clone(),
+        block: tasks[1].block_sha256.clone(),
+        profile: "claude".into(),
+        profile_revision: model_selection(&lab.h, "claude").unwrap().2,
+        after: Some(front.clone()),
+        after_all: None,
+    };
+    lab.h.task_queue("demo", reserve, "device:user").await.unwrap();
+    let logs = || -> i64 {
+        lab.h.db.conn_for_test().query_row("SELECT COUNT(*) FROM task_queue_log", [], |r| r.get(0)).unwrap()
+    };
+    let row = || lab.h.db.queue_list("demo").unwrap().remove(0);
+    lab.h.queue_pass("demo").await.unwrap();
+    assert!(row().reason.contains("완료 대기"), "{}", row().reason);
+    let (before, kept) = (logs(), row());
+    let mut events = lab.h.task_events.subscribe();
+    for _ in 0..3 {
+        lab.h.queue_pass("demo").await.unwrap();
+    }
+    assert_eq!((logs(), row()), (before, kept));
+    assert!(events.try_recv().is_err(), "같은 판정은 화면을 다시 읽게 하지 않는다");
+    // 앞 일이 끝나면 그 정리와 이어진 한 번의 판정으로 다음 조건까지 간다
+    lab.write(&lab.text().replace("- [ ] 앞 일", "- [x] 앞 일"));
+    lab.h.task_clean_pass("demo", &lab.h.project_dir("demo").unwrap());
+    assert!(lab.h.db.archive_list("demo").unwrap().iter().any(|a| a.task_id == front && a.committed));
+    while events.try_recv().is_ok() {}
+    let cleaned = logs();
+    lab.h.queue_pass("demo").await.unwrap();
+    assert_eq!(row().reason, "지정 조건의 머신 연결·모델 가용성 대기");
+    assert_eq!(logs(), cleaned + 1);
+    assert!(events.try_recv().is_ok(), "바뀐 판정은 화면에 알린다");
+}
+
 #[tokio::test]
 async fn old_archived_reservation_is_repaired_but_unknown_missing_task_keeps_its_warning() {
     let lab = Lab::new();

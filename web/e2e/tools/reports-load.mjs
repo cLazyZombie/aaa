@@ -10,7 +10,7 @@
 //   AAA_LOAD_LIVE=1 이면 실제로 쓰는 host의 모양으로 만든다(t-3504, docs/testing-thread-scan-t-3504.md): 목록의 보고서 530개와 그 판 약 8,000개,
 //   끝난 thread 3,500개와 기록 크기, 열린 thread 17개(AAA_LOAD_OPEN)와 그 진행 보고, 자동화 규칙 8개, 예약 708개, 완료 할 일 2,400개(38MB), 끝난 알림 31,600개. AAA_LOAD_EVENT_SECS=<초>는 thread마다 진행 보고 간격이다
 //   AAA_LOAD_SIZES=1 이면 끝에 읽기 명령과 보관 명령의 답 크기를 남긴다
-//   AAA_LOAD_SAMPLE=1 이면 재는 중간에 host를 `sample`(macOS)로 5초 떠서 <결과.json>.sample.txt에 둔다
+//   AAA_LOAD_SAMPLE=1 이면 재는 중간에 host를 `sample`(macOS)로 5초 떠서 <결과.json>.work.sample.txt(일하는 중)와 .publish.sample.txt(새 보고)에 둔다
 import fs from "node:fs";
 import os from "node:os";
 import { execFile, execFileSync } from "node:child_process";
@@ -158,9 +158,13 @@ const meter = () => {
 };
 
 /** 한 구간: CLI 표본을 끊임없이 모으고(셋이 차례로), `publish`면 1초마다 새 보고를 올린다 */
-async function measure(label, secs, { publish = false, pages = [], probes = 3 } = {}) {
+/** 끝난 tick 수. 물을 때마다 tick이 하나 더 돈다 */
+const tickCount = () => aaa("ticker", "tick").runs;
+
+async function measure(label, secs, { publish = false, pages = [], probes = 3, sample = null } = {}) {
   const pid = procs.get("host").pid;
   for (const page of pages) await page.evaluate(() => { window.__calls.length = 0; });
+  const ticks = tickCount();
   const until = performance.now() + secs * 1000;
   const cpu = cpuSeconds(pid);
   const counted = meter();
@@ -201,14 +205,16 @@ async function measure(label, secs, { publish = false, pages = [], probes = 3 } 
     }
   })());
   // fixed wait: 구간 중간에 표본을 뜬다
-  if (process.env.AAA_LOAD_SAMPLE && publish && process.platform === "darwin") jobs.push(sleep(secs * 400).then(() =>
-    new Promise((resolve) => execFile("/usr/bin/sample", [String(pid), "5", "-file", `${OUT}.sample.txt`], () => resolve()))));
+  if (process.env.AAA_LOAD_SAMPLE && sample && process.platform === "darwin") jobs.push(sleep(secs * 400).then(() =>
+    new Promise((resolve) => execFile("/usr/bin/sample", [String(pid), "5", "-file", `${OUT}.${sample}.sample.txt`], () => resolve()))));
   await Promise.all(jobs);
   const wall = (performance.now() - at) / 1000;
+  const hostCpu = cpuSeconds(pid) - cpu;
+  const ticked = tickCount() - ticks - 1;
   const web = {};
   for (const page of pages) for (const c of await page.evaluate(() => window.__calls)) (web[c.op] ??= []).push(c.ms ?? Infinity);
-  const result = { label, secs: Math.round(wall), cli_ms: summary(cli), publish_ms: summary(uploads), prune_ms: summary(prunes), failed,
-    host_cpu_percent: Math.round(((cpuSeconds(pid) - cpu) / wall) * 100), host_rss_mb: rssMb(pid), load: os.loadavg().map((n) => Math.round(n)),
+  const result = { label, secs: Math.round(wall), cli_ms: summary(cli), publish_ms: summary(uploads), prune_ms: summary(prunes), failed, ticks: ticked,
+    host_cpu_percent: Math.round((hostCpu / wall) * 100), host_rss_mb: rssMb(pid), load: os.loadavg().map((n) => Math.round(n)),
     meter: Object.fromEntries([...meter()].map(([k, n]) => [k, n.map((v, i) => Math.round((v - (counted.get(k)?.[i] ?? 0)) * 60 / wall))]).filter(([, n]) => n[0] > 0)),
     web: Object.fromEntries(Object.entries(web).map(([op, xs]) => [op, { ...summary(xs.filter(Number.isFinite)), unanswered: xs.filter((x) => !Number.isFinite(x)).length }])) };
   console.log(`load ${JSON.stringify({ ...result, meter: undefined })}`);
@@ -306,10 +312,10 @@ export default async function () {
   if (LIVE) {
     startWork();
     await sleep(2000); // fixed wait: 진행 보고가 고르게 퍼질 때까지다
-    result.phases.push(await measure("화면 열림, thread 일하는 중, 요청 없음", SECS, { pages, probes: 0 }));
+    result.phases.push(await measure("화면 열림, thread 일하는 중, 요청 없음", SECS, { pages, probes: 0, sample: "work" }));
     save();
   }
-  result.phases.push(await measure("화면 열림, 1초마다 새 보고", SECS, { publish: true, pages }));
+  result.phases.push(await measure("화면 열림, 1초마다 새 보고", SECS, { publish: true, pages, sample: "publish" }));
   save();
   if (LIVE) fs.writeFileSync(`${root}/work-stop`, "");
   if (process.env.AAA_LOAD_SIZES) { result.sizes = sizes(); save(); }

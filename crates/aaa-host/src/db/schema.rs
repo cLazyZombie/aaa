@@ -168,8 +168,19 @@ impl Db {
         // ticker와 화면이 되풀이해 묻는 끝나지 않은 thread와 알림만 담는다(t-3504). 색인만 더하므로 옛 aaa도 이 DB를 열고 색인을 함께 갱신한다
         conn.execute_batch(&format!(
             "CREATE INDEX IF NOT EXISTS threads_unfinished ON threads(project) WHERE {};
+             CREATE INDEX IF NOT EXISTS threads_to_clean ON threads(project) WHERE {};
+             CREATE INDEX IF NOT EXISTS task_queue_live ON task_queue(project) WHERE {};
+             CREATE INDEX IF NOT EXISTS task_archive_uncommitted ON task_archive(project) WHERE {};
+             CREATE INDEX IF NOT EXISTS task_archive_library ON task_archive(project) WHERE {};
+             CREATE INDEX IF NOT EXISTS task_archive_repo ON task_archive(project, task_id, {});
+             CREATE INDEX IF NOT EXISTS inbox_done ON inbox(done_at) WHERE done=1;
              CREATE INDEX IF NOT EXISTS inbox_open ON inbox(project, kind, subject, event) WHERE done=0",
-            threads::UNFINISHED
+            threads::UNFINISHED,
+            threads::TO_CLEAN,
+            task_queue::LIVE,
+            task_queue::UNCOMMITTED,
+            task_queue::LIBRARY_REFS,
+            task_queue::ARCHIVED_REPO,
         ))?;
         // post 한도는 본문 정리 뒤에도 출처별로 남는다. 옛 행은 기존 한도로 유지한다.
         if !conn.prepare("SELECT 1 FROM pragma_table_info('posts') WHERE name='quota'")?.exists([])? {

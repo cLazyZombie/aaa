@@ -43,9 +43,9 @@ pub(crate) struct ProjectLibrary {
     pub dir: PathBuf,
     pub catalog: LibraryCatalog,
     threads: HashMap<String, serde_json::Result<ThreadRec>>,
-    /// 읽지 못했으면 None이다. 그때는 모든 사본을 보호한다.
-    archived_tasks: Option<Vec<ArchivedTask>>,
-    /// 완료 보관이 첨부로 가리키는 이름
+    /// 완료 보관의 (thread, 저장소)
+    archived_repos: Vec<(String, String)>,
+    /// 완료 보관이 첨부로 가리키는 이름. 읽지 못했으면 None이고, 그때는 모든 사본을 보호한다.
     pub referenced: Option<HashSet<String>>,
     /// 정리까지 끝난 thread. 여기 없는 t- 보고는 진행 중이거나 읽지 못한 것이라 보호한다.
     pub resolved: HashSet<String>,
@@ -162,12 +162,12 @@ impl Host {
         }
         let catalog = self.db.library_catalog(project).map_err(internal)?;
         // 보관을 읽지 못하면 예전 protected_copy처럼 모두 보호한다.
-        let archived_tasks = self
-            .db
-            .archive_list(project)
-            .inspect_err(|error| aaa_common::diagnostic::observe(error, "선택 자료를 읽지 못해 기존 fallback을 쓴다"))
-            .ok();
-        let referenced = archived_tasks.as_deref().map(referenced_names);
+        let unread = |error: &anyhow::Error| {
+            aaa_common::diagnostic::observe(error, "선택 자료를 읽지 못해 기존 fallback을 쓴다")
+        };
+        let referenced =
+            self.db.archive_with_library(project).inspect_err(unread).ok().as_deref().map(referenced_names);
+        let archived_repos = self.db.archive_repos(project).inspect_err(unread).unwrap_or_default();
         let threads = thread_records(&catalog.threads);
         let resolved = threads
             .iter()
@@ -197,7 +197,7 @@ impl Host {
             dir,
             catalog,
             threads,
-            archived_tasks,
+            archived_repos,
             referenced,
             resolved,
             sources,
@@ -235,7 +235,7 @@ impl Host {
         reveal: bool,
     ) -> Result<Vec<LibraryReport>, ErrorBody> {
         let ProjectLibrary { project, dir, catalog, .. } = library;
-        let repos = report_repos(dir, &library.threads, library.archived_tasks.as_deref().unwrap_or_default())?;
+        let repos = report_repos(dir, &library.threads, &library.archived_repos)?;
         let mut links = HashMap::new();
         if reveal {
             // DB는 최신 순서다. 폐기된 최신 링크도 그대로 보인다.
@@ -293,7 +293,7 @@ impl Host {
 pub(crate) fn report_repos(
     dir: &Path,
     threads: &HashMap<String, serde_json::Result<ThreadRec>>,
-    archived: &[ArchivedTask],
+    archived: &[(String, String)],
 ) -> Result<HashMap<String, String>, ErrorBody> {
     let text = match std::fs::read_to_string(dir.join("TASKS.md")) {
         Ok(text) => text,
@@ -308,7 +308,8 @@ pub(crate) fn report_repos(
         }
     }
     // 보관된 할 일 다음 활성 할 일의 명시된 칸을 우선한다. 칸이 비면 실제 thread 저장소를 유지한다.
-    for task in archived.iter().map(|a| &a.task).chain(crate::tasks::parse_board(&text).1.iter()) {
+    repos.extend(archived.iter().cloned());
+    for task in &crate::tasks::parse_board(&text).1 {
         if let (Some(thread), Some(repo)) = (&task.thread, &task.repo) {
             repos.insert(thread.clone(), repo.clone());
         }

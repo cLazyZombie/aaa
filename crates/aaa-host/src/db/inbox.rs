@@ -6,6 +6,9 @@ use super::*;
 pub(super) const OPEN_ITEMS: &str =
     "SELECT data FROM inbox WHERE (?1 IS NULL OR project=?1) AND done=0 ORDER BY created_at, id";
 
+/// 보존 기한이 지난 끝난 알림. `inbox_done` 색인이 `done=1`을 쓴다
+pub(super) const PRUNABLE: &str = "SELECT project, id FROM inbox WHERE done=1 AND done_at < ?1";
+
 impl Db {
     pub(super) const INBOX_UPSERT: &str =
         "INSERT INTO inbox(id,project,kind,subject,event,done,done_at,created_at,data) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)
@@ -226,7 +229,7 @@ impl Db {
     /// 끝낸 지 오래된 항목을 지우고 (project, id)를 돌려준다
     pub fn inbox_prune(&self, done_before_ms: u64) -> Result<Vec<(String, String)>> {
         let c = self.conn.lock().unwrap();
-        let mut st = c.prepare("SELECT project, id FROM inbox WHERE done=1 AND done_at < ?1")?;
+        let mut st = c.prepare_cached(PRUNABLE)?;
         let gone = st
             .query_map([done_before_ms as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<Vec<(String, String)>>>()?;
