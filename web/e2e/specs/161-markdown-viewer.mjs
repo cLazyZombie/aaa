@@ -243,6 +243,19 @@ export default async function () {
       await until(`${s.tag} 보던 자리 ${left}`, async () => Math.abs((await top()) - left) <= 1);
       assert.equal(await page.evaluate(() => window.__switchAt.size), 1, `${s.tag} 창과 단추가 움직였다: ${await page.evaluate(() => [...window.__switchAt].join(" → "))}`);
       assert.equal(await viewer.getByTestId("file-viewer-back").count(), 0, "첫 문서에는 돌아가기가 없다");
+      // 되맞추기가 끝난 뒤에는 휴대폰을 돌려도 브라우저가 읽던 문단을 지킨다
+      if (s.tag === "chromium-phone") {
+        const reading = () => page.evaluate(() => {
+          const from = document.querySelector(".file-viewer-body").getBoundingClientRect().top;
+          return [...document.querySelectorAll(".file-viewer-body p")].find((e) => e.getBoundingClientRect().bottom > from + 1).textContent;
+        });
+        const before = await reading();
+        await page.setViewportSize({ width: s.viewport.height, height: s.viewport.width });
+        await until(`${s.tag} 다시 흐른 글`, async () => (await tall()) !== height);
+        assert.equal(await reading(), before, `${s.tag} 돌린 뒤 맨 위 문단`);
+        await page.setViewportSize(s.viewport);
+        await until(`${s.tag} 되돌린 글`, async () => (await tall()) === height);
+      }
       // 원문은 문서를 넘겨도 이어지고, 닫기는 쌓인 칸을 한 번에 닫으며, 다시 열면 꾸밈이다
       await viewer.locator(".markdown-file", { hasText: "이어 읽기" }).click();
       await domIs(page, `${s.tag} 다시 다음 문서`, inViewer, "다음 문서");

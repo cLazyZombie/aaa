@@ -441,16 +441,22 @@ export function FileViewer({ path: asked, source: from, place, onClose, onOpen: 
     // 글이 짧아져 끝까지 밀린 자리는 사람이 굴린 것이 아니다
     const moved = (): boolean => last >= 0 && Math.abs(el.scrollTop - Math.min(last, el.scrollHeight - el.clientHeight)) > 1;
     const watch = (): void => { if (moved()) stop(); };
+    // 보는 자리까지 높이가 바뀔 그림이 남았는가. 다 정해지면 끝내, 그 뒤 화면을 돌려도 브라우저가 읽던 문단을 지키게 한다
+    const waiting = (): boolean => {
+      const end = el.getBoundingClientRect().bottom;
+      return [...el.querySelectorAll(".image-slot.is-loading, img")].some((e) => !(e instanceof HTMLImageElement && e.complete) && e.getBoundingClientRect().top < end);
+    };
     const put = (): void => {
       if (moved()) return stop();
       if (top > 0) el.scrollTop = top;
       else if (anchor !== undefined) scrollToHeading(el, anchor);
       last = el.scrollTop;
+      if (!waiting() && last >= top - 1) stop();
     };
     const observer = new ResizeObserver(put);
-    put();
     if (el.firstElementChild) observer.observe(el.firstElementChild);
     el.addEventListener("scroll", watch, { passive: true });
+    put();
     return stop;
   }, [loaded]);
 
