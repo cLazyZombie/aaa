@@ -292,8 +292,9 @@ fn a_closed_pane_needs_you_only_without_a_report() {
 #[test]
 fn user_wait_follows_cards_reports_and_prompts() {
     use aaa_proto::ReportAttention::{Completed, NeedsUser};
-    let wait =
-        |r: &ThreadRec, a: Option<AgentStatus>, attention, input| user_wait(r, a.as_ref(), attention, || input, NOW);
+    let wait = |r: &ThreadRec, a: Option<AgentStatus>, attention, input| {
+        user_wait(r, true, a.as_ref(), attention, || input, NOW)
+    };
     let idle = || Some(agent(Idle, 0));
     assert_eq!(wait(&open_thread(), Some(agent(Question, 29)), None, false), None);
     assert_eq!(wait(&open_thread(), Some(agent(Question, 30)), None, false), Some(UserWait::Prompt));
@@ -316,6 +317,12 @@ fn user_wait_follows_cards_reports_and_prompts() {
     assert_eq!(wait(&t, idle(), Some(NeedsUser), false), Some(UserWait::Report));
     assert_eq!(wait(&t, idle(), Some(NeedsUser), true), None);
     assert_eq!(wait(&t, None, Some(NeedsUser), false), None, "답을 받을 agent가 없다");
+    let closed = agent(Exited, 0);
+    assert_eq!(
+        user_wait(&t, false, Some(&closed), Some(NeedsUser), || false, NOW),
+        None,
+        "닫힌 pane은 답을 받지 못한다"
+    );
     for attention in [None, Some(Completed)] {
         assert_eq!(wait(&t, idle(), attention, false), None);
     }
@@ -326,8 +333,7 @@ fn user_wait_follows_cards_reports_and_prompts() {
 fn background_wait_keeps_interim_reports_working() {
     let group = |r: &ThreadRec, pane: bool, wait: bool, completed: bool| {
         let a = AgentStatus { background_wait: wait, ..agent(Idle, 0) };
-        let attention = completed.then_some(aaa_proto::ReportAttention::Completed);
-        let facts = ReportFacts { wait: None, attention };
+        let facts = ReportFacts { finished: completed, ..Default::default() };
         thread_group_with(r, pane, Some(&a), facts, NOW, 0, STARTING_TIMEOUT_MS)
     };
     let t = with_report(open_thread());
@@ -336,4 +342,6 @@ fn background_wait_keeps_interim_reports_working() {
     assert_eq!(group(&t, true, true, true), ThreadGroup::ReadyForReview);
     assert_eq!(group(&t, false, true, false), ThreadGroup::ReadyForReview, "닫힌 pane은 기다리지 않는다");
     assert_eq!(group(&open_thread(), true, true, false), ThreadGroup::Working);
+    let acked = ThreadRec { acked_hash: t.report_hash.clone(), ..t };
+    assert_eq!(group(&acked, true, true, true), ThreadGroup::Idle, "확인한 끝난 보고 뒤에 남은 배경 작업");
 }

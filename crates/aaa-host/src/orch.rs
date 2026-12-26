@@ -582,6 +582,8 @@ pub(crate) struct ReportFacts {
     pub wait: Option<UserWait>,
     /// 첫 줄의 표지 의도
     pub attention: Option<ReportAttention>,
+    /// 끝난 보고(`[완료]`·`[알림]`)를 낸 뒤 새 일을 받지 않았다: 남은 배경 작업은 일로 세지 않는다
+    pub finished: bool,
 }
 
 /// 답하지 않은 질문 카드가 있나. 읽지 못한 질문도 경고 카드로 남는다(`thread_view`의 questions와 같은 조건)
@@ -593,10 +595,10 @@ fn open_card(r: &ThreadRec) -> bool {
 
 /// 멈춘 thread가 사용자를 기다리는 까닭(plan §8.578). agent가 따로 알리지 않는다: 30초 넘은 확인창, 답하지 않은 질문 카드,
 /// 카드 없는 확인 필요 보고다. 카드는 답하면, 카드 없는 보고는 coordinator가 확인하고 그 뒤 입력이 들어가거나(`input_since`)
-/// 답을 받을 agent가 없으면 끝난다.
-/// 다시 일하는 동안은 기다리지 않는다.
+/// 답을 받을 agent가 없으면(닫힌 pane 포함) 끝난다. 다시 일하는 동안은 기다리지 않는다.
 fn user_wait(
     r: &ThreadRec,
+    pane_exists: bool,
     agent: Option<&AgentStatus>,
     attention: Option<ReportAttention>,
     input_since: impl FnOnce() -> bool,
@@ -616,7 +618,7 @@ fn user_wait(
         return Some(UserWait::Question);
     }
     (crate::report_mark::pending_attention(r, attention) == Some(ReportAttention::NeedsUser)
-        && (r.report_hash != r.acked_hash || (agent.is_some() && !input_since())))
+        && (r.report_hash != r.acked_hash || (pane_exists && agent.is_some() && !input_since())))
     .then_some(UserWait::Report)
 }
 
@@ -626,7 +628,8 @@ fn user_wait(
 /// 보고 첫 줄에서는 사용자 차례와 끝남만 읽는다(`ReportFacts`, plan §8.578).
 pub(crate) fn thread_group(r: &ThreadRec, pane_exists: bool, agent: Option<&AgentStatus>, now_ms: u64) -> ThreadGroup {
     let delivered_ms = aaa_config::ProjectsSection::default().delivered_working_secs * 1000;
-    let facts = ReportFacts { wait: user_wait(r, agent, None, || false, now_ms), attention: None };
+    let wait = user_wait(r, pane_exists, agent, None, || false, now_ms);
+    let facts = ReportFacts { wait, ..Default::default() };
     thread_group_with(r, pane_exists, agent, facts, now_ms, delivered_ms, STARTING_TIMEOUT_MS)
 }
 
@@ -647,9 +650,7 @@ pub(crate) fn thread_group_with(
     let prompt_pending = r.brief != BriefState::Delivered;
     let new_report = has_report && r.report_hash != r.acked_hash;
     // 턴이 띄운 배경 작업을 기다리는 쉼은 작업 중이다(bgwait.rs). 끝난 보고를 낸 뒤 남은 dev server 등은 세지 않는다
-    let background = pane_exists
-        && agent.is_some_and(|a| a.background_wait)
-        && !(new_report && facts.attention == Some(ReportAttention::Completed));
+    let background = pane_exists && agent.is_some_and(|a| a.background_wait) && !facts.finished;
     // 1
     if r.resolve_pending.is_some() {
         return if r.error.as_deref().is_some_and(|e| e.starts_with("정리 미완료")) {
@@ -810,23 +811,34 @@ impl Host {
     }
 
     /// 묶음 셈의 입력 가운데 보고에서 읽는 것. 마지막 사본의 첫 줄을 읽는다
-    pub(crate) fn report_facts(&self, r: &ThreadRec, agent: Option<&AgentStatus>, now_ms: u64) -> ReportFacts {
+    pub(crate) fn report_facts(
+        &self,
+        r: &ThreadRec,
+        pane_exists: bool,
+        agent: Option<&AgentStatus>,
+        now_ms: u64,
+    ) -> ReportFacts {
         let attention = r.report_hash.as_ref().and_then(|_| self.report_attention(r));
-        let input_since = || {
-            r.report_changed_ms.is_some_and(|received| {
-                self.db
-                    .work_input_since(&r.project, &r.id, received)
-                    .inspect_err(|error| tracing::warn!(thread = %r.id, %error, "보고 뒤 입력을 확인하지 못했다"))
-                    .unwrap_or(false)
-            })
-        };
-        ReportFacts { wait: user_wait(r, agent, attention, input_since, now_ms), attention }
+        let input_since = || self.input_since_report(r, 0);
+        let finished =
+            attention == Some(ReportAttention::Completed) && agent.is_some_and(|a| a.background_wait) && !input_since();
+        ReportFacts { wait: user_wait(r, pane_exists, agent, attention, input_since, now_ms), attention, finished }
+    }
+
+    /// 지금 보고를 받고 `after`(밀리초)도 지난 뒤 thread에 말이 들어갔나
+    pub(crate) fn input_since_report(&self, r: &ThreadRec, after: u64) -> bool {
+        r.report_changed_ms.is_some_and(|received| {
+            self.db
+                .work_input_since(&r.project, &r.id, received.max(after))
+                .inspect_err(|error| tracing::warn!(thread = %r.id, %error, "보고 뒤 입력을 확인하지 못했다"))
+                .unwrap_or(false)
+        })
     }
 
     pub(crate) fn thread_view(&self, r: &ThreadRec) -> ThreadView {
         let (pane_exists, agent) = self.thread_live(r);
         let now = aaa_common::util::now_ms();
-        let facts = self.report_facts(r, agent.as_ref(), now);
+        let facts = self.report_facts(r, pane_exists, agent.as_ref(), now);
         let agy_limit = self.agy_limit_for(r, aaa_common::util::now_ms());
         let delivered_ms = self.cfg.projects.delivered_working_secs * 1000;
         let group = thread_group_with(

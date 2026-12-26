@@ -169,7 +169,7 @@ impl Host {
                 continue;
             }
             let (pane_exists, agent) = self.thread_live(&r);
-            let facts = self.report_facts(&r, agent.as_ref(), now);
+            let facts = self.report_facts(&r, pane_exists, agent.as_ref(), now);
             let group = thread_group_with(
                 &r,
                 pane_exists,
@@ -202,14 +202,20 @@ impl Host {
             if lost.contains(&r.machine_id) {
                 continue;
             }
-            // 질문 카드·확인 필요 보고는 아래 보고 항목이 알린다: 같은 일을 두 번 내지 않는다
-            let told_by_report = matches!(wait, Some(UserWait::Question | UserWait::Report));
-            if let Some(t) = change.as_ref().filter(|t| writes_item(t.to) && !told_by_report) {
+            let reported = self.new_report_item(project, r);
+            // 질문 카드·확인 필요 보고는 보고 항목이 알린다: 같은 일을 전이로 또 내지 않는다. 다만 앞 알림 뒤 말을 받고도
+            // 보고를 고치지 않고 멈췄으면 보고 항목이 없으므로 전이로 알린다(말 없이 스스로 깨어난 쉼은 다시 알리지 않는다)
+            let told_by_report = || {
+                matches!(wait, Some(UserWait::Question | UserWait::Report))
+                    && (reported
+                        || (r.review_item_hash == r.report_hash
+                            && !self.input_since_report(r, self.last_item_ms(project, &r.id, "waiting on you"))))
+            };
+            if let Some(t) = change.as_ref().filter(|t| writes_item(t.to) && !told_by_report()) {
                 let machine = remote_name(&r.machine_id);
                 let summary = transition_summary(project, r, t, machine.as_deref());
                 self.inbox_add(project, "thread-state", &r.id, transition_event(t), &summary);
             }
-            let reported = self.new_report_item(project, r);
             // 같은 턴의 끝남은 새 보고 알림 하나로(notice.rs)
             if let Some(pane) = r.pane.as_deref() {
                 self.settle_turn_end(pane, reported);
@@ -264,7 +270,10 @@ impl Host {
             return false;
         }
         // 중간 보고를 잇달아 고쳐 쓰면 한 번으로 합친다: 앞 알림 뒤 5분은 내지 않고 두면 그 뒤 tick이 마지막 판으로 낸다
-        if self.report_marker(r) == Some("[진행 중]") && self.recent_report_item(project, &r.id) {
+        if self.report_marker(r) == Some("[진행 중]")
+            && aaa_common::util::now_ms().saturating_sub(self.last_item_ms(project, &r.id, "new report"))
+                < INTERIM_REPORT_GAP_MS
+        {
             return false;
         }
         let short: String = r.report_hash.as_deref().unwrap_or_default().chars().take(12).collect();
@@ -303,13 +312,14 @@ impl Host {
         true
     }
 
-    fn recent_report_item(&self, project: &str, id: &str) -> bool {
+    /// 그 thread의 같은 항목을 마지막으로 낸 때. 없으면 0
+    fn last_item_ms(&self, project: &str, id: &str, event: &str) -> u64 {
         self.db
-            .inbox_latest_event(project, "thread-state", id, "new report")
-            .inspect_err(|error| tracing::warn!(thread = %id, %error, "앞 보고 알림을 읽지 못했다"))
+            .inbox_latest_event(project, "thread-state", id, event)
+            .inspect_err(|error| tracing::warn!(thread = %id, %error, "앞 알림을 읽지 못했다"))
             .ok()
             .flatten()
-            .is_some_and(|at| aaa_common::util::now_ms().saturating_sub(at) < INTERIM_REPORT_GAP_MS)
+            .unwrap_or(0)
     }
 
     /// 한 머신의 기록된 pane이 모두 사라졌다: 세션 항목 한 건. 다시 하나라도 살면(또는 다시 시작하면) 잊는다.

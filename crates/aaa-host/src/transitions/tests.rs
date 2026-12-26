@@ -280,6 +280,69 @@ async fn asking_reports_notify_once_and_interim_reports_are_coalesced() {
     );
     write("[확인 필요] 장비를 켠다\n");
     assert_eq!(events(), ["new report", "new report", "new report", "report needs user"]);
+    // 알린 보고 그대로 다시 일하고 멈췄다: 스스로 깨어난 쉼은 다시 알리지 않고, 말을 받았으면 한 번 알린다
+    let session = |state| aaa_proto::SessionInfo {
+        responsibility: None,
+        id: "s".into(),
+        name: "claude".into(),
+        argv: vec!["claude".into()],
+        cwd: None,
+        pid: None,
+        started_at_ms: 0,
+        boot_id: "boot".into(),
+        cols: 80,
+        rows: 24,
+        state,
+        role: Some(aaa_proto::Role::Worker),
+        label: None,
+        harness: Some("claude".into()),
+    };
+    h.on_session("m", session(aaa_proto::SessionState::Running), false);
+    let agent = |background_wait| {
+        let status =
+            serde_json::json!({"activity":"idle", "since_ms":1, "harness":"claude", "background_wait":background_wait});
+        h.inner.lock().unwrap().panes.get_mut("s").unwrap().agent = Some(serde_json::from_value(status).unwrap());
+    };
+    agent(false);
+    let reported_at = aaa_common::util::now_ms();
+    let work_and_stop = || {
+        let mut r = h.load("p", "t-0001").unwrap();
+        r.pane = Some("s".into());
+        (r.last_group, r.report_changed_ms) = (Some(ThreadGroup::Working), Some(reported_at));
+        h.db.thread_save("p", &r.id, "open", &serde_json::to_string(&r).unwrap()).unwrap();
+        h.thread_pass("p");
+        assert_eq!(h.load("p", "t-0001").unwrap().last_group, Some(ThreadGroup::WaitingOnYou));
+        events().split_off(4)
+    };
+    assert!(work_and_stop().is_empty(), "일하는 중에 낸 보고의 턴 끝과 스스로 깨어난 쉼");
+    h.flow(&h.load("p", "t-0001").unwrap(), "message_accepted", None, "m-1");
+    assert_eq!(work_and_stop(), ["waiting on you"], "답을 받고도 보고를 고치지 않고 멈췄다");
+    // 항목과 입력의 차례를 시각으로 본다: 앞 입력을 항목보다 앞으로 옮긴다
+    h.db.conn_for_test().execute("UPDATE flow_events SET at_ms=at_ms-1 WHERE kind='message_accepted'", []).unwrap();
+    let reported_at = reported_at - 1;
+    assert_eq!(work_and_stop().len(), 1, "새 말 없이 깨어난 쉼은 되풀이하지 않는다");
+    // 확인한 보고: 답할 agent가 있는 동안만 사용자를 기다리고, 끝난 보고 뒤에 남은 배경 작업은 새 말이 들어가야 센다
+    let acked = |body: &str| {
+        write(body);
+        let mut r = h.load("p", "t-0001").unwrap();
+        r.acked_hash = r.report_hash.clone();
+        r.report_changed_ms = Some(aaa_common::util::now_ms() + 1);
+        h.db.thread_save("p", &r.id, "open", &serde_json::to_string(&r).unwrap()).unwrap();
+        r
+    };
+    let done = acked("[완료] 끝\n");
+    agent(true);
+    assert_eq!(h.thread_view(&done).group, ThreadGroup::Idle);
+    let more = ThreadRec { report_changed_ms: Some(reported_at), ..done };
+    assert_eq!(h.thread_view(&more).group, ThreadGroup::Working, "보고 뒤 받은 일의 배경 작업");
+    let more = ThreadRec { acked_hash: None, ..more };
+    assert_eq!(h.thread_view(&more).group, ThreadGroup::Working, "확인하지 않은 보고도 같다");
+    let asked = acked("[확인 필요] 장비를 끈다\n");
+    agent(false);
+    assert_eq!(h.thread_view(&asked).group, ThreadGroup::WaitingOnYou);
+    h.on_session("m", session(aaa_proto::SessionState::Exited { code: Some(0) }), false);
+    assert!(h.pane_agent("s").is_some(), "닫힌 pane에도 마지막 agent 상태가 남는다");
+    assert_eq!(h.thread_view(&asked).group, ThreadGroup::Idle);
     drop(h);
     std::fs::remove_dir_all(root).unwrap();
 }
