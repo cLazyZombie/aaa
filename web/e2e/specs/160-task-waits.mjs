@@ -173,6 +173,8 @@ export default async function () {
           // 예약 확인: 예약 안 된 앞 할 일을 고르면 알리고, 고르면 같이 예약한다
           aaa("task", "unreserve", ids["시안"].id);
           aaa("task", "unreserve", ids["구현"].id);
+          // 예약이 풀린 줄은 자리를 옮긴다. 옮기는 사이에 누르면 누름이 빗나가 창이 열리지 않는다(t-3504)
+          for (const t of ["시안", "구현"]) await row(t).getByRole("img", { name: /^예약/ }).waitFor({ state: "detached" });
           await row("구현").locator(".task-pick").click();
           await p.getByTestId("task-reserve-preview").click();
           await p.getByTestId("task-reserve-after").getByRole("checkbox", { name: `${ids["시안"].short_id} · 시안` }).check();
