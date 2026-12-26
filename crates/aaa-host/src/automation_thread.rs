@@ -231,7 +231,7 @@ impl Host {
     pub(crate) fn automation_open(&self, p: &str, name: &str) -> Result<Option<ThreadRec>, ErrorBody> {
         let mut records = self
             .db
-            .threads(Some(p))
+            .threads_unfinished(Some(p))
             .map_err(bad)?
             .into_iter()
             .map(|s| serde_json::from_str::<ThreadRec>(&s).map_err(bad))

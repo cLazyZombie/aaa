@@ -1021,7 +1021,7 @@ async fn retention_preview_lists_age_then_capacity_without_writes() {
         .call(
             DeviceRole::Reader,
             "device:test",
-            FrontRequest::LibraryPrunePreview { project: Some("demo".into()), older_than_days: Some(0) },
+            FrontRequest::LibraryPrunePreview { project: Some("demo".into()), older_than_days: Some(0), page: None },
         )
         .await
         .unwrap();
@@ -1101,8 +1101,11 @@ async fn publication_is_local_only_and_list_respects_reader_permission() {
     );
     lab.h.call(DeviceRole::Controller, "device:test", FrontRequest::LibraryRotate).await.unwrap();
     publish(&lab, "page", &source, false).await;
-    let FrontResponse::LibraryReports { reports } =
-        lab.h.call(DeviceRole::Reader, "device:test", FrontRequest::LibraryReports { project: None }).await.unwrap()
+    let FrontResponse::LibraryReports { reports } = lab
+        .h
+        .call(DeviceRole::Reader, "device:test", FrontRequest::LibraryReports { project: None, page: None })
+        .await
+        .unwrap()
     else {
         panic!("목록 응답")
     };

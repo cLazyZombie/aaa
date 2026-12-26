@@ -607,7 +607,7 @@ impl Host {
         }
         let recs = self
             .db
-            .threads(Some(p))
+            .threads_unfinished(Some(p))
             .map_err(internal)?
             .into_iter()
             .map(|s| serde_json::from_str::<crate::orch::ThreadRec>(&s))

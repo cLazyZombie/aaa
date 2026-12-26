@@ -25,13 +25,10 @@ pub(crate) fn machine_slots(tx: &Connection, mid: &str, except: Option<(&str, &s
     Ok(count - u32::from(landing))
 }
 
-/// 모든 머신의 현재 Worker thread 자리 수(`machine_id` → 수).
+/// 모든 머신의 현재 Worker thread 자리 수(`machine_id` → 수). 화면 상태를 보낼 때마다 센다.
 pub(crate) fn all_machine_slots(tx: &Connection) -> Result<HashMap<String, u32>> {
-    let mut st = tx.prepare("SELECT data FROM threads")?;
-    let rows = st.query_map([], |r| r.get::<_, String>(0))?;
     let mut counts: HashMap<String, (u32, bool)> = HashMap::new();
-    for row in rows {
-        let text = row?;
+    for text in super::threads::unfinished_rows(tx, None)? {
         let r: crate::orch::ThreadRec = serde_json::from_str(&text)?;
         if r.holds_worker_slot() {
             let landing = r.execution_stage() == Some(aaa_proto::ThreadStage::Landing);

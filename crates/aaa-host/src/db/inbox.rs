@@ -147,10 +147,13 @@ impl Db {
     /// 만든 순서대로. `all`이 아니면 끝내지 않은 것만.
     pub fn inbox_list(&self, project: Option<&str>, all: bool) -> Result<Vec<aaa_proto::InboxItem>> {
         let c = self.conn.lock().unwrap();
-        let mut st = c.prepare(
-            "SELECT data FROM inbox WHERE (?1 IS NULL OR project=?1) AND (?2 OR done=0) ORDER BY created_at, id",
-        )?;
-        let rows = st.query_map(params![project, all], |r| r.get::<_, String>(0))?;
+        // 끝낸 항목은 수만이고 남은 것은 수십이다. 조건을 글자로 써야 `inbox_open` 색인을 쓴다(t-3504)
+        let mut st = c.prepare_cached(if all {
+            "SELECT data FROM inbox WHERE (?1 IS NULL OR project=?1) ORDER BY created_at, id"
+        } else {
+            "SELECT data FROM inbox WHERE (?1 IS NULL OR project=?1) AND done=0 ORDER BY created_at, id"
+        })?;
+        let rows = st.query_map([project], |r| r.get::<_, String>(0))?;
         let mut out = Vec::new();
         for r in rows {
             out.push(serde_json::from_str(&r?)?);

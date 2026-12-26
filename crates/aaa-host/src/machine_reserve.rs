@@ -205,7 +205,7 @@ impl Host {
     /// 착지 중 머신(id → 착지하는 thread)
     pub(crate) fn landing_machines(&self) -> HashMap<String, String> {
         let mut out = HashMap::new();
-        for text in self.db.threads(None).unwrap_or_default() {
+        for text in self.db.threads_unfinished(None).unwrap_or_default() {
             if let Ok(r) = serde_json::from_str::<ThreadRec>(&text)
                 && r.execution_stage() == Some(aaa_proto::ThreadStage::Landing)
             {

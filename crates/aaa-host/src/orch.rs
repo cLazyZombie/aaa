@@ -922,7 +922,7 @@ impl Host {
     pub(crate) fn unfinished_threads_of(&self, project: &str) -> Result<Vec<ThreadView>, ErrorBody> {
         Ok(self
             .db
-            .threads_unfinished(project)
+            .threads_unfinished(Some(project))
             .map_err(internal)?
             .iter()
             .filter_map(|j| {
@@ -952,18 +952,8 @@ impl Host {
         role: Option<Role>,
         unresolved: bool,
     ) -> Result<Vec<ThreadView>, ErrorBody> {
-        let rows = if unresolved {
-            self.db.thread_page(
-                project,
-                None,
-                &aaa_proto::ThreadListQuery { open: true, ..Default::default() },
-                None,
-                u32::MAX,
-            )
-        } else {
-            self.db.threads(project)
-        }
-        .map_err(internal)?;
+        let rows = if unresolved { self.db.threads_unfinished(project) } else { self.db.threads(project) }
+            .map_err(internal)?;
         Ok(rows
             .iter()
             .filter_map(|j| {
@@ -973,6 +963,8 @@ impl Host {
                     })
                     .ok()
             })
+            // 끝냈지만 정리가 남은 thread는 자리를 쥐어도 사용자가 답할 것이 아니다
+            .filter(|r| !unresolved || r.status != ThreadStatus::Resolved)
             .filter(|r| match role {
                 None => true,
                 Some(want) => r.role == want,

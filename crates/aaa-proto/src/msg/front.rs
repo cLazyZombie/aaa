@@ -1357,6 +1357,10 @@ pub enum FrontRequest {
     LibraryPrunePreview {
         project: Option<String>,
         older_than_days: Option<u32>,
+        /// FRONT_API 1.215. 목록 전체를 같은 판의 JSON 페이지로 받는다. 옛 host는 모르고 한 답으로 보낸다.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        page: Option<crate::JsonPageQuery>,
     },
     LibraryRotate,
     /// FRONT_API 1.80. 웹으로 올린 파일 묶음(`POST /api/v1/projects/<p>/library-uploads/<upload>?path=…`)을 보고서 하나로 등록한다
@@ -1390,6 +1394,10 @@ pub enum FrontRequest {
     /// 링크는 조작 권한에만 싣는다. 앱 안 열기는 읽기 권한도 된다.
     LibraryReports {
         project: Option<String>,
+        /// FRONT_API 1.215. 목록 전체를 같은 판의 JSON 페이지로 받는다. 옛 host는 모르고 한 답으로 보낸다.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        page: Option<crate::JsonPageQuery>,
     },
     /// FRONT_API 1.146: manifest 안 파일을 64KiB씩 읽는다.
     LibraryRead {

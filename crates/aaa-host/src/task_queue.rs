@@ -1050,7 +1050,7 @@ impl Host {
     }
 
     pub(crate) fn recover_launches(self: &Arc<Self>, project: &str) {
-        for text in self.db.threads(Some(project)).unwrap_or_default() {
+        for text in self.db.threads_unfinished(Some(project)).unwrap_or_default() {
             let Ok(rec) = serde_json::from_str::<crate::orch::ThreadRec>(&text).inspect_err(|error| {
                 aaa_common::diagnostic::observe(error, "선택 자료 실패 뒤 기존 복구·거부를 따른다")
             }) else {

@@ -870,10 +870,13 @@ impl Host {
                 })
                 .await
             }
-            FrontRequest::LibraryPrunePreview { project, older_than_days } => self
-                .library_task(move |h| h.library_prune_preview(project.as_deref(), older_than_days, util::now_ms()))
-                .await
-                .map(FrontResponse::LibraryPrunePreview),
+            FrontRequest::LibraryPrunePreview { project, older_than_days, page } => {
+                let plan = self.library_task(move |h| {
+                    h.library_prune_preview(project.as_deref(), older_than_days, util::now_ms())
+                        .map(FrontResponse::LibraryPrunePreview)
+                });
+                self.library_paged(page, role.can_control(), "정리 미리 보기", plan).await
+            }
             FrontRequest::LibraryRotate => {
                 let actor = actor.to_string();
                 let out = self.library_task(move |h| h.library_rotate(&actor)).await?;
@@ -887,7 +890,11 @@ impl Host {
                 })
                 .await
             }
-            FrontRequest::LibraryReports { project } => self.library_reports_shared(project, role.can_control()).await,
+            FrontRequest::LibraryReports { project, page } => {
+                let reveal = role.can_control();
+                let reports = self.library_reports_shared(project, reveal);
+                self.library_paged(page, reveal, "보고서 목록", reports).await
+            }
             FrontRequest::LibraryMarkRead { reports } => {
                 let (actor, reveal) = (actor.to_string(), role.can_control());
                 self.library_task(move |h| h.library_mark_read(&reports, &actor, reveal)).await

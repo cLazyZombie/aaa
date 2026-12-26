@@ -315,7 +315,7 @@ async fn waiting_for_the_library_lock_leaves_the_async_worker_free() {
     tokio::spawn({
         let h = h.clone();
         async move {
-            for request in [FrontRequest::LibraryUsage, FrontRequest::LibraryReports { project: None }] {
+            for request in [FrontRequest::LibraryUsage, FrontRequest::LibraryReports { project: None, page: None }] {
                 h.call(DeviceRole::Local, "cli", request).await.unwrap();
             }
         }

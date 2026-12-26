@@ -168,10 +168,18 @@ export function ReportsPanel({ role, rev, viewing, onView }: {
   const archiveReports = (rows: LibraryReport[], archived: boolean) => archiving.run(async (progress) => {
     try {
       await runBatches(rows, async (batch) => {
-        const r = await call({ op: "library_archive", reports: batch.map((r) => ({ project: r.project, name: versions[keyOf(r)] ?? r.report_id ?? r.name })), archived });
+        const asked = batch.map((r) => ({ project: r.project, name: versions[keyOf(r)] ?? r.report_id ?? r.name }));
+        const r = await call({ op: "library_archive", reports: asked, archived });
         if (r.kind !== "library_reports") throw new Error("host가 보관 처리에 다른 답을 했다");
         ++loadId.current;
-        setReports(r.reports);
+        // host는 바뀐 보고서만 답한다(t-3504, 옛 host는 전체). 물은 이름이 답에 없으면 보관을 풀어 없어진 행이다.
+        const now = new Map(r.reports.map((x) => [keyOf(x), x]));
+        const gone = new Set(asked.map((x) => `${x.project}/${x.name}`).filter((k) => !now.has(k)));
+        setReports((old) => {
+          const kept = (old ?? []).filter((x) => !gone.has(keyOf(x))).map((x) => now.get(keyOf(x)) ?? x);
+          const have = new Set(kept.map(keyOf));
+          return [...kept, ...r.reports.filter((x) => !have.has(keyOf(x)))];
+        });
         const saved = new Set(batch.map(keyOf));
         setPicked(p => new Set([...p].filter(k => !saved.has(k))));
       }, progress);

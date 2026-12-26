@@ -143,17 +143,8 @@ impl Host {
             machines.iter().filter(|m| m.connection == Connection::Connected).map(|m| m.id.as_str()).collect();
         let remote_name = |mid: &str| machines.iter().find(|m| m.id == mid && !m.local).map(|m| m.name.clone());
         let listed: Vec<ThreadRec> = self
-            .db
-            .threads(Some(project))
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|j| {
-                serde_json::from_str::<ThreadRec>(j)
-                    .inspect_err(|error| {
-                        aaa_common::diagnostic::observe(error, "선택 자료를 읽지 못해 기존 fallback을 쓴다")
-                    })
-                    .ok()
-            })
+            .unfinished_recs(Some(project))
+            .into_iter()
             .filter(|r| matches!(r.status, ThreadStatus::Open | ThreadStatus::Starting) && r.role != Role::Evaluator)
             .filter(|r| connected.contains(r.machine_id.as_str()))
             // 재부팅 뒤 복원 중인 머신의 thread는 끝난 뒤에 센다(사라졌다가 돌아온 것으로 보지 않게, restore.rs)
@@ -238,17 +229,8 @@ impl Host {
         let limit = u64::from(days) * self.cfg.projects.auto_resolve_day_secs * 1000;
         let now = aaa_common::util::now_ms();
         let due: Vec<String> = self
-            .db
-            .threads(Some(project))
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|j| {
-                serde_json::from_str::<ThreadRec>(j)
-                    .inspect_err(|error| {
-                        aaa_common::diagnostic::observe(error, "선택 자료를 읽지 못해 기존 fallback을 쓴다")
-                    })
-                    .ok()
-            })
+            .unfinished_recs(Some(project))
+            .into_iter()
             .filter(auto_resolve_eligible)
             .filter(|r| {
                 self.live_conn(&r.machine_id)

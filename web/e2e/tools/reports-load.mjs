@@ -7,6 +7,9 @@
 //   AAA_LOAD_ARCHIVED=50 보관함에 넣은 판 수
 //   AAA_LOAD_ANSWERS=<파일> 이면 목록·용량·정리 후보의 답을 남긴다. 두 실행 파일의 파일을 diff로 견준다
 //   AAA_LOAD_PRUNE=1 이면 새 보고를 올리는 동안 정리 미리 보기를 5초마다 함께 부른다
+//   AAA_LOAD_LIVE=1 이면 실제로 쓰는 host의 모양으로 만든다(t-3504, docs/testing-thread-scan-t-3504.md): 목록의 보고서 530개와 그 판 약 8,000개,
+//   끝난 thread 3,500개와 기록 크기, 열린 thread 9개와 그 진행 보고, 자동화 규칙 8개, 예약 708개, 완료 할 일 2,400개(38MB), 끝난 알림 31,600개. AAA_LOAD_EVENT_SECS=<초>는 thread마다 진행 보고 간격이다
+//   AAA_LOAD_SIZES=1 이면 끝에 읽기 명령과 보관 명령의 답 크기를 남긴다
 //   AAA_LOAD_SAMPLE=1 이면 재는 중간에 host를 `sample`(macOS)로 5초 떠서 <결과.json>.sample.txt에 둔다
 import fs from "node:fs";
 import os from "node:os";
@@ -14,13 +17,19 @@ import { execFile, execFileSync } from "node:child_process";
 import { AA, aaa, base, browser, domIs, env, pairPage, procs, root, sleep, step } from "../lib/harness.mjs";
 import { seedHost } from "../lib/bulk-fixture.mjs";
 
-const REPORTS = Number(process.env.AAA_LOAD_REPORTS ?? 8000);
+const LIVE = !!process.env.AAA_LOAD_LIVE;
+const REPORTS = Number(process.env.AAA_LOAD_REPORTS ?? (LIVE ? 530 : 8000));
 const SCREENS = Number(process.env.AAA_LOAD_SCREENS ?? 3);
 const SECS = Number(process.env.AAA_LOAD_SECS ?? 60);
 const OUT = process.env.AAA_LOAD_OUT ?? `${root}/reports-load.json`;
 // 목록의 보고서 가운데 thread 보고의 몫. thread 보고는 판이 둘, 나머지는 하나다.
-const THREADS = Math.floor(REPORTS * 0.44);
-const DONE_TASKS = 1500;
+const THREADS = LIVE ? REPORTS - 5 : Math.floor(REPORTS * 0.44);
+// 실제 host는 보고 하나에 판이 많고(가운데 값 7, 가장 많은 것 344), 끝난 thread 대부분은 보고 사본이 정리됐다.
+const versionsOf = (i) => (LIVE ? (i === 0 ? 344 : 1 + ((i * 7919) % 28)) : i < THREADS ? 2 : 1);
+const ALL_THREADS = LIVE ? 3500 : THREADS;
+const EVENT_SECS = Number(process.env.AAA_LOAD_EVENT_SECS ?? 6);
+const OPEN_THREADS = LIVE ? 9 : 0;
+const DONE_TASKS = LIVE ? 2400 : 1500;
 const ARCHIVED = Number(process.env.AAA_LOAD_ARCHIVED ?? 50);
 
 const pad = (n) => String(n).padStart(4, "0");
@@ -56,6 +65,22 @@ function copy(dir, name, revision, previous) {
   fs.writeFileSync(`${dir}/threads/${name}.files.json`, JSON.stringify(manifest));
 }
 
+/** 실제 기록만큼 긴 끝난 thread: 평균 3.6KB, 하나는 1.2MB(LIVE) */
+const bulk = (i) => (LIVE ? { next: ["지난 정리 ".repeat(170)], copy_notes: i === 7 ? ["옮기지 못한 파일 ".repeat(50_000)] : [], automation: i % 7 === 0 ? ["gone-rule", "daily-a", "daily-b"][i % 3] : null } : {});
+
+/** 실제 host의 표 크기: 끝난 알림과 끝난 예약(LIVE) */
+function seedLive(db, reservation) {
+  const inbox = db.prepare("INSERT INTO inbox(id,project,kind,subject,event,done,done_at,created_at,data) VALUES(?,'demo','thread-state',?,'new report',1,?,?,?)");
+  const now = Date.now();
+  for (let i = 0; i < 31_600; i++) {
+    const at = now - 3_600_000 - i * 1000;
+    const subject = `t-${pad(3000 + (i % ALL_THREADS))}`;
+    inbox.run(`old-${i}`, subject, at, at, JSON.stringify({ id: `old-${i}`, project: "demo", item_kind: "thread-state", subject, event: "new report", summary: `${subject}: 새 보고`, body: "본문 ".repeat(85), done: true, seen: true, created_at_ms: at, done_at_ms: at }));
+  }
+  const queue = db.prepare("INSERT INTO task_queue(project,task_id,data) VALUES('demo',?,?)");
+  for (let i = 0; i < 682; i++) queue.run(`old-${i}`, JSON.stringify({ ...reservation, task_id: `old-${i}`, state: i % 10 ? "finished" : "cancelled", after: undefined, after_all: undefined, thread: null, position: 1000 + i, reason: "resolve 완료 ".repeat(40) }));
+}
+
 function seed(db, dir, thread, task) {
   const now = Date.now();
   const reports = db.prepare("INSERT INTO library_reports(project,name,live,updated,to_user,title,sent_at,seen_at,from_thread) VALUES('demo',?,?,?,?,?,?,?,?)");
@@ -64,36 +89,43 @@ function seed(db, dir, thread, task) {
   const links = db.prepare("INSERT INTO library_links(id,project,thread,created,expires) VALUES(?,'demo',?,?,?)");
   const archives = db.prepare("INSERT INTO library_archives(project,name) VALUES('demo',?)");
   const done = db.prepare("INSERT INTO task_archive(project,task_id,data) VALUES('demo',?,?)");
-  let seq = 0;
+  // 원본을 만드는 동안 host가 이미 준 번호 뒤부터 쓴다
+  let seq = db.prepare("SELECT coalesce(max(seq),0) AS n FROM report_ids WHERE project='demo'").get().n;
   let copies = 0;
+  let pinned = 0;
+  const ended = (i) => {
+    const name = `t-${pad(3000 + i)}`;
+    threads.run(name, JSON.stringify({ ...thread, id: name, title: `이전 작업 ${i}`, status: "resolved", pane: null, launch: null, resolve_pending: null, park: null,
+      ...bulk(i), questions: [], work_dir: `${root}/work/demo/${name}`, cwd: `${root}/work/demo/${name}`, report_hash: `rev-${name}-${versionsOf(i) - 1}`, copy: "complete" }));
+  };
+  for (let i = THREADS; i < ALL_THREADS; i++) ended(i);
   for (let i = 0; i < REPORTS; i++) {
     const isThread = i < THREADS;
     const name = isThread ? `t-${pad(3000 + i)}` : `note-${pad(i)}`;
     const updated = now - (i + 1) * 60_000;
-    if (isThread) threads.run(name, JSON.stringify({ ...thread, id: name, title: `이전 작업 ${i}`, status: "resolved", pane: null, launch: null, resolve_pending: null, park: null,
-      questions: [], work_dir: `${root}/work/demo/${name}`, cwd: `${root}/work/demo/${name}`, report_hash: `rev-${name}-1`, copy: "complete" }));
+    if (isThread) ended(i);
     let previous = null;
-    for (let v = 0; v < (isThread ? 2 : 1); v++) {
+    for (let v = 0; v < versionsOf(i); v++) {
       const id = `r-${pad(++seq)}`;
       copy(dir, id, v, previous);
       if (isThread) fs.writeFileSync(`${dir}/threads/${id}.md`, `[완료] 이전 작업 ${i} 판 ${v}\n`);
       ids.run(seq, id, name, `rev-${name}-${v}`);
       reports.run(id, null, updated, 0, null, null, null, isThread ? name : null);
-      if (seq <= ARCHIVED * 7 && seq % 7 === 0) archives.run(id);
+      if (seq % 7 === 0 && pinned < ARCHIVED) { archives.run(id); pinned++; }
       previous = id;
       copies++;
     }
     copy(dir, name, "latest", null);
-    if (isThread) fs.writeFileSync(`${dir}/threads/${name}.md`, `[완료] 이전 작업 ${i} 판 1\n`);
+    if (isThread) fs.writeFileSync(`${dir}/threads/${name}.md`, `[완료] 이전 작업 ${i} 판 ${versionsOf(i) - 1}\n`);
     reports.run(name, null, updated, i % 10 === 0 ? 1 : 0, `보고 ${i}`, updated, updated + 1, isThread ? name : null);
     links.run(i.toString(16).padStart(16, "0"), name, updated, now + 30 * 86_400_000);
     copies++;
   }
   for (let i = 0; i < DONE_TASKS; i++) {
     const id = `done-${i}`;
-    const name = `note-${pad(THREADS + i)}`;
+    const name = LIVE ? `t-${pad(3000 + (i % THREADS))}` : `note-${pad(THREADS + i)}`;
     done.run(id, JSON.stringify({ task_id: id, task: { ...task, title: `끝난 일 ${i}`, thread: `t-${pad(3000 + i)}` }, reason: "병합", report: null, completed_ms: now - i * 60_000,
-      body: `- [x] 끝난 일 ${i} · t-${pad(3000 + i)}\n  ${i % 20 === 0 ? `[자료](library/${name}/index.html)` : "메모 ".repeat(40)}\n`, restored: false, committed: true, removed_sha256: "", history: [] }));
+      body: `- [x] 끝난 일 ${i} · t-${pad(3000 + i)}\n  ${i % 20 === 0 ? `[자료](library/${name}/index.html)` : "메모 ".repeat(LIVE ? 2200 : 40)}\n`, restored: false, committed: true, removed_sha256: "", history: [] }));
   }
   return copies;
 }
@@ -114,12 +146,24 @@ function countCalls() {
   };
 }
 
+/** 계측판 실행 파일이면(AAA_METER_OUT) 자리마다 부른 수·행·바이트·시간 */
+const meter = () => {
+  const rows = new Map();
+  const file = process.env.AAA_METER_OUT;
+  if (file && fs.existsSync(file)) for (const line of fs.readFileSync(file, "utf8").split("\n").filter(Boolean)) {
+    const [key, ...n] = line.split("\t");
+    rows.set(key, n.map(Number));
+  }
+  return rows;
+};
+
 /** 한 구간: CLI 표본을 끊임없이 모으고(셋이 차례로), `publish`면 1초마다 새 보고를 올린다 */
 async function measure(label, secs, { publish = false, pages = [], probes = 3 } = {}) {
   const pid = procs.get("host").pid;
   for (const page of pages) await page.evaluate(() => { window.__calls.length = 0; });
   const until = performance.now() + secs * 1000;
   const cpu = cpuSeconds(pid);
+  const counted = meter();
   const at = performance.now();
   const cli = [];
   let failed = 0;
@@ -165,8 +209,9 @@ async function measure(label, secs, { publish = false, pages = [], probes = 3 } 
   for (const page of pages) for (const c of await page.evaluate(() => window.__calls)) (web[c.op] ??= []).push(c.ms ?? Infinity);
   const result = { label, secs: Math.round(wall), cli_ms: summary(cli), publish_ms: summary(uploads), prune_ms: summary(prunes), failed,
     host_cpu_percent: Math.round(((cpuSeconds(pid) - cpu) / wall) * 100), host_rss_mb: rssMb(pid), load: os.loadavg().map((n) => Math.round(n)),
+    meter: Object.fromEntries([...meter()].map(([k, n]) => [k, n.map((v, i) => Math.round((v - (counted.get(k)?.[i] ?? 0)) * 60 / wall))]).filter(([, n]) => n[0] > 0)),
     web: Object.fromEntries(Object.entries(web).map(([op, xs]) => [op, { ...summary(xs.filter(Number.isFinite)), unanswered: xs.filter((x) => !Number.isFinite(x)).length }])) };
-  console.log(`load ${JSON.stringify(result)}`);
+  console.log(`load ${JSON.stringify({ ...result, meter: undefined })}`);
   return result;
 }
 
@@ -184,6 +229,47 @@ async function answers(page, out) {
   fs.writeFileSync(out, `${JSON.stringify(steady(result), null, 1)}\n`);
 }
 
+/** CLI 답의 크기. 한 답이 frame 상한(1MiB)을 넘으면 host가 too_large로 답한다 */
+function sizes() {
+  const commands = ["library list", "library archive note-0525", "library archive note-0525 --remove", "library prune --dry-run", "library prune --dry-run --older-than 1",
+    "task list", "task queue", "task archive", "task log", "thread list", "thread list --open", "thread show t-3007", "question list", "events", "inbox list --all --peek", "automation list",
+    "automation runs daily-a", "project list", "project show demo", "pane list", "machine list", "web devices", "status", "context demo", "search 이전"];
+  return commands.map((command) => {
+    let text = "", error = null;
+    try { text = execFileSync(AA, ["--json", ...command.split(" ")], { env, encoding: "utf8", maxBuffer: 256 << 20, stdio: ["ignore", "pipe", "pipe"] }); }
+    catch (e) { text = String(e.stdout ?? ""); error = `${e.stderr || e.stdout}`.trim().slice(0, 200); }
+    console.log(`size ${command}\t${Buffer.byteLength(text)}${error ? `\t실패 ${error}` : ""}`);
+    return { command, bytes: Buffer.byteLength(text), error };
+  });
+}
+
+const working = [];
+/** 열린 thread, 앞 할 일을 기다리는 예약, 자동화 규칙(LIVE) */
+async function live(dir) {
+  fs.mkdirSync(`${dir}/automations`, { recursive: true });
+  const rule = (name, action) => fs.writeFileSync(`${dir}/automations/${name}.toml`, `schema = 2\ntitle = "${name}"\nenabled = true\n[trigger]\nkind = "schedule"\nevery = "24h"\n[action]\n${action}\n`);
+  for (const name of ["daily-a", "daily-b", "daily-c"]) rule(name, `kind = "thread"\ntitle = "${name}"\ntext = "점검"\nprofiles = ["fake"]`);
+  for (const name of ["notice-a", "notice-b", "notice-c", "notice-d", "notice-e"]) rule(name, `kind = "notice"\ntext = "점검 안내"`);
+  aaa("project", "set", "demo", "thread_profile", "fake");
+  aaa("machine", "workspaces", "labA", "--allow", "작업 폴더");
+  aaa("machine", "max-threads", "labA", "20");
+  for (let i = 0; i < OPEN_THREADS; i++)
+    working.push(aaa("thread", "start", "demo", "--title", `일하는 중 ${i}`, "--machine", "labA", "--profile", "fake", "--kind", "dir", "--task-file", `${root}/load-task.md`));
+  aaa("task", "add", "앞 할 일");
+  const first = aaa("task", "list").tasks.at(-1);
+  for (let i = 0; i < 16; i++) aaa("task", "add", `기다리는 일 ${i}`, "--repo", "작업 폴더", "--note", "완료 범위: 측정");
+  for (const t of aaa("task", "list").tasks.filter((t) => t.title.startsWith("기다리는 일"))) aaa("task", "reserve", t.short_id, "--after", first.short_id);
+}
+
+/** 열린 thread마다 EVENT_SECS초에 한 번 진행을 보고한다. 자기 pane 안에서 돌아 CLI 표본과 섞이지 않는다 */
+function startWork() {
+  working.forEach((t, i) => {
+    const script = `${root}/work-${i}.sh`;
+    fs.writeFileSync(script, `n=0\nsleep ${(i * EVENT_SECS / working.length).toFixed(2)}\nwhile [ ! -e ${root}/work-stop ]; do n=$((n+5)); "${AA}" report --percent $((n%100)) --activity "작업 $n" >/dev/null 2>&1; sleep ${EVENT_SECS}; done\n`);
+    aaa("pane", "run", t.pane, `post-probe ${script}`);
+  });
+}
+
 export default async function () {
   const result = { at: new Date().toISOString(), version: execFileSync(AA, ["--version"], { encoding: "utf8" }).trim(), reports: REPORTS, screens: SCREENS, archived: ARCHIVED, phases: [] };
   await step("보고서 자료", async () => {
@@ -194,9 +280,11 @@ export default async function () {
     const t = aaa("thread", "start", "demo", "--title", "원본", "--machine", "labA", "--profile", "fake", "--kind", "dir", "--task-file", `${root}/load-task.md`);
     const dir = `${root}/projects/demo`;
     fs.mkdirSync(`${dir}/library`, { recursive: true });
+    if (LIVE) await live(dir);
     await seedHost((db) => {
       const thread = JSON.parse(db.prepare("SELECT data FROM threads WHERE id=?").get(t.id).data);
       result.copies = seed(db, dir, thread, task);
+      if (LIVE) seedLive(db, JSON.parse(db.prepare("SELECT data FROM task_queue LIMIT 1").get().data));
     });
   }, { always: true });
   const save = () => fs.writeFileSync(OUT, `${JSON.stringify(result, null, 2)}\n`);
@@ -213,10 +301,18 @@ export default async function () {
   result.phases.push(await measure("화면 열림", Math.min(10, SECS), { pages }));
   if (process.env.AAA_LOAD_ANSWERS) await answers(pages[0], process.env.AAA_LOAD_ANSWERS);
   // CLI 표본 없이 host가 스스로 쓰는 CPU
-  result.phases.push(await measure("화면 열림, 요청 없음", Math.min(10, SECS), { pages, probes: 0 }));
+  result.phases.push(await measure("화면 열림, 요청 없음", LIVE ? SECS : Math.min(10, SECS), { pages, probes: 0 }));
   save();
+  if (LIVE) {
+    startWork();
+    await sleep(2000); // fixed wait: 진행 보고가 고르게 퍼질 때까지다
+    result.phases.push(await measure("화면 열림, thread 일하는 중, 요청 없음", SECS, { pages, probes: 0 }));
+    save();
+  }
   result.phases.push(await measure("화면 열림, 1초마다 새 보고", SECS, { publish: true, pages }));
   save();
+  if (LIVE) fs.writeFileSync(`${root}/work-stop`, "");
+  if (process.env.AAA_LOAD_SIZES) { result.sizes = sizes(); save(); }
   const ask = (op) => pages[0].evaluate(async (op) => (await (await fetch("/api/v1/call", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ op }) })).json()).ok, op);
   result.usage = await ask("library_usage");
   save();

@@ -64,7 +64,7 @@ impl Host {
             versions.push((r.project.clone(), id));
         }
         self.db.library_archive_set(&versions, archived).map_err(internal)?;
-        for (project, id) in versions {
+        for (project, id) in &versions {
             self.db.audit(
                 actor,
                 if archived { "library_archive" } else { "library_unarchive" },
@@ -73,7 +73,17 @@ impl Host {
         }
         drop(lock);
         self.reports_bump();
-        Ok(FrontResponse::LibraryReports { reports: self.library_reports(None, true)? })
+        // 바뀐 보고서만 답한다. 전체 목록은 보고서가 수천이면 CLI 응답 상한을 넘어, 보관하고도 실패로 끝난다(t-3504).
+        // 보관한 판은 r 번호의 행이 따로 생기고, 풀면 그 행이 없어진다. 최신 이름의 행은 남아 있으면 함께 싣는다.
+        let mut changed: std::collections::BTreeSet<(String, String)> = versions.into_iter().collect();
+        changed.extend(reports.iter().map(|r| (r.project.clone(), r.name.clone())));
+        let projects: std::collections::BTreeSet<_> = changed.iter().map(|(p, _)| p.clone()).collect();
+        let mut rows = Vec::new();
+        for project in projects {
+            rows.extend(self.library_reports(Some(&project), true)?);
+        }
+        rows.retain(|r| changed.contains(&(r.project.clone(), r.name.clone())));
+        Ok(FrontResponse::LibraryReports { reports: rows })
     }
 
     pub(crate) fn complete_thread_report(

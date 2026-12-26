@@ -418,17 +418,8 @@ impl Host {
             return;
         };
         let pending: Vec<ThreadRec> = self
-            .db
-            .threads(Some(project))
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|j| {
-                serde_json::from_str::<ThreadRec>(j)
-                    .inspect_err(|error| {
-                        aaa_common::diagnostic::observe(error, "선택 자료를 읽지 못해 기존 fallback을 쓴다")
-                    })
-                    .ok()
-            })
+            .unfinished_recs(Some(project))
+            .into_iter()
             .filter(|r| r.status == ThreadStatus::Open && r.park.as_ref().is_some_and(|p| p.parked_at_ms.is_none()))
             .filter(|r| {
                 self.live_conn(&r.machine_id)

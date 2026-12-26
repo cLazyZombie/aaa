@@ -21,19 +21,7 @@ pub(crate) fn should_rest(r: &ThreadRec, agent: Option<&aaa_proto::AgentStatus>,
 
 impl Host {
     fn chat_threads(&self, project: &str) -> Vec<ThreadRec> {
-        self.db
-            .threads(Some(project))
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|j| {
-                serde_json::from_str::<ThreadRec>(j)
-                    .inspect_err(|error| {
-                        aaa_common::diagnostic::observe(error, "선택 자료를 읽지 못해 기존 fallback을 쓴다")
-                    })
-                    .ok()
-            })
-            .filter(ThreadRec::chat_only)
-            .collect()
+        self.unfinished_recs(Some(project)).into_iter().filter(ThreadRec::chat_only).collect()
     }
 
     /// ticker: 이야기가 없는 대화 전용 thread(기획 대화)를 조용히 보류한다(결정 20). thread 기록은 한 번만 읽는다

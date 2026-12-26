@@ -2,6 +2,20 @@
 
 use super::*;
 
+/// 끝나지 않은 thread: resolve했어도 정리 의도(`resolve_pending`)가 남았으면 자리를 쥔 채다(`ThreadRec::holds_slot`).
+/// 읽을 수 없는 기록도 넣어, 기록 하나라도 깨지면 멈추는 판정이 이를 놓치지 않게 한다.
+/// `threads_unfinished` 색인이 이 글자 그대로의 조건을 쓴다. 고치면 색인 이름도 바꾼다(옛 색인은 조건이 달라 쓰이지 않는다).
+pub(super) const UNFINISHED: &str = "CASE WHEN json_valid(data) THEN json_extract(data, '$.status') IS NOT 'resolved'
+     OR json_extract(data, '$.resolve_pending') IS NOT NULL ELSE 1 END";
+
+pub(super) fn unfinished_rows(c: &Connection, project: Option<&str>) -> Result<Vec<String>> {
+    let mut st = c.prepare_cached(&format!(
+        "SELECT data FROM threads WHERE (?1 IS NULL OR project=?1) AND {UNFINISHED}
+         ORDER BY project, CAST(SUBSTR(id, 3) AS INTEGER)"
+    ))?;
+    Ok(st.query_map([project], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?)
+}
+
 impl Db {
     // ───────────── thread·흐름 사건(M1-3) ─────────────
 
@@ -121,17 +135,10 @@ impl Db {
         Ok(rows)
     }
 
-    /// 끝나지 않은 thread만(할 일 보드·coordinator 요약). 「끝남」 판정(`ThreadGroup::Resolved`)과 같은 칸을 기록 JSON에서
-    /// 본다: resolve했어도 정리 의도(`resolve_pending`)가 남은 thread는 아직 끝나지 않았다. 끝난 thread 전문은 읽지 않는다.
-    pub(crate) fn threads_unfinished(&self, project: &str) -> Result<Vec<String>> {
-        let c = self.conn.lock().unwrap();
-        let mut st = c.prepare_cached(
-            "SELECT data FROM threads WHERE project=?1
-               AND (NOT json_valid(data) OR json_extract(data, '$.status') IS NOT 'resolved'
-                    OR json_extract(data, '$.resolve_pending') IS NOT NULL)
-             ORDER BY project, CAST(SUBSTR(id, 3) AS INTEGER)",
-        )?;
-        Ok(st.query_map([project], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?)
+    /// 끝나지 않은 thread만. `project`가 없으면 전부. 차례는 `threads`와 같다. 끝난 thread는 수천이고 열린 것은 수십이라, ticker와
+    /// 요청마다 도는 판정은 전체 대신 이것을 읽는다(t-3504).
+    pub(crate) fn threads_unfinished(&self, project: Option<&str>) -> Result<Vec<String>> {
+        unfinished_rows(&self.conn.lock().unwrap(), project)
     }
 
     /// 호출자 확인에서 다른 pane의 저장 기록을 읽지 않는다. 같은 pane에 붙은 후보의 순서는 threads와 같다.

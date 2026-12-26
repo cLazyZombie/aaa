@@ -780,7 +780,7 @@ impl Host {
 
     /// pane 연결 여부와 무관하게 프로젝트 원장에서 열린 일반 작업만 센다.
     fn automation_open_threads(&self, project: &str) -> Result<usize, ErrorBody> {
-        let rows = self.db.threads(Some(project)).map_err(internal)?;
+        let rows = self.db.threads_unfinished(Some(project)).map_err(internal)?;
         let records = rows
             .into_iter()
             .map(|row| serde_json::from_str::<crate::orch::ThreadRec>(&row))

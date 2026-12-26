@@ -250,6 +250,8 @@ aaa library archive r-0001 --remove
 aaa library prune --dry-run
 ```
 
+보관 명령은 바뀐 보고서만 답한다. `library list`와 `library prune --dry-run`은 CLI 응답 상한(1MiB)을 넘을 수 있어 같은 판의 JSON 페이지로 나눠 받는다(FRONT_API 1.215, t-3504).
+
 용량·정리 후보는 실제 host library 폴더의 파일과 보존 판 본문을 센다. 판끼리 하드링크로 나눈 파일은 한 번만 센다.
 정리 후보의 크기는 그 사본을 지울 때 실제로 풀리는 바이트다(나눈 파일은 마지막 사본을 지울 때 센다). 보고서 목록의 판 이력 크기는 manifest 합계라 나눈 파일도 판마다 센다. manifest에서 빠진 잔여 파일·종료 thread의 잔여 폴더도 포함한다.
 실시간 등록의 외부 원본·symlink 대상은 세지 않는다. 수집 중 숨은 임시 폴더는 용량에 포함하되 자동 삭제하지 않는다.

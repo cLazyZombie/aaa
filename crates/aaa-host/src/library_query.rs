@@ -1,12 +1,14 @@
 //! 보고서 목록·용량처럼 파일과 원장을 많이 읽는 요청의 자리(t-3499).
 //! async 일꾼에서 돌리거나 std 잠금을 기다리면 그 일꾼에 줄 선 다른 요청까지 멈춘다. 그래서 blocking 자리에서 돌리고,
 //! 같은 때 온 같은 요청은 한 번만 셈해 나눠 갖는다.
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::future::Future;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
-use aaa_proto::{ErrorBody, FrontResponse, LibraryReport};
+use aaa_proto::{ErrorBody, ErrorCode, FrontResponse, JsonPageQuery, LibraryReport};
 
-use crate::{Host, orch::internal};
+use crate::{Host, err, front, orch::internal};
 
 type Reports = Result<Arc<Vec<LibraryReport>>, ErrorBody>;
 
@@ -15,7 +17,20 @@ pub(crate) struct Queries {
     usage: Shared<Result<FrontResponse, ErrorBody>>,
     /// 공유 링크를 뺀 목록과 넣은 목록
     reports: [Shared<Reports>; 2],
+    /// 이어 읽는 중인 긴 답(오래된 것부터)
+    pages: Mutex<VecDeque<Pages>>,
 }
+
+/// 첫 페이지를 낸 판. 보고서는 수시로 바뀌므로 페이지마다 다시 셈하면 판이 달라져 끝까지 읽지 못한다.
+struct Pages {
+    revision: String,
+    json: Arc<str>,
+    /// 공유 링크를 볼 수 있는 연결에 낸 답인가. 다른 권한의 연결은 이어 읽지 못한다.
+    reveal: bool,
+}
+
+/// 끊긴 읽기가 남긴 답은 이만큼까지만 붙든다.
+const PAGED_ANSWERS: usize = 4;
 
 /// 동시에 하나만 셈한다. 내가 온 뒤에 시작한 셈만 받아, 방금 한 지우기·보관이 빠진 답을 받지 않는다.
 /// 셈하던 요청이 끊겨도 자리는 셈이 끝날 때까지 셈이 쥔다. 끊고 다시 묻기를 되풀이해도 셈이 겹치지 않는다.
@@ -116,6 +131,41 @@ impl Host {
             Arc::unwrap_or_clone(shared)
         };
         Ok(FrontResponse::LibraryReports { reports })
+    }
+
+    /// `page`가 있으면 답을 JSON 페이지로 나눈다. CLI 응답은 한 frame을 넘지 못하는데 보고서 목록은 끝없이 는다(t-3504).
+    pub(crate) async fn library_paged(
+        &self,
+        page: Option<JsonPageQuery>,
+        reveal: bool,
+        label: &'static str,
+        answer: impl Future<Output = Result<FrontResponse, ErrorBody>>,
+    ) -> Result<FrontResponse, ErrorBody> {
+        let Some(page) = page else { return answer.await };
+        if let Some(cursor) = page.cursor.as_deref() {
+            let revision = cursor.split_once(':').map_or("", |(revision, _)| revision);
+            let mut pages = self.library_queries.pages.lock().unwrap();
+            let Some(at) = pages.iter().position(|p| p.reveal == reveal && p.revision == revision) else {
+                return Err(err(ErrorCode::Conflict, format!("{label}의 이어 읽던 판이 없다. 첫 페이지부터 읽는다")));
+            };
+            let (json, next) = front::json_page_of(&pages[at].json, revision, Some(cursor), label)?;
+            if next.is_none() {
+                pages.remove(at);
+            }
+            return Ok(FrontResponse::JsonPage { json, next });
+        }
+        let answer = answer.await?;
+        let (whole, revision) =
+            tokio::task::spawn_blocking(move || front::page_json(&answer, label)).await.map_err(internal)??;
+        let (json, next) = front::json_page_of(&whole, &revision, None, label)?;
+        if next.is_some() {
+            let mut pages = self.library_queries.pages.lock().unwrap();
+            if pages.len() == PAGED_ANSWERS {
+                pages.pop_front();
+            }
+            pages.push_back(Pages { revision, json: whole.into(), reveal });
+        }
+        Ok(FrontResponse::JsonPage { json, next })
     }
 }
 

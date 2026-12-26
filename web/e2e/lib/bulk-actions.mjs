@@ -221,7 +221,16 @@ export function seedReports(db, amount, prefix, old = false, versions = false, {
 export async function reportScenario(engine, label, width) {
   console.log(`bulk ${label} ${width}`);
   const total = 601; // host 한도 500개를 넘는다.
-  await seedHost(db => seedReports(db, total, "batch", false, true, { manifest: false }));
+  // 필요: 목록이 한 답의 상한(1MiB)을 넘어도 CLI가 목록을 끝까지 받고, 보관·해제를 하고도 실패로 끝나지 않는다(t-3504).
+  await seedHost(db => { seedReports(db, total, "batch", false, true, { manifest: false }); db.prepare("UPDATE library_reports SET title=?").run("긴 제목 ".repeat(200)); });
+  const listed = aaa("library", "list");
+  assert.ok(JSON.stringify(listed).length > 1 << 20, "목록이 상한을 넘는 자료다");
+  assert.equal(listed.reports.length, total);
+  const pin = listed.reports[0];
+  const rows = (answer) => answer.reports.map((r) => [r.name, r.archived]).sort();
+  assert.deepEqual(rows(aaa("library", "archive", pin.name)), [[pin.name, false], [pin.report_id, true]]);
+  assert.deepEqual(rows(aaa("library", "archive", pin.name, "--remove")), [[pin.name, false]]);
+  await seedHost(db => db.exec("UPDATE library_reports SET title=name"));
   const db = new DatabaseSync(`${root}/s/host/host.db`, { readOnly: true });
   // 마이그레이션이 별도 사본을 만들지 않게 manifest는 host 재연결 뒤 둔다.
   for (const { name } of db.prepare("SELECT name FROM library_reports WHERE project='demo'").all())

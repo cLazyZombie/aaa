@@ -659,6 +659,92 @@ async fn archive_validates_batch_permissions_and_invalidates_prune_preview() {
     assert!(lab.h.library_prune_preview(None, Some(1), u64::MAX).unwrap().candidates.iter().any(|c| c.name == first));
 }
 
+// 필요: 보고서가 수천이어도 보관 명령의 답이 상한을 넘지 않는다. 답은 바뀐 보고서만 싣고, 값은 목록이 보이는 것과 같다.
+#[test]
+fn archive_answers_only_the_changed_reports() {
+    let lab = Lab::new();
+    let first = lab.publish("week", "first", false);
+    lab.publish("other", "other", false);
+    let named = |name: &str| vec![LibraryRef { project: "demo".into(), name: name.into() }];
+    let answer = |refs: &[LibraryRef], archived: bool| {
+        let FrontResponse::LibraryReports { reports } = lab.h.library_archive(refs, archived, "test").unwrap() else {
+            panic!("보관 답의 종류가 다르다")
+        };
+        let listed = lab.h.library_reports(None, true).unwrap();
+        for row in &reports {
+            let same = listed.iter().find(|r| r.name == row.name).unwrap();
+            assert_eq!(serde_json::to_value(row).unwrap(), serde_json::to_value(same).unwrap());
+        }
+        reports.into_iter().map(|r| (r.name, r.archived)).collect::<std::collections::BTreeSet<_>>()
+    };
+    let (week, version) = (("week".to_string(), false), (first.clone(), true));
+    assert_eq!(answer(&named("week"), true), [week.clone(), version.clone()].into());
+    assert_eq!(answer(&named(&first), true), [version].into(), "판 번호로 보관하면 그 판만 답한다");
+    assert_eq!(answer(&named("week"), false), [week].into(), "풀면 판의 행은 없어진다");
+    assert!(answer(&named(&first), false).is_empty());
+}
+
+// 필요: 보고서가 늘어도 CLI가 목록을 끝까지 받는다. 받는 동안 새 보고가 올라와도 첫 페이지를 낸 판 그대로 이어진다.
+#[tokio::test]
+async fn long_library_lists_are_read_in_pages_of_one_version() {
+    let lab = Lab::new();
+    lab.publish("week", "first", false);
+    let row = lab.h.library_reports(None, true).unwrap().remove(0);
+    let reports: Vec<_> = (0..4000)
+        .map(|n| aaa_proto::LibraryReport {
+            name: format!("week-{n}"),
+            title: Some("\"긴\" 제목 ".repeat(20)),
+            ..row.clone()
+        })
+        .collect();
+    let whole = FrontResponse::LibraryReports { reports };
+    assert!(serde_json::to_vec(&whole).unwrap().len() > aaa_proto::MAX_FRAME);
+    let page = |cursor: Option<String>, reveal: bool| {
+        let answer = whole.clone();
+        let first = cursor.is_none();
+        lab.h.library_paged(Some(aaa_proto::JsonPageQuery { cursor }), reveal, "보고서 목록", async move {
+            assert!(first, "이어지는 페이지는 다시 셈하지 않는다");
+            Ok(answer)
+        })
+    };
+    let (mut text, mut cursor, mut pages) = (String::new(), None, 0);
+    loop {
+        let FrontResponse::JsonPage { json, next } = page(cursor.take(), true).await.unwrap() else { panic!() };
+        let frame =
+            crate::front::res_frame("1".into(), Ok(FrontResponse::JsonPage { json: json.clone(), next: next.clone() }));
+        assert!(String::from_utf8(frame).unwrap().contains("json_page"), "페이지가 상한을 넘었다");
+        text.push_str(&json);
+        pages += 1;
+        let Some(next) = next else { break };
+        assert_eq!(
+            page(Some(next.clone()), false).await.unwrap_err().code,
+            aaa_proto::ErrorCode::Conflict,
+            "다른 권한"
+        );
+        cursor = Some(next);
+    }
+    assert!(pages > 2);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap(), serde_json::to_value(&whole).unwrap());
+    // 버려진 읽기는 오래된 것부터 밀려나고, 그 커서는 첫 페이지부터 다시 읽으라고 답한다
+    let mut cursors = Vec::new();
+    for n in 0..5 {
+        let reports = vec![aaa_proto::LibraryReport { title: Some(format!("{n}").repeat(1 << 20)), ..row.clone() }];
+        let FrontResponse::JsonPage { next, .. } = lab
+            .h
+            .library_paged(Some(aaa_proto::JsonPageQuery { cursor: None }), true, "보고서 목록", async {
+                Ok(FrontResponse::LibraryReports { reports })
+            })
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        cursors.push(next.unwrap());
+    }
+    assert_eq!(page(Some(cursors[0].clone()), true).await.unwrap_err().code, aaa_proto::ErrorCode::Conflict);
+    page(Some(cursors[1].clone()), true).await.unwrap();
+}
+
 #[test]
 fn actual_inventory_includes_unlisted_and_orphan_bytes_without_following_symlinks() {
     let lab = Lab::new();

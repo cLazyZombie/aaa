@@ -1912,7 +1912,15 @@ from_thread?: string, } | { "op": "library_archive", reports: Array<LibraryRef>,
 /**
  * 0.2의 t- 이름을 새 thread id와 구분해 가져올 때 쓴다.
  */
-prefix: string, } | { "op": "library_prune", project: string | null, older_than_days: number, } | { "op": "library_compact", project: string | null, dry_run: boolean, } | { "op": "library_restore", project?: string, source: string, dry_run: boolean, } | { "op": "library_prune_preview", project: string | null, older_than_days: number | null, } | { "op": "library_rotate" } | { "op": "library_upload_publish", project?: string, upload: string, name: string, files: number, to_user: boolean, title?: string, } | { "op": "record_search", query: RecordSearchQuery, } | { "op": "record_open", project: string, key: string, offset?: number, } | { "op": "library_reports", project: string | null, } | { "op": "library_read", project?: string, name: string, path: string, offset: number, } | { "op": "library_open", project?: string, name: string, } | { "op": "library_resolve", project?: string, cap: string, } | { "op": "voice" } | { "op": "voice_set", on: boolean,
+prefix: string, } | { "op": "library_prune", project: string | null, older_than_days: number, } | { "op": "library_compact", project: string | null, dry_run: boolean, } | { "op": "library_restore", project?: string, source: string, dry_run: boolean, } | { "op": "library_prune_preview", project: string | null, older_than_days: number | null,
+/**
+ * FRONT_API 1.215. 목록 전체를 같은 판의 JSON 페이지로 받는다. 옛 host는 모르고 한 답으로 보낸다.
+ */
+page?: JsonPageQuery, } | { "op": "library_rotate" } | { "op": "library_upload_publish", project?: string, upload: string, name: string, files: number, to_user: boolean, title?: string, } | { "op": "record_search", query: RecordSearchQuery, } | { "op": "record_open", project: string, key: string, offset?: number, } | { "op": "library_reports", project: string | null,
+/**
+ * FRONT_API 1.215. 목록 전체를 같은 판의 JSON 페이지로 받는다. 옛 host는 모르고 한 답으로 보낸다.
+ */
+page?: JsonPageQuery, } | { "op": "library_read", project?: string, name: string, path: string, offset: number, } | { "op": "library_open", project?: string, name: string, } | { "op": "library_resolve", project?: string, cap: string, } | { "op": "voice" } | { "op": "voice_set", on: boolean,
 /**
  * 켜진 채 토큰을 새로 만든다
  */

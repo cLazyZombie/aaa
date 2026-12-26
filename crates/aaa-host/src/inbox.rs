@@ -817,8 +817,13 @@ impl Host {
     }
 
     pub(crate) fn open_threads(&self, project: &str) -> Vec<ThreadRec> {
+        self.unfinished_recs(Some(project)).into_iter().filter(|r| r.status == ThreadStatus::Open).collect()
+    }
+
+    /// 끝나지 않은 thread 기록(`project`가 없으면 전부). 읽을 수 없는 기록은 진단만 남기고 뺀다.
+    pub(crate) fn unfinished_recs(&self, project: Option<&str>) -> Vec<ThreadRec> {
         self.db
-            .threads(Some(project))
+            .threads_unfinished(project)
             .unwrap_or_default()
             .iter()
             .filter_map(|j| {
@@ -828,7 +833,6 @@ impl Host {
                     })
                     .ok()
             })
-            .filter(|r| r.status == ThreadStatus::Open)
             .collect()
     }
 

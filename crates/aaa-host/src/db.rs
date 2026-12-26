@@ -46,6 +46,8 @@ mod report_ids;
 mod short_ids_tests;
 mod task_ids;
 mod task_queue;
+#[cfg(test)]
+mod unfinished_tests;
 mod voice;
 mod web_publication;
 mod workspace_metrics;

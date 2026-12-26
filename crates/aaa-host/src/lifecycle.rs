@@ -158,19 +158,7 @@ impl Host {
     }
 
     fn open_recs(&self, project: &str) -> Vec<ThreadRec> {
-        self.db
-            .threads(Some(project))
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|j| {
-                serde_json::from_str::<ThreadRec>(j)
-                    .inspect_err(|error| {
-                        aaa_common::diagnostic::observe(error, "선택 자료를 읽지 못해 기존 fallback을 쓴다")
-                    })
-                    .ok()
-            })
-            .filter(|r| r.status != ThreadStatus::Resolved)
-            .collect()
+        self.unfinished_recs(Some(project)).into_iter().filter(|r| r.status != ThreadStatus::Resolved).collect()
     }
 
     /// 그 프로젝트에서 살아 있는 pane: 폴더를 cwd로 쓰는 host 머신 pane(coordinator)과 끝나지 않은 thread pane(참고 `alive_panes`)

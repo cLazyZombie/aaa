@@ -1370,6 +1370,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
             )
         }
         Cmd::Library { cmd: LibraryCmd::Cat { name, path } } => library_cat(json, name, path),
+        // 보고서 수만큼 느는 답은 나눠 받는다
+        Cmd::Library { cmd: LibraryCmd::List { project } } => paged_front(json, "보고서 목록", |page| {
+            FrontRequest::LibraryReports { project: project.clone(), page }
+        }),
+        Cmd::Library { cmd: LibraryCmd::Prune { older_than, project, dry_run: true } } => {
+            paged_front(json, "정리 미리 보기", |page| FrontRequest::LibraryPrunePreview {
+                project: project.clone(),
+                older_than_days: older_than,
+                page,
+            })
+        }
         Cmd::Library { cmd } => front(
             json,
             match cmd {
@@ -1387,9 +1398,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
                         archived: !remove,
                     }
                 }
-                LibraryCmd::Cat { .. } => unreachable!(),
+                LibraryCmd::Cat { .. } | LibraryCmd::List { .. } => unreachable!(),
                 LibraryCmd::Show { name } => FrontRequest::LibraryOpen { project: project_or_here(None)?, name },
-                LibraryCmd::List { project } => FrontRequest::LibraryReports { project },
                 LibraryCmd::Publish { source, project, name, live, to_user, title, from_thread } => {
                     FrontRequest::LibraryPublish {
                         source: absolute_source(&source)?,
@@ -1412,16 +1422,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     project: project_or_here(project)?,
                     prefix,
                 },
-                LibraryCmd::Prune { older_than, project, dry_run } => {
-                    if dry_run {
-                        FrontRequest::LibraryPrunePreview { project, older_than_days: older_than }
-                    } else {
-                        FrontRequest::LibraryPrune {
-                            project,
-                            older_than_days: older_than.context("--older-than이 필요하다")?,
-                        }
-                    }
-                }
+                LibraryCmd::Prune { older_than, project, .. } => FrontRequest::LibraryPrune {
+                    project,
+                    older_than_days: older_than.context("--older-than이 필요하다")?,
+                },
                 LibraryCmd::Compact { project, dry_run } => FrontRequest::LibraryCompact { project, dry_run },
                 LibraryCmd::Restore { source, project, dry_run } => FrontRequest::LibraryRestore {
                     source: absolute_source(&source)?,
