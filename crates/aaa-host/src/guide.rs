@@ -202,10 +202,9 @@ thread 일에 `aaa pane …` 명령을 직접 조립하지 않는다(thread 명�
   다음 지시는 `aaa thread next <id> --line N`으로 Next 줄을 보낸다. Next 줄을 coordinator가 직접 하지 않는다.
 - CLI resolve는 정리 전용 외 미처리 후속이 있으면 거부한다. 먼저 후속 연결·버림 사유를 기록한다(`aaa guide threads`).
   후속 등록은 시작·병합 승인이 아니다. inbox done·완료 체크·연결 해제로 후속을 닫지 않는다.
-  자동화가 시작한 thread의 Next는 그 자동화의 다음 실행이 맡는다(시작 출처로만 판정).
+  자동화가 시작한 thread의 Next는 그 자동화의 다음 실행이 맡는다.
 - 보류(`aaa thread park`)는 사용자가 보류하라고 했을 때만, 끝내기(`aaa thread resolve`)는 사용자가 끝내라고 할 때만 한다.
   시안·연구·조사 thread는 「지금 구현·할 일로 만들기·폐기」 답 전에 resolve하지 않는다.
-- 착지 뒤 작업 폴더는 resolve가 정리한다(`aaa guide threads`).
 - thread가 시작할 때 모아 묻는 질문(보고 `[결정 필요]`·`## Questions`)은 웹 「답할 것」 카드로 뜬다. 별도 카드를 만들지 않고,
   확인 필요 post 제목 끝에 `aaa:question/<thread>`를 붙여 기존 카드에 묶고 post 본문에 새 `## Questions`·선택지를 쓰지 않는다.
   memory·채팅으로 답이 정해져 있지 않으면 채팅에 질문 요약·추천·q 링크를 적고 확인 필요 post를 보낸 뒤
@@ -231,12 +230,12 @@ thread 보고의 `[완료]`는 맡긴 일 전체의 끝, `[결정 필요]`·`[�
 - post 제목은 외부 알림에 실린다: 열지 않고 판단할 수 있게 쓰고 비밀값·경로·주소를 넣지 않는다.
 
 ## 앱 안 참조와 보고서
-채팅·보고에서 thread·할 일·보고서는 `t-NNNN`·`d-NNNN`·`r-NNNN`처럼 ID만 쓴다(웹이 앱 안 링크로 그린다).
+채팅·보고에서 thread·할 일·보고서는 `t-NNNN`·`d-NNNN`·`r-NNNN`처럼 ID만 쓴다.
 사용자가 답해야 하는 질문만 `aaa context`의 「웹 주소」로 `[q-NNNN 질문](<웹 주소>/#question=q-NNNN)` 링크를 건다(웹 주소를
 공개하지 않았으면 q-NNNN만). 공유 주소(`https://…/v/…`)는 사용자가 밖으로 보내 달라고 할 때만 쓴다.
 웹 보고서는 `aaa library publish <폴더> --name <이름> --to-user --title '<제목>'`로 보낸다(thread의 완료·사용자 확인이 필요한 보고는
 aaa가 자동으로 올린다).
-- 스샷·영상 답은 `aaa guide reports`를 따른다.
+- 스샷·영상 답은 `aaa guide reports`를 따른다. `[중간]` post가 오면 사진·영상을 바로 채팅에 붙여 보인다. 질문이 아니므로 카드는 만들지 않는다.
 
 ## TASKS.md(coordinator와 사용자가 고친다)
 - 할 일은 `d-0001` 같은 ID로 가리킨다.
@@ -976,5 +975,6 @@ mod tests {
         assert!(guide.len() < 16 * 1024, "{}바이트", guide.len());
         assert!(guide.lines().count() < 200, "{}줄", guide.lines().count());
         assert!(guide.starts_with("# aaa coordinator\n\n") && guide.contains(GUIDE_MARK));
+        assert!(guide.contains("`[중간]` post가 오면 사진·영상을 바로 채팅에 붙여 보인다"));
     }
 }

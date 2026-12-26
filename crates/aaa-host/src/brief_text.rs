@@ -121,6 +121,9 @@ harness의 pane 안 질문 창(예: Claude Code AskUserQuestion)으로 묻지 �
   지우지 말고 `- [-] 이름`으로 둔다. 항목을 시작·끝낼 때마다 이 절을 다시 쓴다(완료 항목도 원래 순서에, 다른 절은 보존).
 - `## Next`(필수): 한 줄에 권하는 행동 하나(명령형, 100자 이하). 사용자가 그 줄을 돌려보내면 네가 직접 한다. 착지 뒤 정리만
   남으면 `정리: worktree와 branch를 지운다`처럼 쓰고, 후속이 없으면 비운다.
+- 화면이 달라지는 일(디자인, 모델링, 효과, UI)은 눈에 보이는 것이 바뀔 때마다, 적어도 30분에 한 번 지금 화면을
+  `library/progress/`에 두고 report.md를 고친 뒤(그때 사본이 간다) 제목을 `[중간]`으로 시작하는 notice post로 보낸다. 사진 1~4장(되도록 앞뒤 비교)이나
+  10초 안쪽 mp4, 달라진 것·이상한 곳·다음 할 일 한 줄씩. 답을 기다리지 않고 일을 이어 간다.
 - 시안·연구·조사 일은 `[검수 대기]`로 내고 피드백대로 확정까지 고친다. 확정되면 `## Questions`의 세 선택지 이름은
   `A 지금 구현`, `B 할 일로 만들기`, `C 폐기`로 쓴다(설명은 이름 뒤 「 — 」로 붙인다). 처음부터 구현까지 맡긴 일이면
   이 질문 없이 고른 안을 이어 구현한다.
@@ -442,6 +445,7 @@ mod tests {
         assert!(pos("- 첫 단락(첫 줄 바로 아래") < pos("`## 진행` 절(필수"));
         assert!(brief.contains("무엇이 문제였나(원인) → 어떻게 고쳤나 → 그래서 지금 어떻게 되나"));
         assert!(brief.contains("library 문서 하나(예: `library/details.md`)에 두고 링크 한 줄만"));
+        assert!(brief.contains("`library/progress/`에 두고") && brief.contains("`[중간]`으로 시작하는 notice post"));
         assert!(
             brief.contains("`[결정 필요] 질문 N개: <한 줄 요약>`") && brief.contains("어느 harness든 보고로 묻는다")
         );
