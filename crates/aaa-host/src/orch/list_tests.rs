@@ -143,3 +143,29 @@ async fn invalid_page_requests_fail_without_silently_changing_the_filter() {
         assert_eq!(lab.host.threads_page(Some("p"), None, &query).unwrap_err().code, ErrorCode::BadRequest);
     }
 }
+
+// 필요: 끝나지 않은 thread만 좁혀 읽어도 옛 평가자 알림이 빠지거나 되풀이되지 않는다.
+#[test]
+fn every_unresolved_evaluator_is_noticed_once_and_others_never() {
+    let lab = Lab::new();
+    let live = [ThreadStatus::Starting, ThreadStatus::Open, ThreadStatus::Parked, ThreadStatus::Failed];
+    for (n, status) in live.into_iter().enumerate() {
+        lab.insert("p", n as u32 + 1, status, Role::Evaluator, None);
+        lab.insert("p", n as u32 + 11, status, Role::Worker, None);
+    }
+    lab.insert("p", 21, ThreadStatus::Resolved, Role::Evaluator, None);
+    // 정리가 남아 색인에는 드는 끝난 평가자
+    lab.insert("p", 22, ThreadStatus::Resolved, Role::Evaluator, None);
+    lab.host.update_rec("p", "t-0022", |r| r.resolve_pending = Some(Default::default())).unwrap();
+    assert!(lab.host.unfinished_recs(Some("p")).iter().any(|r| r.id == "t-0022"), "정리가 남은 줄도 읽어야 견준다");
+    let noticed = || -> Vec<String> {
+        let c = lab.host.db.conn_for_test();
+        let mut q = c.prepare("SELECT subject FROM inbox WHERE event='removed role' ORDER BY subject").unwrap();
+        q.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+    };
+    lab.host.legacy_mission_notice("p");
+    assert_eq!(noticed(), ["t-0001", "t-0002", "t-0003", "t-0004"]);
+    lab.host.db.conn_for_test().execute("UPDATE inbox SET done=1", []).unwrap();
+    lab.host.legacy_mission_notice("p");
+    assert_eq!(noticed().len(), live.len(), "끝낸 알림을 다시 만들지 않는다");
+}
