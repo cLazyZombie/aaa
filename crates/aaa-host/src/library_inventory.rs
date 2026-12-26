@@ -126,7 +126,10 @@ impl Host {
                     || referenced.as_ref().is_none_or(|names| names.contains(name));
                 // 아직 만드는 중인 판이다. 만들다 멈춘 host가 남긴 것은 하루가 지나면 정리할 수 있다.
                 let unfinished = catalog.pending.contains(name)
-                    && found.dir_ms.is_none_or(|at| aaa_common::util::now_ms().saturating_sub(at) < 86_400_000);
+                    && found
+                        .dir_ms
+                        .or(found.manifest_ms)
+                        .is_none_or(|at| aaa_common::util::now_ms().saturating_sub(at) < 86_400_000);
                 let protected = unfinished
                     || protected_names.as_ref().is_none_or(|names| names.contains(name))
                     || name.starts_with('.')

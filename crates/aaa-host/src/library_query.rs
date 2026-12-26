@@ -73,6 +73,8 @@ impl<T: Clone + Send + 'static> Shared<T> {
         }
         tokio::task::spawn_blocking(move || {
             let started = state.clock.fetch_add(1, Ordering::SeqCst);
+            // 셈이 죽어도 앞 답이 남지 않게 먼저 비운다.
+            *last = None;
             let value = compute();
             *last = Some((started, value.clone()));
             drop(last);

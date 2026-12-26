@@ -328,6 +328,42 @@ async fn waiting_for_the_library_lock_leaves_the_async_worker_free() {
     archive.await.unwrap().unwrap();
 }
 
+/// 폴더는 옮겼고 기록은 아직인 사이에 정리가 끼어들면 새 이름의 보고서가 원장에 없는 오래된 사본으로 보인다. 그때는 셈하지 않는다.
+#[tokio::test]
+async fn pruning_never_runs_between_moving_the_folder_and_the_ledger() {
+    let lab = Lab::new();
+    lab.publish("week", "a");
+    let before = lab.h.library_inventory().unwrap().len();
+    let later = aaa_common::util::now_ms() + 90 * 86_400_000;
+    {
+        let _move = lab.h.library_move("demo");
+        assert!(lab.h.library_prune_at(None, 1, later, "test").unwrap_err().message.contains("옮기는 중"));
+        assert!(lab.h.library_usage().is_err());
+        assert!(lab.h.library_reports(None, false).is_ok());
+    }
+    // 이름 바꾸기는 정리와 같은 잠금을 쥔 채 읽던 것이 끝나기를 기다린다.
+    let (send, rename) = std::sync::mpsc::channel();
+    *lab.h.library_files.after_scan.lock().unwrap() = Some(Box::new({
+        let h = lab.h.clone();
+        move || {
+            let host = h.clone();
+            send.send(std::thread::spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+                runtime.block_on(host.project_rename("demo", "moved", false, "test")).unwrap();
+            }))
+            .unwrap();
+            while h.library_files.lock().projects["demo"].moving == 0 {
+                std::thread::yield_now();
+            }
+            assert!(h.library_ops.try_lock().is_err(), "정리를 막지 않고 폴더를 옮긴다");
+        }
+    }));
+    lab.h.library_rescan().unwrap();
+    rename.recv().unwrap().join().unwrap();
+    assert_eq!(lab.h.library_inventory().unwrap().len(), before);
+    assert_counts_match_a_recount(&lab.h, "이름을 바꾼 뒤");
+}
+
 /// 읽지 못한 사본 하나 때문에 목록까지 비지 않는다. 앞서 기억한 크기가 있어도 정리는 그 값으로 고르지 않고 실패한다.
 #[cfg(unix)]
 #[test]

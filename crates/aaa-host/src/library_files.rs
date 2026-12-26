@@ -213,7 +213,11 @@ impl LibraryFiles {
             let known = memory.projects.entry(project.to_string()).or_default();
             let remembered = known.remembered(name);
             if known.moving > 0 {
-                return remembered.cloned().unwrap_or_default();
+                // 폴더와 원장이 어긋나 있을 수 있다. 용량과 정리는 이 사이의 값으로 셈하지 않는다.
+                return Arc::new(CopyFiles {
+                    error: Some("프로젝트 폴더를 옮기는 중이다".into()),
+                    ..Default::default()
+                });
             }
             if known.changing.contains_key(name) {
                 if let Some(files) = remembered {

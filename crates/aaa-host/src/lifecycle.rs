@@ -333,7 +333,7 @@ impl Host {
         let task_lock = self.file_locks.of(&dir.join("TASKS.md"));
         {
             let _task_guard = task_lock.lock().unwrap();
-            let _move = self.library_move(project);
+            let _move = crate::orch::blocking(|| self.library_move(project));
             std::fs::rename(&dir, &target)
                 .map_err(|e| internal(format!("{}를 휴지통으로 옮기지 못했다: {e}", dir.display())))?;
             let json = serde_json::to_vec_pretty(&records).map_err(internal)?;
@@ -457,28 +457,32 @@ impl Host {
                     .ok()
             })
             .collect();
-        // 기록을 못 옮겨 폴더를 되돌릴 때까지 든다.
-        let moves = [self.library_move(project), self.library_move(to)];
-        std::fs::rename(&dir, &new_dir).map_err(|e| internal(format!("폴더 이름을 바꾸지 못했다: {e}")))?;
-        let moved = self.db.project_rename(project, to, |json| match serde_json::from_str::<serde_json::Value>(json) {
-            Ok(mut v) => {
-                v["project"] = to.into();
-                v.to_string()
-            }
-            Err(source_error) => {
-                aaa_common::diagnostic::observe(&source_error, "오류 뒤 기존 복구·거부 분기를 따른다");
-                json.to_string()
-            }
-        });
-        if let Err(e) = moved {
-            // 기록을 못 옮겼으면 폴더도 되돌린다(기록과 폴더 이름이 어긋나지 않게)
-            aaa_common::diagnostic::ignored(
-                std::fs::rename(&new_dir, &dir),
-                "정리 실패가 본 작업의 결과를 덮지 않게 한다",
-            );
-            return Err(internal(format!("host 기록을 옮기지 못해 되돌렸다: {e:#}")));
-        }
-        drop(moves);
+        // 폴더와 기록의 이름이 어긋난 동안 정리가 돌면, 새 이름의 사본이 원장에 없는 것으로 보여 지워진다. 기록까지 옮기거나 폴더를
+        // 되돌릴 때까지 정리를 막고 사본 읽기를 멈춘다.
+        crate::orch::blocking(|| {
+            let _ops = self.library_ops.lock().unwrap();
+            let _moves = [self.library_move(project), self.library_move(to)];
+            std::fs::rename(&dir, &new_dir).map_err(|e| internal(format!("폴더 이름을 바꾸지 못했다: {e}")))?;
+            let moved =
+                self.db.project_rename(project, to, |json| match serde_json::from_str::<serde_json::Value>(json) {
+                    Ok(mut v) => {
+                        v["project"] = to.into();
+                        v.to_string()
+                    }
+                    Err(source_error) => {
+                        aaa_common::diagnostic::observe(&source_error, "오류 뒤 기존 복구·거부 분기를 따른다");
+                        json.to_string()
+                    }
+                });
+            moved.map_err(|e| {
+                // 기록을 못 옮겼으면 폴더도 되돌린다(기록과 폴더 이름이 어긋나지 않게)
+                aaa_common::diagnostic::ignored(
+                    std::fs::rename(&new_dir, &dir),
+                    "정리 실패가 본 작업의 결과를 덮지 않게 한다",
+                );
+                internal(format!("host 기록을 옮기지 못해 되돌렸다: {e:#}"))
+            })
+        })?;
         self.accounts_bump();
         for cap in self.view_caps.lock().unwrap().values_mut().filter(|cap| cap.project == project) {
             cap.project = to.to_string();

@@ -510,10 +510,10 @@ impl Host {
                 changed = false;
                 // 첫 보고면 아직 사본 목록이 없다. 빈 목록을 두어 링크·본문 갱신을 잇고 첨부는 다음 회수에 받는다.
                 let manifest = crate::library::manifest_path(&dir, id);
-                let _change = self.library_change(project, [id]);
                 if manifest.is_file() {
                     old_manifest = Some(Vec::new());
                 } else {
+                    let _change = blocking(|| self.library_change(project, [id]));
                     write_atomic(&manifest, b"[]").map_err(internal)?;
                     old_manifest = None;
                 }
