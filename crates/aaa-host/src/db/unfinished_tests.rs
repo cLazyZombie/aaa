@@ -231,7 +231,8 @@ fn threads_to_clean_hold_every_due_thread_after_each_write() {
         }
         due(db.threads_to_clean("a").unwrap()).len()
     };
-    let follow = |handled: Option<u64>| serde_json::json!({"id": "f-1", "line": "후속", "handled_ms": handled});
+    let follow =
+        |handled: Option<u64>| serde_json::json!({"id": "f-1", "revision": "r", "line": "후속", "handled_ms": handled});
     let mut n = 0;
     for status in [ThreadStatus::Open, ThreadStatus::Resolved, ThreadStatus::Parked] {
         for bits in 0..64_u32 {
@@ -254,6 +255,7 @@ fn threads_to_clean_hold_every_due_thread_after_each_write() {
                 } else if r.task_clean.judged_ms.is_none() {
                     value["task_clean"].as_object_mut().unwrap().remove("judged_ms");
                 }
+                serde_json::from_value::<ThreadRec>(value.clone()).expect("제품이 읽는 기록이어야 조건을 견준다");
                 assert!(db.thread_import("a", &r.id, status.as_str(), &value.to_string()).unwrap());
             }
         }
