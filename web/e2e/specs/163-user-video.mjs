@@ -159,6 +159,21 @@ while True:
     await phone.page.getByTestId("task-attach-item").locator("img").waitFor();
     await phone.page.getByTestId("task-attach-item").scrollIntoViewIfNeeded();
     await shot(phone.page, "163-phone-task");
+    // 올리는 동안에는 저장하지 못한다: 저장하면 폼이 새로 열려 올리던 영상을 잃는다
+    const p = phone.page;
+    const chunks = /\/api\/v1\/videos\/[^/?]+\?offset=/;
+    let held;
+    const paused = new Promise((resolve) => { held = resolve; });
+    await p.route(chunks, (route) => { held(); void route; });
+    await p.locator(".task-title-input").fill("떨리는 화면 다시 고치기");
+    const save = p.getByTestId("task-save");
+    assert.equal(await save.isEnabled(), true);
+    await p.getByTestId("task-attach-input").setInputFiles({ name: `slow.${ext}`, mimeType, buffer: fs.readFileSync(fixture) });
+    await paused;
+    assert.equal(await save.isEnabled(), false);
+    await p.getByTestId("task-attach-cancel").click();
+    await domIs(p, "저장 다시 가능", () => document.querySelector('[data-testid="task-save"]')?.disabled === false);
+    await p.unroute(chunks);
     await item.getByRole("button", { name: "영상 1 재생" }).click();
     await domIs(page, "크게 재생", () => { const v = document.querySelector(".lightbox video"); return v && v.currentTime > 0.2; });
     await page.keyboard.press("Escape");

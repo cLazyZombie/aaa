@@ -15,8 +15,8 @@ use anyhow::{Result, bail};
 pub const MAX_BYTES: u64 = 16 << 20;
 /// 한 폴더에 남기는 첨부 합계 상한
 const MAX_TOTAL: u64 = 1 << 30;
-/// 끊긴 전송이 남긴 조각을 지우는 때
-const PART_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+/// 끊기거나 취소한 전송이 남긴 조각을 지우는 때. 살아 있는 전송은 조각마다 시한(15초) 안에 쓴다
+const PART_AGE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 /// 세션 하나에 남기는 첨부 수 상한
 const MAX_FILES: usize = 64;
 
@@ -76,10 +76,10 @@ fn write_in(
         if dir.join(att).exists() && !replace {
             bail!("같은 이름의 첨부가 있다");
         }
-        if replace {
-            // 끊긴 앞 전송의 조각은 버린다
-            aaa_common::diagnostic::ignored(std::fs::remove_file(&part), "정리 실패가 본 작업의 결과를 덮지 않게 한다");
-        }
+        // 끊긴 앞 전송의 조각은 버린다
+        aaa_common::diagnostic::ignored(std::fs::remove_file(&part), "정리 실패가 본 작업의 결과를 덮지 않게 한다");
+        // 이름이 내용 hash라 덮어쓰면 늘지 않는다: 다시 시작한 thread가 합계 상한에 막히지 않게 한다
+        let same = replace && dir.join(att).exists();
         let (mut n, mut total) = (0, 0);
         for entry in std::fs::read_dir(dir)?.flatten() {
             let Ok(meta) = entry
@@ -88,20 +88,25 @@ fn write_in(
             else {
                 continue;
             };
-            if !entry.file_name().to_string_lossy().ends_with(".part") {
+            let name = entry.file_name();
+            // 우리가 만든 이름의 조각만 조각으로 본다. 작업 폴더에는 다른 프로그램의 `.part`가 있을 수 있다
+            let ours = name.to_str().and_then(|n| n.strip_suffix(".part")).is_some_and(valid_att);
+            if !ours {
                 n += 1;
                 total += meta.len();
-            } else if meta.modified().is_ok_and(|m| m.elapsed().is_ok_and(|age| age > PART_AGE)) {
+            } else if meta.is_file() && meta.modified().is_ok_and(|m| m.elapsed().is_ok_and(|age| age > PART_AGE)) {
                 aaa_common::diagnostic::ignored(
                     std::fs::remove_file(entry.path()),
                     "정리 실패가 본 작업의 결과를 덮지 않게 한다",
                 );
+            } else {
+                total += meta.len();
             }
         }
-        if total >= MAX_TOTAL {
+        if !same && total >= MAX_TOTAL {
             bail!("이 세션의 첨부가 합계 {}MiB를 넘었다(세션 기록을 지우면 함께 지워진다)", MAX_TOTAL >> 20);
         }
-        if n >= MAX_FILES {
+        if !same && n >= MAX_FILES {
             bail!("이 세션의 첨부가 {MAX_FILES}개를 넘었다(세션 기록을 지우면 함께 지워진다)");
         }
         let mut o = std::fs::OpenOptions::new();
@@ -180,6 +185,33 @@ mod tests {
         let (path, sha) = write(&root, "0123456789abcdef.mov", 0, b"abcd", true).unwrap().unwrap();
         assert!(path.ends_with(".mov"));
         assert_eq!(sha, hex::encode(Sha256::digest(b"abcd")));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_total_limit_counts_live_parts_and_lets_a_restart_replace() {
+        let root = std::env::temp_dir().join(format!("aaa-attach-total-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("attachments");
+        std::fs::create_dir_all(&dir).unwrap();
+        // 내용 없는 희소 파일이라 자리를 쓰지 않는다
+        let sparse = |name: &str, len: u64, age: std::time::Duration| {
+            let f = std::fs::File::create(dir.join(name)).unwrap();
+            f.set_len(len).unwrap();
+            f.set_modified(std::time::SystemTime::now() - age).unwrap();
+        };
+        let now = std::time::Duration::ZERO;
+        let (first, part) = ("0000000000000001.mp4", "0000000000000002.mp4.part");
+        sparse(first, MAX_TOTAL - 1, now);
+        sparse(part, 1, now);
+        sparse("받는 중.part", 0, PART_AGE * 100);
+        let fresh = "0000000000000003.png";
+        assert!(write_work(&root, fresh, 0, b"x", true).is_err(), "옮기는 중인 조각도 합계에 든다");
+        assert!(write_work(&root, first, 0, b"x", false).is_ok(), "같은 이름을 다시 쓰는 것은 막지 않는다");
+        sparse(part, 1, PART_AGE * 2);
+        write_work(&root, fresh, 0, b"x", true).unwrap_err();
+        assert!(!dir.join(part).exists(), "버려진 조각은 지운다");
+        assert!(dir.join("받는 중.part").exists(), "우리 것이 아닌 파일은 남긴다");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

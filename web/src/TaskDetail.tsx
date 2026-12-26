@@ -475,7 +475,8 @@ function TaskForm(props: DetailProps & { queue: Queue }) {
   };
   const submit = (e?: SyntheticEvent) => {
     e?.preventDefault();
-    if (!dirty || draft.title.trim() === "" || (draft.who === "person" && draft.person.trim() === "")) return;
+    // 저장하면 폼이 새로 열려 올리던 파일을 잃는다
+    if (pendingRef.current.length > 0 || !dirty || draft.title.trim() === "" || (draft.who === "person" && draft.person.trim() === "")) return;
     void run(draftOps(base, textDraft, baseParent), mineOf(textDraft));
   };
   /**
@@ -682,7 +683,7 @@ function TaskForm(props: DetailProps & { queue: Queue }) {
   ];
   const history = t ? log.filter((e) => e.title === t.title || e.title === base?.title) : [];
   const pastThreads = [...new Set(history.flatMap((e) => (e.thread && e.thread !== t?.thread ? [e.thread] : [])))];
-  const quiet = busy || handing || queue.busy;
+  const quiet = busy || handing || queue.busy || pending.length > 0;
   return (
     <form className={`task-form${dropping ? " is-dropping" : ""}`} onSubmit={submit} onKeyDown={(e) => {
       if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) submit(e);
@@ -970,7 +971,7 @@ function TaskForm(props: DetailProps & { queue: Queue }) {
           <ReservePanel task={t} board={board} afterApi={props.afterApi} afterAllApi={props.afterAllApi} accountApi={props.accountApi} autoModeApi={props.autoModeApi} queue={queue} waits={props.waits} />
         ) : !base || dirty ? (
           <div className="task-detail-actions">
-            <button className="btn btn-primary" disabled={busy || !dirty || draft.title.trim() === ""} data-testid="task-save">
+            <button className="btn btn-primary" disabled={busy || pending.length > 0 || !dirty || draft.title.trim() === ""} data-testid="task-save">
               {base ? "저장" : "더하기"}
             </button>
             {base && (

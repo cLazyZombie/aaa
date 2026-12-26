@@ -483,7 +483,14 @@ export function TermView({
   };
   /** 올리는 중인 영상(t-3539). 화면을 떠나면 멈춘다 */
   const videoRef = useRef<VideoUpload | null>(null);
-  useEffect(() => () => videoRef.current?.cancel(), []);
+  const leftRef = useRef(false);
+  useEffect(() => {
+    leftRef.current = false;
+    return () => {
+      leftRef.current = true;
+      videoRef.current?.cancel();
+    };
+  }, []);
   const attachVideo = async (f: File) => {
     if (readonlyRef.current) {
       setAttach({ text: "지금은 입력할 수 없어 영상을 보내지 않았다", ok: false });
@@ -521,7 +528,11 @@ export function TermView({
         setAttach({ text: `${tooBig.name || "파일"}: 그림은 ${MAX_IMAGE >> 20}MiB까지 붙여 넣는다(이 묶음은 올리지 않았다)`, ok: false });
         return;
       }
-      for (const f of files) await (isVideoFile(f) ? attachVideo(f) : attachRef.current(f));
+      for (const f of files) {
+        // 보이지 않는 pane에 남은 파일을 넣지 않는다
+        if (leftRef.current) return;
+        await (isVideoFile(f) ? attachVideo(f) : attachRef.current(f));
+      }
     });
   };
   const uploadRef = useRef(uploadFiles);

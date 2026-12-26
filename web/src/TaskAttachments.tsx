@@ -162,7 +162,7 @@ export function TaskAttachments({
           {images.map((a, i) => (
             <li key={a.target} className="task-attach-item" data-path={a.target} data-testid="task-attach-item">
               <button type="button" className="task-attach-thumb" aria-label={a.kind === "video" ? `영상 ${i + 1} 재생` : `그림 ${i + 1} 크게 보기`} onClick={() => setOpen(i)}>
-                {a.kind === "video" ? <VideoPoster src={taskImageUrl(project, a.target)} /> : <img src={taskImageUrl(project, a.target)} alt={a.label} loading="lazy" decoding="async" />}
+                {a.kind === "video" ? <VideoPoster src={taskImageUrl(project, a.target)} held={open === i} /> : <img src={taskImageUrl(project, a.target)} alt={a.label} loading="lazy" decoding="async" />}
               </button>
               {unsaved(a) && <span className="task-attach-badge">저장 전</span>}
               {remove(a, i, a.kind === "video" ? "영상" : "그림")}

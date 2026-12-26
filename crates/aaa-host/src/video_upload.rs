@@ -68,9 +68,26 @@ enum Target {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub(crate) enum Stage {
     Receiving,
-    Moving { moved: u64 },
-    Done { path: String, inserted: bool, note: Option<String> },
-    Failed { message: String },
+    Moving {
+        moved: u64,
+    },
+    Done {
+        path: String,
+        inserted: bool,
+        note: Option<String>,
+    },
+    /// `retry`면 받은 파일을 두었다: `finish`를 다시 부르면 옮기기만 다시 한다
+    Failed {
+        message: String,
+        retry: bool,
+    },
+}
+
+impl Stage {
+    /// 상태 폴더의 받은 파일을 쥐고 있다
+    fn holds_file(&self) -> bool {
+        !matches!(self, Stage::Done { .. } | Stage::Failed { retry: false, .. })
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -144,13 +161,19 @@ fn drop_file(path: &Path) {
     aaa_common::diagnostic::ignored(std::fs::remove_file(path), "정리 실패가 본 작업의 결과를 덮지 않게 한다");
 }
 
-/// 끝난 할 일(`- [x]`)과 그 메모를 뺀 글. 끝난 일 아래의 열린 하위 일은 남긴다
+/// 끝난 할 일(`- [x]`)과 그 메모를 뺀 글. 할 일 줄은 목록 파서와 같은 눈으로 본다. 끝난 일 아래의 열린 하위 일과,
+/// 어느 할 일의 메모도 아닌 들여쓰지 않은 줄은 남긴다
 fn open_task_text(tasks: &str) -> String {
     let mut done = false;
     let mut out = String::new();
-    for line in tasks.lines() {
-        if line.starts_with("- [") || line.starts_with('#') || line.trim_start().starts_with("- [ ]") {
-            done = line.starts_with("- [x]") || line.starts_with("- [X]");
+    for line in tasks.lines().filter(|l| !l.trim().is_empty()) {
+        let text = line.trim_start();
+        let task = crate::tasks::is_task(line);
+        let closed = task && matches!(text.get(3..4), Some("x" | "X"));
+        if crate::tasks::indent(line) == 0 {
+            done = closed;
+        } else if task && !closed {
+            done = false;
         }
         if !done {
             out.push_str(line);
@@ -158,6 +181,28 @@ fn open_task_text(tasks: &str) -> String {
         }
     }
     out
+}
+
+/// 옮기다 host가 꺼져 `uploads/`에 남은 임시 파일(`.<올리기 ID>.part`)
+fn stale_staged(project: &Path, now: std::time::SystemTime) -> Vec<PathBuf> {
+    let dir = project.join("uploads");
+    if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return Vec::new();
+    }
+    let ours = |name: &str| {
+        name.strip_prefix('.')
+            .and_then(|n| n.strip_suffix(".part"))
+            .is_some_and(|id| id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+    };
+    let old = |path: &PathBuf| {
+        path.symlink_metadata().is_ok_and(|m| {
+            m.is_file()
+                && m.modified()
+                    .is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age > Duration::from_millis(STALE_MS)))
+        })
+    };
+    let entries = std::fs::read_dir(&dir).into_iter().flatten().flatten();
+    entries.filter(|e| e.file_name().to_str().is_some_and(ours)).map(|e| e.path()).filter(old).collect()
 }
 
 /// 프로젝트 `uploads/`에서 `VIDEO_KEEP_DAYS`가 지나 지울 영상의 이름. 올리기가 만든 이름(`<16 hex>.<확장자>`)의
@@ -228,6 +273,9 @@ impl Host {
     fn sweep_old_videos(&self) {
         for project in self.projects_all() {
             let (dir, now) = (Path::new(&project.path), std::time::SystemTime::now());
+            for path in stale_staged(dir, now) {
+                drop_file(&path);
+            }
             if expired_videos(dir, now).is_empty() {
                 continue;
             }
@@ -288,13 +336,13 @@ impl Host {
             touched_ms: AtomicU64::new(now_ms()),
         });
         let mut uploads = self.video_uploads.lock().unwrap();
-        let active = |u: &&Arc<Upload>| matches!(*u.stage.borrow(), Stage::Receiving | Stage::Moving { .. });
+        let active = |u: &&Arc<Upload>| u.stage.borrow().holds_file();
         if uploads.values().filter(active).count() >= MAX_ACTIVE {
             let now = now_ms();
             uploads.retain(|_, u| {
                 let idle = u.touched_ms.load(Ordering::Relaxed).saturating_add(IDLE_MS) < now;
-                let keep = !(idle && matches!(*u.stage.borrow(), Stage::Receiving));
-                if !keep {
+                let keep = !(idle && !matches!(*u.stage.borrow(), Stage::Moving { .. }));
+                if !keep && u.stage.borrow().holds_file() {
                     drop_file(&u.file);
                 }
                 keep
@@ -361,8 +409,21 @@ impl Host {
             let (host, upload) = (self.clone(), upload.clone());
             tokio::spawn(async move {
                 let result = host.video_move(&upload).await;
-                drop_file(&upload.file);
-                upload.stage.send_replace(result.unwrap_or_else(|e| Stage::Failed { message: e.message }));
+                // 취소와 겹치지 않게 잠금 안에서 정한다: 취소는 `started`를 보고 파일을 지운다
+                let _writing = upload.received.lock().await;
+                let stage = result.unwrap_or_else(|e| Stage::Failed {
+                    // agent와의 연결 문제면 받은 파일을 두고 옮기기만 다시 한다
+                    retry: matches!(e.code, ErrorCode::AgentDisconnected | ErrorCode::Timeout)
+                        && !upload.cancelled.load(Ordering::Relaxed),
+                    message: e.message,
+                });
+                if stage.holds_file() {
+                    upload.stage.send_replace(stage);
+                    upload.started.store(false, Ordering::Relaxed);
+                } else {
+                    drop_file(&upload.file);
+                    upload.stage.send_replace(stage);
+                }
             });
         }
         let ended = |s: &Stage| matches!(s, Stage::Done { .. } | Stage::Failed { .. });
@@ -383,17 +444,21 @@ impl Host {
         Ok(())
     }
 
+    /// 옮기는 동안에도 취소와 기기 폐기를 따른다
+    fn video_allowed(&self, upload: &Upload) -> Result<(), ErrorBody> {
+        if upload.cancelled.load(Ordering::Relaxed) {
+            Err(cancelled())
+        } else if self.is_revoked(&upload.device) {
+            Err(err(ErrorCode::Unauthorized, "기기가 폐기됐다"))
+        } else {
+            Ok(())
+        }
+    }
+
     async fn video_move(self: &Arc<Self>, upload: &Arc<Upload>) -> Result<Stage, ErrorBody> {
         let actor = format!("device:{}", upload.device);
-        let allowed = || {
-            if upload.cancelled.load(Ordering::Relaxed) {
-                Err(cancelled())
-            } else if self.is_revoked(&upload.device) {
-                Err(err(ErrorCode::Unauthorized, "기기가 폐기됐다"))
-            } else {
-                Ok(())
-            }
-        };
+        let allowed = || self.video_allowed(upload);
+        allowed()?;
         let (path, pane) = match &upload.target {
             Target::Project(project) => (self.video_store(project, upload).await?, None),
             Target::Coordinator { project, pane, machine } => {
@@ -438,20 +503,22 @@ impl Host {
     /// 프로젝트 `uploads/<내용 hash>.<확장자>`로 옮긴다. 첨부 잠금은 이름을 바꾸는 동안만 잡는다: 백업 snapshot을 막지 않는다
     async fn video_store(self: &Arc<Self>, project: &str, upload: &Arc<Upload>) -> Result<String, ErrorBody> {
         let dir = self.project_dir(project)?.join("uploads");
-        let (host, source, id) = (self.clone(), upload.file.clone(), upload.id.clone());
+        let (host, upload) = (self.clone(), upload.clone());
         tokio::task::spawn_blocking(move || {
-            let ext = file_ext(&source).map_err(internal)?;
-            let sha = sha256_file(&source).map_err(internal)?;
+            let source = &upload.file;
+            let ext = file_ext(source).map_err(internal)?;
+            let sha = sha256_file(source).map_err(internal)?;
             let name = format!("{}.{ext}", &sha[..16]);
             let path = dir.join(&name);
             std::fs::create_dir_all(&dir).map_err(internal)?;
             // 상태 폴더와 프로젝트가 다른 디스크일 수 있다: 같은 폴더의 숨은 임시 파일로 먼저 옮긴다
-            let staged = dir.join(format!(".{id}.part"));
-            if std::fs::rename(&source, &staged).is_err() {
-                std::fs::copy(&source, &staged).map_err(internal)?;
-            }
+            let staged = dir.join(format!(".{}.part", upload.id));
             let done = (|| {
+                if std::fs::rename(source, &staged).is_err() {
+                    std::fs::copy(source, &staged).map_err(internal)?;
+                }
                 let _writing = host.files_writing()?;
+                host.video_allowed(&upload)?;
                 match path.symlink_metadata() {
                     // 다시 올렸으니 보관 기간도 다시 센다
                     Ok(m) if m.is_file() && sha256_file(&path).is_ok_and(|have| have == sha) => {

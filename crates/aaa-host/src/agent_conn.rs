@@ -100,7 +100,10 @@ impl AgentConn {
             | AgentRequest::ReportCollect { .. }
             | AgentRequest::ReportHash { .. }
             | AgentRequest::ReportFileRead { .. }
-            | AgentRequest::ReportTransfer { .. } => Duration::from_secs(self.timeouts.file_request_timeout_secs),
+            | AgentRequest::ReportTransfer { .. }
+            // 마지막 조각에서 파일 전체를 디스크에 내리고 hash를 센다(영상은 256 MiB)
+            | AgentRequest::AttachWrite { eof: true, .. }
+            | AgentRequest::WorkAttachWrite { eof: true, .. } => Duration::from_secs(self.timeouts.file_request_timeout_secs),
             _ => REQUEST_TIMEOUT,
         };
         self.request_timeout(body, wait).await

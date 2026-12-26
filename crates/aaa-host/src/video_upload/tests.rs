@@ -115,6 +115,48 @@ async fn abandoned_uploads_give_up_their_place_only_when_full() {
     assert_eq!(lab.h.video_uploads.lock().unwrap().len(), MAX_ACTIVE);
 }
 
+#[tokio::test]
+async fn a_lost_agent_keeps_the_received_file_for_another_move() {
+    let lab = lab();
+    std::fs::create_dir_all(lab.h.videos_dir()).unwrap();
+    let up = Arc::new(Upload {
+        id: "a".into(),
+        device: "phone".into(),
+        target: Target::Pane { pane: "p".into(), machine: "없는 머신".into() },
+        insert: true,
+        size: 100,
+        file: lab.h.videos_dir().join("a"),
+        received: tokio::sync::Mutex::new(0),
+        stage: watch::Sender::new(Stage::Receiving),
+        started: AtomicBool::new(false),
+        cancelled: AtomicBool::new(false),
+        touched_ms: AtomicU64::new(now_ms()),
+    });
+    lab.h.video_uploads.lock().unwrap().insert("a".into(), up.clone());
+    put(&lab.h, "a", 0, &mp4(100)).await.unwrap();
+    for _ in 0..2 {
+        assert!(matches!(finish(&lab.h, "a").await, Stage::Failed { retry: true, .. }));
+        assert!(up.file.exists());
+    }
+    lab.h.video_cancel("phone", "a").await.unwrap();
+    assert!(!up.file.exists());
+}
+
+#[tokio::test]
+async fn a_cancelled_upload_never_reaches_the_project() {
+    let lab = lab();
+    let up = create(&lab.h, 100).unwrap();
+    put(&lab.h, up.id(), 0, &mp4(100)).await.unwrap();
+    up.cancelled.store(true, Ordering::Relaxed);
+    assert!(matches!(finish(&lab.h, up.id()).await, Stage::Failed { retry: false, .. }));
+    assert!(!up.file.exists());
+    // 검사를 지난 뒤 이름을 바꾸기 전에 취소해도 남기지 않는다
+    std::fs::write(&up.file, mp4(100)).unwrap();
+    assert!(lab.h.video_store("demo", &up).await.is_err());
+    let uploads = lab.h.project_dir("demo").unwrap().join("uploads");
+    assert_eq!(std::fs::read_dir(uploads).unwrap().count(), 0);
+}
+
 const DAY: Duration = Duration::from_secs(24 * 3600);
 fn aged(path: &Path, days: u32) {
     std::fs::write(path, b"x").unwrap();
@@ -133,6 +175,12 @@ fn cleanup_takes_only_old_uploaded_videos() {
     aged(&uploads.join("0000000000000003.mov"), old); // 열린 할 일
     aged(&uploads.join("0000000000000004.webm"), old); // 끝난 할 일
     aged(&uploads.join("0000000000000005.mov"), old); // 끝난 할 일의 열린 하위 일
+    for sub in ["0000000000000009.mp4", "000000000000000a.mp4"] {
+        aged(&uploads.join(sub), old); // 파서가 할 일로 읽는 다른 표지, 들여쓰지 않은 설명
+    }
+    let staged = uploads.join(format!(".{}.part", "0a".repeat(16)));
+    aged(&staged, 2);
+    aged(&uploads.join(".메모.part"), old);
     for keep in ["0000000000000006.png", "0000000000000007.md", "휴가.mp4", "0000000000000008.mp4.part"] {
         aged(&uploads.join(keep), old);
     }
@@ -140,12 +188,14 @@ fn cleanup_takes_only_old_uploaded_videos() {
     std::fs::write(
         root.join("TASKS.md"),
         "## Backlog\n- [ ] 열린 일\n  ![영상](uploads/0000000000000003.mov)\n## Done\n- [x] 끝난 일\n  \
-         ![영상](uploads/0000000000000004.webm)\n  - [ ] 남은 일 uploads/0000000000000005.mov\n",
+         ![영상](uploads/0000000000000004.webm)\n  - [ ] 남은 일 uploads/0000000000000005.mov\n- [x] 끝난 일 둘\n  - [~] 하는 일 \
+         uploads/0000000000000009.mp4\n- [x] 끝난 일 셋\n설명 uploads/000000000000000a.mp4\n",
     )
     .unwrap();
     let mut names = expired_videos(&root, now);
     names.sort();
     assert_eq!(names, ["0000000000000001.mp4", "0000000000000004.webm"]);
+    assert_eq!(stale_staged(&root, now), [staged]);
     std::fs::remove_dir_all(&root).unwrap();
 }
 

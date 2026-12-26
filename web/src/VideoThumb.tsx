@@ -7,6 +7,11 @@ export const CANT_PLAY = "이 브라우저에서 재생할 수 없는 형식";
 
 const videoSize = (bytes: number) => bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))}KB` : `${(bytes / 1024 / 1024).toFixed(1)}MB`;
 
+const release = (element: HTMLVideoElement) => {
+  element.removeAttribute("src");
+  element.load();
+};
+
 /** 영상의 첫 장면. `held`면 읽지 않는다(같은 영상을 다른 재생기가 연다) */
 export function VideoPoster({ src, held = false, onFail }: { src: string; held?: boolean; onFail?: () => void }) {
   const [poster, setPoster] = useState<string | null>(null);
@@ -16,6 +21,14 @@ export function VideoPoster({ src, held = false, onFail }: { src: string; held?:
     setPoster(null);
     setFailed(false);
   }, [src]);
+  // 첫 장면을 잡기 전에 재생기를 열거나 화면을 떠나면 놓아준다: `src`만 떼면 이미 연 영상은 그대로 잡혀 있다
+  useEffect(() => {
+    if (held && preview.current) release(preview.current);
+  }, [held]);
+  useEffect(() => {
+    const element = preview.current;
+    return () => queueMicrotask(() => { if (element && !element.isConnected) release(element); });
+  }, []);
   const fail = () => {
     setFailed(true);
     onFail?.();
@@ -36,8 +49,7 @@ export function VideoPoster({ src, held = false, onFail }: { src: string; held?:
           context.drawImage(frame, 0, 0, canvas.width, canvas.height);
           setPoster(canvas.toDataURL("image/jpeg"));
           // 같은 영상이 미리보기에서 계속 열려 있으면 WebKit이 재생기의 탐색을 끝내지 못할 수 있다
-          frame.removeAttribute("src");
-          frame.load();
+          release(frame);
         }} />
     )}
     {!failed && <CirclePlay className="video-thumb-play" aria-hidden="true" />}

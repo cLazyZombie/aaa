@@ -105,6 +105,25 @@ describe("영상 올리기", () => {
     assert.ok(broken);
   });
 
+  it("대상 머신과 끊기면 다시 올리지 않고 옮기기만 다시 한다", async () => {
+    let finishes = 0;
+    const failed = { state: "failed", message: "agent 연결이 끊겼다", retry: true };
+    answer = (call) => {
+      if (call.path.endsWith("/finish")) return ++finishes < 3 ? view(10, failed) : view(10, done);
+      if (call.method === "PUT") return view(Number(call.path.split("=")[1]) + call.size);
+      return call.method === "POST" ? view(0) : view(10, failed);
+    };
+    const phases = [];
+    const upload = new VideoUpload({ project: "p" }, new Blob(["0123456789"]), (p) => {
+      phases.push(p.phase);
+      if (p.phase === "waiting") queueMicrotask(() => window.dispatchEvent(new Event("online")));
+    });
+    assert.equal((await upload.run()).path, "uploads/a.mp4");
+    assert.equal(finishes, 3);
+    assert.equal(calls.filter((c) => c.method === "PUT" && c.path.endsWith("=0")).length, 1);
+    assert.ok(phases.includes("waiting"));
+  });
+
   it("host가 기록을 잃으면 처음부터, 거절하면 그 까닭으로 끝난다", async () => {
     let forgot = false;
     answer = (call) => {

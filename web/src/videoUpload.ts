@@ -33,7 +33,7 @@ type View = { id: string; chunk: number; size: number; received: number } & (
   | { state: "receiving" }
   | { state: "moving"; moved: number }
   | ({ state: "done" } & VideoDone)
-  | { state: "failed"; message: string }
+  | { state: "failed"; message: string; retry?: boolean }
 );
 
 export function progressLabel(p: VideoProgress | null | undefined): string {
@@ -48,6 +48,7 @@ export class VideoCancelled extends Error {}
 /** 스스로 다시 해 볼 실패인가: 망 없음·끊김·시간 넘김, 앞단 proxy가 host에 닿지 못함 */
 export function transient(e: unknown): boolean {
   if (e instanceof ApiError) return false;
+  if (e instanceof MoveError) return true;
   if (e instanceof ProxyError) return e.status === 408 || e.status === 429 || e.status >= 502;
   const name = (e as Error | null)?.name;
   return e instanceof TypeError || name === "TimeoutError" || name === "AbortError" || name === "NetworkError";
@@ -59,6 +60,8 @@ class ProxyError extends Error {
     this.status = status;
   }
 }
+/** host는 다 받았지만 대상 머신과 끊겨 옮기지 못했다. 받은 파일은 host에 있다 */
+class MoveError extends Error {}
 export const backoff = (n: number): number => [1000, 2000, 4000, 8000, 15_000][n] ?? 30_000;
 /** 요청 하나의 한도: 약한 휴대폰 망(초당 25KB)도 조각 하나는 보낸다 */
 const CALL_MS = 60_000;
@@ -131,6 +134,7 @@ export class VideoUpload {
     let since = Date.now();
     let best = -1;
     let percent = 0;
+    let moveAgain = false;
     try {
       for (;;) {
         cancelled();
@@ -146,6 +150,13 @@ export class VideoUpload {
             view = await step(`/${this.id}`, {});
           } else if (view.state === "done") {
             return { path: view.path, inserted: view.inserted, note: view.note };
+          } else if (view.state === "failed" && view.retry) {
+            if (!moveAgain) {
+              moveAgain = true;
+              throw new MoveError(view.message);
+            }
+            moveAgain = false;
+            view = await step(`/${this.id}/finish`, { method: "POST" });
           } else if (view.state === "failed") {
             this.id = null;
             throw new Error(view.message);
@@ -155,6 +166,7 @@ export class VideoUpload {
           } else {
             view = await step(`/${this.id}/finish`, { method: "POST" });
           }
+          if (view.state === "failed") continue;
           tries = 0;
           const reached = view.received + (view.state === "moving" ? view.moved : 0);
           if (reached > best) {
