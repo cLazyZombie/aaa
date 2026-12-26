@@ -1370,12 +1370,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
             )
         }
         Cmd::Library { cmd: LibraryCmd::Cat { name, path } } => library_cat(json, name, path),
-        // 보고서나 판 수만큼 느는 답은 나눠 받는다. 보관은 되풀이해도 같아, 판이 밀려나 첫 페이지부터 다시 물어도 된다
+        // 보고서나 판 수만큼 느는 답은 나눠 받는다
         Cmd::Library { cmd: LibraryCmd::Archive { names, remove } } => {
             let project = project_or_here(None)?;
             let reports: Vec<_> =
                 names.into_iter().map(|name| aaa_proto::LibraryRef { project: project.clone(), name }).collect();
-            paged_front(json, "보관 답", |page| FrontRequest::LibraryArchive {
+            paged_change(json, "보관 답", |page| FrontRequest::LibraryArchive {
                 reports: reports.clone(),
                 archived: !remove,
                 page,

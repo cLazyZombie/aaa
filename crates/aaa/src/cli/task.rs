@@ -218,11 +218,36 @@ pub(super) fn paged_front(
     label: &str,
     request: impl Fn(Option<aaa_proto::JsonPageQuery>) -> FrontRequest,
 ) -> Result<ExitCode> {
+    paged(json, label, false, front_call, request)
+}
+
+/// 바꾸는 명령의 긴 답. 첫 페이지가 오면 바꾸기는 끝난 것이라, 나머지를 못 읽어도 다시 실행하지 않고 끝났다고 답한다.
+/// 다시 실행하면 이름이 그사이 올라온 새 판을 가리킬 수 있다.
+pub(super) fn paged_change(
+    json: bool,
+    label: &str,
+    request: impl Fn(Option<aaa_proto::JsonPageQuery>) -> FrontRequest,
+) -> Result<ExitCode> {
+    paged(json, label, true, front_call, request)
+}
+
+fn paged(
+    json: bool,
+    label: &str,
+    changes: bool,
+    mut call: impl FnMut(FrontRequest) -> Result<std::result::Result<FrontResponse, aaa_proto::ErrorBody>>,
+    request: impl Fn(Option<aaa_proto::JsonPageQuery>) -> FrontRequest,
+) -> Result<ExitCode> {
     let mut text = String::new();
     let mut cursor = None;
     let mut restarted = false;
     loop {
-        let response = front_call(request(Some(aaa_proto::JsonPageQuery { cursor: cursor.clone() })))?;
+        let response = call(request(Some(aaa_proto::JsonPageQuery { cursor: cursor.clone() })));
+        if changes && cursor.is_some() && !matches!(&response, Ok(Ok(_))) {
+            eprintln!("요청은 끝났다. {label}의 나머지를 읽지 못했다");
+            return front_print(json, Ok(FrontResponse::Done));
+        }
+        let response = response?;
         let board = matches!(&response, Ok(FrontResponse::TaskBoardPage { .. }));
         match response {
             Ok(FrontResponse::TaskBoardPage { json: chunk, next } | FrontResponse::JsonPage { json: chunk, next }) => {
@@ -472,4 +497,43 @@ pub(super) fn task_text(file: Option<&str>) -> Result<String> {
         }
         Some(f) => std::fs::read_to_string(f).with_context(|| format!("할 일 파일: {f}"))?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // 필요: 긴 답을 읽다 판을 잃어도 바꾸는 명령을 다시 실행하지 않는다(그사이 올라온 새 판까지 보관한다). 읽기는 처음부터 다시 읽는다.
+    #[test]
+    fn a_lost_page_never_repeats_a_change() {
+        let run = |changes: bool| {
+            let mut firsts = 0;
+            let mut lost = false;
+            let code = paged(
+                true,
+                "답",
+                changes,
+                |request| {
+                    let FrontRequest::LibraryReports { page: Some(page), .. } = request else { panic!() };
+                    let json = serde_json::to_string(&FrontResponse::Done).unwrap();
+                    Ok(match page.cursor {
+                        None => {
+                            firsts += 1;
+                            Ok(FrontResponse::JsonPage { json: json[..3].into(), next: Some("r:3".into()) })
+                        }
+                        Some(_) if !lost => {
+                            lost = true;
+                            Err(aaa_proto::ErrorBody::new(aaa_proto::ErrorCode::Conflict, "판이 없다"))
+                        }
+                        Some(_) => Ok(FrontResponse::JsonPage { json: json[3..].into(), next: None }),
+                    })
+                },
+                |page| FrontRequest::LibraryReports { project: None, page },
+            )
+            .unwrap();
+            (firsts, code == ExitCode::SUCCESS)
+        };
+        assert_eq!(run(true), (1, true));
+        assert_eq!(run(false), (2, true));
+    }
 }
