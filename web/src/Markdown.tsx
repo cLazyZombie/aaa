@@ -110,7 +110,7 @@ function MarkdownImage({ src, alt, width, fallback, resolve, interactive, standa
     return interactive ? <a href={preview.downloadUrl} download>{message}</a> : <span>{message}</span>;
   }
   // still being stat'ed: a standalone image's slot stands from the first paint, a badge shows its alt
-  if (preview === undefined && !standalone) return <span>{alt}</span>;
+  if (preview === undefined && !standalone) return <span data-image-pending="">{alt}</span>;
   return <ReservedImage src={preview?.url ?? null} alt={alt} width={width} className="markdown-image" slot={standalone} slotStyle={standalone ? imageSlotStyle(width) : undefined} fallback={fallback} />;
 }
 

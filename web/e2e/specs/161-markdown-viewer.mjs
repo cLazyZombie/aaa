@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createHash } from "node:crypto";
+import zlib from "node:zlib";
 import { root, base, aaa, until, step, browser, webkit, pairPage, domIs, shot, finishFixtureFollowups } from "../lib/harness.mjs";
 
 const FILLER = Array.from({ length: 40 }, (_, i) => `${i + 1}번째 문단이다. 문서를 넘겼다가 돌아와도 보던 자리여야 한다.`).join("\n\n");
@@ -22,6 +23,24 @@ ${FILLER}
 
 끝 내용이다. [이어 읽기](more.md)
 `;
+// 혼자 선 그림이 없는 글: 표 속 그림은 주소를 받는 동안 글자뿐이라 자리를 미리 차지하지 않는다
+const TABLE = `# 표 문서\n\n| 그림 |\n|---|\n| ![세로](tall.png) |\n\n${FILLER}\n\n[이어 읽기](more.md)\n`;
+/** 가로 10, 세로 300의 흰 PNG */
+const tallPng = () => {
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const [size, crc] = [Buffer.alloc(4), Buffer.alloc(4)];
+    size.writeUInt32BE(data.length);
+    crc.writeUInt32BE(zlib.crc32(body));
+    return Buffer.concat([size, body, crc]);
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(10, 0);
+  head.writeUInt32BE(300, 4);
+  head[8] = 8; // 8비트 회색조
+  const rows = zlib.deflateSync(Buffer.concat(Array.from({ length: 300 }, () => Buffer.from([0, ...Array(10).fill(255)]))));
+  return Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), chunk("IHDR", head), chunk("IDAT", rows), chunk("IEND", Buffer.alloc(0))]);
+};
 const HOSTILE = `# 남이 쓴 글
 
 <script>window.__ran = "script"; document.title = "ran"</script>
@@ -71,6 +90,8 @@ export default async function () {
     fs.mkdirSync(lib, { recursive: true });
     fs.copyFileSync(`${root}/pic.png`, `${lib}/pic.png`);
     fs.writeFileSync(`${lib}/design.md`, DESIGN);
+    fs.writeFileSync(`${lib}/table.md`, TABLE);
+    fs.writeFileSync(`${lib}/tall.png`, tallPng());
     fs.writeFileSync(`${lib}/more.md`, "# 다음 문서\n\n짧은 글이다.\n");
     fs.writeFileSync(`${lib}/links.md`, "# 링크 모음\n\n[웹 페이지](page.html) [빈칸 이름](my%20doc.md) [앱 주소](/../../api/v1/me)\n");
     fs.writeFileSync(`${lib}/my doc.md`, "# 빈칸 이름 문서\n");
@@ -83,7 +104,7 @@ export default async function () {
     fs.writeFileSync(`${root}/projects/demo/uploads/${UPLOAD}`, NOTE);
     aaa("task", "add", "첨부 확인", "--note", `[첨부 메모.md](uploads/${UPLOAD})`);
     task = aaa("task", "list").tasks.find((t) => t.title === "첨부 확인");
-    const body = "[결정 필요] 질문 1개: 설계\n\n[설계 문서](library/design.md)와 [링크 모음](library/links.md), [메모](notes/one.md), [큰 메모](notes/big.md)를 본다.\n\n## Questions\n### 1. 이 설계로 할까요\n[설계 문서](library/design.md)\n\n- A 한다 (추천) — 바로 시작\n- B 보류 — 다시 쓴다\n";
+    const body = "[결정 필요] 질문 1개: 설계\n\n[설계 문서](library/design.md)와 [링크 모음](library/links.md), [메모](notes/one.md), [큰 메모](notes/big.md)를 본다.\n\n## Questions\n### 1. 이 설계로 할까요\n[설계 문서](library/design.md) [표 문서](library/table.md)\n\n- A 한다 (추천) — 바로 시작\n- B 보류 — 다시 쓴다\n";
     fs.writeFileSync(`${thread.work_dir}/report.md`, body);
     const hash = createHash("sha256").update(body).digest("hex");
     await until("질문 보고 수집", () => aaa("thread", "show", thread.id).report_hash === hash);
@@ -252,6 +273,7 @@ export default async function () {
         const before = await reading();
         await page.setViewportSize({ width: s.viewport.height, height: s.viewport.width });
         await until(`${s.tag} 다시 흐른 글`, async () => (await tall()) !== height);
+        await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
         assert.equal(await reading(), before, `${s.tag} 돌린 뒤 맨 위 문단`);
         await page.setViewportSize(s.viewport);
         await until(`${s.tag} 되돌린 글`, async () => (await tall()) === height);
@@ -287,6 +309,30 @@ export default async function () {
     return page.getByTestId("thread-view");
   };
   const wide = () => screens.filter((s) => !s.phone);
+
+  await step("앱 안: 표 속 그림이 뒤에 들어와도 보던 자리다", async () => {
+    for (const s of screens.filter((x) => !x.phone)) {
+      const { page } = await pairPage(s.engine, aaa("web", "pair").code, s.viewport);
+      made.push(page.context());
+      await page.evaluate((id) => { location.hash = `question=${id}`; }, thread.id);
+      await page.getByTestId(`thread-ask-${thread.id}`).getByRole("link", { name: "표 문서" }).first().click();
+      const drawn = () => document.querySelector('[data-testid="file-viewer"] .markdown-h1')?.textContent === "표 문서"
+        && document.querySelector('[data-testid="file-viewer"] img.markdown-image')?.getBoundingClientRect().height === 300;
+      await domIs(page, `${s.tag} 표 문서와 그림`, drawn);
+      const left = await page.evaluate(() => {
+        const el = document.querySelector(".file-viewer-body");
+        el.scrollTop = 700;
+        [...el.querySelectorAll(".markdown-file")].find((e) => e.textContent.includes("이어 읽기")).click();
+        return el.scrollTop;
+      });
+      assert.equal(left, 700);
+      await domIs(page, `${s.tag} 다음 문서`, inViewer, "다음 문서");
+      await page.getByTestId("file-viewer").getByRole("button", { name: "table.md로 돌아가기" }).click();
+      await domIs(page, `${s.tag} 돌아온 표 문서와 그림`, drawn);
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+      assert.deepEqual(await page.evaluate(() => { const el = document.querySelector(".file-viewer-body"); return [Math.round(el.scrollTop), el.style.overflowAnchor]; }), [700, ""], `${s.tag} 보던 자리와 끝난 되맞추기`);
+    }
+  });
 
   await step("앱 안: 웹 페이지 안에서 옮겨 다닌 뒤에도 한 번에 닫히고, 화살표는 앞 문서로 간다", async () => {
     for (const s of wide()) {

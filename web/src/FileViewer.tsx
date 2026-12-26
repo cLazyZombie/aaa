@@ -435,7 +435,9 @@ export function FileViewer({ path: asked, source: from, place, onClose, onOpen: 
     let last = -1;
     const stop = (): void => {
       observer.disconnect();
+      changes.disconnect();
       el.removeEventListener("scroll", watch);
+      el.removeEventListener("load", put, true);
       el.style.removeProperty("overflow-anchor");
     };
     // 글이 짧아져 끝까지 밀린 자리는 사람이 굴린 것이 아니다
@@ -444,7 +446,7 @@ export function FileViewer({ path: asked, source: from, place, onClose, onOpen: 
     // 보는 자리까지 높이가 바뀔 그림이 남았는가. 다 정해지면 끝내, 그 뒤 화면을 돌려도 브라우저가 읽던 문단을 지키게 한다
     const waiting = (): boolean => {
       const end = el.getBoundingClientRect().bottom;
-      return [...el.querySelectorAll(".image-slot.is-loading, img")].some((e) => !(e instanceof HTMLImageElement && e.complete) && e.getBoundingClientRect().top < end);
+      return [...el.querySelectorAll(".image-slot.is-loading, [data-image-pending], img")].some((e) => !(e instanceof HTMLImageElement && e.complete) && e.getBoundingClientRect().top < end);
     };
     const put = (): void => {
       if (moved()) return stop();
@@ -454,6 +456,10 @@ export function FileViewer({ path: asked, source: from, place, onClose, onOpen: 
       if (!waiting() && last >= top - 1) stop();
     };
     const observer = new ResizeObserver(put);
+    // 높이가 그대로인 채 정해지는 그림(읽기 실패·같은 크기)도 끝을 알린다
+    const changes = new MutationObserver(put);
+    changes.observe(el, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
+    el.addEventListener("load", put, true);
     if (el.firstElementChild) observer.observe(el.firstElementChild);
     el.addEventListener("scroll", watch, { passive: true });
     put();
