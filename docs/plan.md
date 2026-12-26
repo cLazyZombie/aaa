@@ -1784,6 +1784,8 @@ Claude·Codex pane을 터미널 대신 대화 기록으로도 본다. 휴대폰�
 
 ### 8.78 보고 형식·brief를 herdr-projects대로: brief 머리·THREAD.md·진행 보고 안내, 첫 줄 태그 해석 제거(10-18, 차이 목록 3장 A5·A6·A8·C3, 결정 D9 「참고대로」)
 
+> 이 절의 진행 보고(`aaa report`, 백분율, `Waiting for you`) 규칙은 옛것이다. 지금 규칙은 §8.578이다.
+
 - **brief 차례(herdr-projects `src/thread.rs` `compose_brief`).** 머리(`# 프로젝트`) → thread 규칙(THREAD.md) → 다시 시작 안내 → 프로젝트 지침 → 프로젝트 memory → 진행 보고(결정 기록은 D10 G9에서 없앴다, §8.101) → 할 일 → 경로(`# 경로`). 전에는 다시 시작 안내가 맨 앞이었고 진행 보고 안내는 한 줄, 경로 절은 없었다.
 - **머리(A5, `brief_header`).** 프로젝트(PROJECT.md 첫 `# ` 제목과 이름), 목표(project.toml `goal`, 없으면 「정하지 않음」), 저장소(`[[repos]]`, 머신이 있으면 그 머신, 없으면 host 머신), 사용자가 준 파일(host의 `uploads/`, thread가 다른 머신이면 「host 머신에만 있다」), 사용자에게 줄 파일(thread의 `library/`), 보고(thread의 `report.md`). thread ID·제목 줄은 참고에 없어 뺐다.
   - 참고는 절대 경로를 쓴다. aaa host는 agent가 작업 폴더를 만들기 전에 brief를 짓는다. 그래서 host는 `{{aaa:work_dir}}`·`{{aaa:exe}}` 자리를 남기고, brief.md를 쓰는 agent(`threads::prepare`·`rebrief`)가 그 머신의 작업 폴더 절대 경로와 aaa 실행 파일 경로로 채운다(`aaa_proto::fill_brief`). protocol은 그대로다. host와 agent는 함께 배포한다(옛 agent는 자리를 채우지 않는다).
@@ -1912,6 +1914,8 @@ coordinator 실기(10-18 00:58, iPhone 홈 화면 앱을 앞에 띄움, binary c
   - ⋯ 메뉴를 연 채 미러링 키보드 Esc로 닫히는지 본다.
 
 ### 8.85 묶음 전이와 thread 항목을 herdr-projects대로: 전이 항목·새 보고 한 번·세션 끝남·resolve 차례(10-18, 차이 목록 3장 C7·C9·F2·F3·F4·F5·F6·F9·E10 일부, t-0334 결함 6·7)
+
+> 이 절의 진행 보고(`aaa report`, 백분율, `Waiting for you`) 규칙은 옛것이다. 지금 규칙은 §8.578이다.
 
 - **마지막 묶음 기록(C9, hp `src/ticker.rs` `thread_pass`).** thread 기록에 `last_group`·`review_item_hash`(참고 `last_group`·`last_review_item_hash`)를 둔다. ticker가 열린(시작 중 포함) worker thread의 묶음을 다시 세어 기록과 다르면 전이다.
   - note는 참고대로 pane이 없으면 `pane closed`, agent 상태가 없으면 `no agent`, 그 밖은 harness 상태(확인창은 `blocked`)다. 보고 사본 실패는 상태 전이가 아닌 시스템 오류다(§8.278).
@@ -2890,6 +2894,8 @@ coordinator 실기(10-18 00:58, iPhone 홈 화면 앱을 앞에 띄움, binary c
   - 결함 심기 아홉(다시 붙는 길·kill 표시·빈 workspace·live 길·셸·역할·실행 중 검사·앞 탭·다음 pane)을 모두 잡았다.
 
 ### 8.144 Claude hook으로 진행 보고 안내를 넣는다(10-18, 차이 목록 3장 B5)
+
+> 이 절의 진행 보고(`aaa report`, 백분율, `Waiting for you`) 규칙은 옛것이다. 지금 규칙은 §8.578이다.
 
 - **무엇.** herdr-projects 0.2.35 `src/progress.rs` `hook`·`respond`·`eligible`·`output`대로, aaa가 띄운 thread 세션의 Claude hook이 `additionalContext`로 진행 보고 안내를 넣는다. 안내만 한다. 상태는 화면 감지 그대로다(§8.110, 결정 20 D8 「hook은 세션 ID만」은 상태 쪽 결정이라 부딪히지 않는다).
   - SessionStart: 지침(`# 진행 보고(aaa)` + brief와 같은 진행 안내 글). 이 세션의 알림 기록을 새로 한다.
@@ -8743,6 +8749,8 @@ rc·no2-engine·pt의 검증 셸은 동일한 `scripts/workspace_record.py`로 �
 
 ### 8.573 빨간 점은 열린 일이 있을 때만(12-22, t-3299)
 
+> 이 절의 진행 보고(`aaa report`, 백분율, `Waiting for you`) 규칙은 옛것이다. 지금 규칙은 §8.578이다.
+
 - **요청.** 사용자 「coordinator가 그냥 쉬고 있는데, 붉은색 dot가 나와있어. 붉은색은 뭔가 유저의 액션이 필요하거나 다른 이유인 경우에만 사용하게 해.」 색의 뜻과 풍선 문구는 §8.572 그대로다.
 - **원인.** 웹이 진행 보고 「Waiting for you」만 보고 빨강으로 칠했다. agent는 물을 것이 없어도 턴 끝에 이 말을 보고하고, 답한 뒤 다시 보고하기도 한다.
 - **coordinator.** 「답할 것」의 확인 필요 post가 열려 있을 때만 「답 기다림」이다. 사용자에게 요청할 수 있는 것은 coordinator뿐이라 그 목록이 곧 coordinator의 요청이다. thread 질문 카드와 그 카드를 가리키는 알림은 그 thread의 점이 맡는다. `asks` 사건으로 바로 바뀐다. 확인창·작업 중·문제가 먼저인 차례는 thread와 같다.
@@ -8800,3 +8808,16 @@ rc·no2-engine·pt의 검증 셸은 동일한 `scripts/workspace_record.py`로 �
 - **입력창.** 음성은 inbox 알림처럼 빈 입력창에만 친다. 쓰던 글이 있거나 읽지 못하면 보내지 않았다고 답한다.
 - **계약.** FRONT_API 1.214(`voice`·`voice_set`·`voice_reply`). agent 프로토콜은 그대로다.
 - **검증.** [음성 API 검증](testing-voice-t-3410.md).
+
+### 8.578 진행 보고를 없애고 기다림을 host가 정한다(12-26, t-3534)
+
+- **요청.** 사용자 「진행 보고 없애. 꼭」. 기다림을 알리는 방법은 q-8553에서 「명령 없음」을 골랐다.
+- **없앤 것.** 백분율과 활동 글을 시키는 안내, 1분마다 끼워 넣던 알림, 받아 저장하던 칸(`AgentStatus`의 `percent`·`progress`·`progress_at_ms`·`progress_since_ms`), agy sandbox의 임시 파일 길, 이것으로 「작업 중」을 정하던 셈. `Waiting for you` 글자와 견주는 곳도 모두 없앴다.
+- **기다림.** `ThreadView.user_wait`(`prompt`·`question`·`report`)로 든다. 까닭과 끝나는 때는 [사용법](usage.md#사용자를-기다리는-thread)에 있다. coordinator의 열린 요청은 지금처럼 「답할 것」 목록이 정본이라(§8.573) 이 값에 넣지 않는다. thread는 사용자에게 요청을 올릴 수 없다.
+- **묶음.** 배경 작업을 기다리는 쉼(`background_wait`)은 작업 중이다. 끝난 보고를 낸 뒤 남은 배경 작업은 세지 않는다. 배경 없이 쉬는 새 보고는 바로 검토 대기다. 답하지 않은 카드가 있으면 검토 대기가 아니라 확인 필요다.
+- **알림.** 카드와 확인 필요 보고는 보고 항목 하나로만 알린다(`waiting on you`를 더하지 않는다). `[진행 중]` 보고는 앞 알림에서 5분이 지나야 다시 알리고, 그때의 마지막 판을 알린다.
+- **기타 pane.** 질문을 host에 남길 길이 없어 빨강이 되는 것은 확인창과 문제뿐이다. 대화로 묻고 멈춘 pane은 쉬는 것으로 보인다.
+- **남긴 안내.** thread의 SessionStart와 brief, coordinator 안내에 「대화로만 묻지 않는다」가 있다.
+- **옛 판과 함께 쓰기.** `aaa report`는 숨은 명령으로 남아 어떤 인자든 성공하고 버린다. 옛 agent가 보내는 `report` 사건은 host가 맨 앞에서 버리고, 새 agent는 `harness.json`에 남은 옛 사건을 읽을 때 거른다. FRONT_API 1.216, agent 프로토콜은 그대로다. 이 셋은 옛 thread와 옛 agent가 모두 끝나면 지운다.
+- **agy hook.** 하는 일이 없어진 PostToolUse·Stop도 정의에는 남긴다. aaa는 전역 hook 파일이 이 정의와 글자까지 같아야 agy를 띄우므로, 빼면 이미 설치한 머신에서 agy가 시작하지 않는다.
+- **검증.** [진행 보고 없애기 검증](testing-no-progress-report-t-3534.md).

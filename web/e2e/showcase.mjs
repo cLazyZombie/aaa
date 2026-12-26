@@ -105,7 +105,7 @@ fs.writeFileSync(
     `[projects]\nroot = "${root}/projects"\nallow_profiles = ["*"]\ntick_secs = 1\n`,
 );
 
-// 보고를 쓰는 가짜 thread agent: 할 일에 따라 보고를 쓰거나(결정이면 먼저 `Waiting for you` 진행 보고), 「오래」면 보고 없이 일한다
+// 보고를 쓰는 가짜 thread agent: 할 일에 따라 보고를 쓰거나, 「오래」면 보고 없이 일한다
 fs.writeFileSync(
   `${root}/fake.sh`,
   `#!/bin/sh
@@ -119,15 +119,11 @@ while IFS= read -r line; do
       case "$task" in
         *오래*) printf '\\033[2m  · 시험을 돌리는 중…\\033[0m\\n' ;;
         *천천히*)
-          "$AA" report --percent 20 --activity '코드 읽기'
           printf '\\033[2m  · src/orders/export.rs를 읽는 중…\\033[0m\\n'
           read -r finish < "${root}/finish-thread"
-          "$AA" report --percent 70 --activity '변경 시험'
           printf '\\033[2m  · cargo test -p shop-api: 12 passed\\033[0m\\n'
-          "$AA" report --percent 100 --activity '보고'
           printf '[검수 대기] 결과를 확인할 차례\\n\\n## Report\\n주문 내역을 **CSV로 내보내기**를 더했다.\\n\\n- 주소: \\140GET /orders/export.csv\\140\\n- 기간·상태로 거르기\\n- 확인: 시험 12개 통과\\n\\n## Next\\n- 결과를 확인하고 병합하기\\n' > "$dir/report.md" ;;
         *결정*)
-          "$AA" report --percent 50 --activity 'Waiting for you'
           printf '[검수 대기] 결과를 확인할 차례\\n\\n## Report\\n로그인 저장 방식을 정해야 한다.\\n\\n- 쿠키 세션: 서버 상태가 필요하다\\n- JWT: 폐기가 어렵다\\n\\n## Next\\n- 쿠키 세션으로 정하기(추천)\\n' > "$dir/report.md" ;;
         *)
           mkdir -p "$dir/library"

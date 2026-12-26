@@ -123,7 +123,7 @@ async fn closed_peer_reply_survives_write_shutdown() {
         harness: "claude".into(),
         payload: json!({"hook_event_name":"UserPromptSubmit"}),
     };
-    let guidance = output("UserPromptSubmit", "Waiting for you");
+    let guidance = output("SessionStart", "안내");
     for reply in [format!("ok\n{guidance}"), "error: 거부\n".into(), String::new()] {
         let (client, server) = tokio::net::UnixStream::pair().unwrap();
         let (closed, wait) = tokio::sync::oneshot::channel();
@@ -277,9 +277,6 @@ fn hooks_only_link_sessions_and_never_set_state() {
         (c.kind.as_str(), c.harness_session.as_deref(), c.message),
         ("session", Some("019a4c5e-1f2b-7c3d-8e4f-a5b6c7d8e9f0"), None)
     );
-    let r = n("report", json!({"percent":250,"activity":"테스트 중\n이상한 줄"})).unwrap();
-    assert_eq!((r.kind.as_str(), r.percent), ("progress", Some(100)));
-    assert_eq!(r.message.as_deref(), Some("테스트 중이상한 줄"));
 }
 
 /// herdr `tests/cli/hooks.rs`의 Codex 세션 시험과 같은 경우들
@@ -302,85 +299,29 @@ fn settings_quote_exe_and_register_session_and_guidance_hooks() {
     assert_eq!(v["hooks"]["SessionStart"][0]["matcher"], "^(startup|resume|clear|compact|fork)$");
     let mut events: Vec<&str> = v["hooks"].as_object().unwrap().keys().map(String::as_str).collect();
     events.sort();
-    // 상태 hook(Stop·PermissionRequest·Notification)은 없다. PostToolUse는 진행 알림만 한다(herdr-projects setup.rs)
+    // 상태 hook(Stop·PermissionRequest·Notification)은 없다. PostToolUse는 생각 수준과 coordinator inbox에 쓴다
     assert_eq!(events, ["PostToolUse", "SessionStart", "UserPromptSubmit"]);
     // 다음 입력 예측은 끈다(q-4042 1A): 빠지거나 true면 Claude가 예측을 그린다
     assert_eq!(v["promptSuggestionEnabled"], serde_json::Value::Bool(false));
 }
 
-/// herdr-projects progress.rs `helpers_and_the_reporters_own_call_do_not_trigger`. PostToolUse는 안내만 하고 host 사건은
-/// 아니다(상태는 화면 감지가 정한다).
+/// SessionStart에만 넣는다: thread는 묻는 길 한 줄, 자동화는 재독 안내를 잇는다. coordinator·하위 agent·다른 사건은 없다(plan §8.578)
 #[test]
-fn helpers_and_the_reporters_own_call_get_no_guidance() {
-    assert_eq!(guide_kind(&json!({"hook_event_name":"PostToolUse","agent_id":"child"})), None);
-    assert_eq!(guide_kind(&json!({"hook_event_name":"PostToolUse","transcript_path":"/x/subagents/y.jsonl"})), None);
-    let own =
-        json!({"hook_event_name":"PostToolUse","tool_input":{"command":"/p/aaa report --percent 5 --activity x"}});
-    assert_eq!(guide_kind(&own), None);
-    let other = json!({"hook_event_name":"PostToolUse","tool_input":{"command":"/p/aaa thread list demo"}});
-    assert_eq!(guide_kind(&other), Some("PostToolUse"));
-    assert!(normalize("S", "claude", &other, 1).is_none(), "PostToolUse가 host 사건이 됐다");
-    assert_eq!(guide_kind(&json!({"hook_event_name":"SessionStart","source":"compact"})), Some("SessionStart"));
-    assert_eq!(guide_kind(&json!({"hook_event_name":"Stop"})), None);
-}
-
-#[test]
-fn automation_reentry_is_session_start_context_only() {
-    let mut rec = Progress::default();
+fn session_start_carries_the_ask_rule_and_the_automation_reentry() {
+    let start = json!({"hook_event_name":"SessionStart","source":"compact"});
     let reentry = "자동화 기억 재독: /work/.aaa/demo-t-0001/memory/memory.md";
-    let reader = Reader { thread: true, reentry: Some(reentry) };
-    for kind in ["SessionStart", "UserPromptSubmit", "PostToolUse"] {
-        let text = respond(&mut rec, kind, "aaa", 1_000_000, reader, false).unwrap_or_default();
-        assert_eq!(text.contains(reentry), kind == "SessionStart", "{kind}: {text}");
+    let thread = session_guidance(&start, true, None).unwrap();
+    assert!(thread.contains("`## Questions`") && thread.contains("대화로만 묻지 않고"), "{thread}");
+    assert_eq!(session_guidance(&start, true, Some(reentry)).unwrap(), format!("{thread}\n\n{reentry}"));
+    assert_eq!(session_guidance(&start, false, None), None);
+    for other in [
+        json!({"hook_event_name":"SessionStart","agent_id":"child"}),
+        json!({"hook_event_name":"UserPromptSubmit","prompt":"배포해 줘"}),
+        json!({"hook_event_name":"PostToolUse"}),
+        json!({"hook_event_name":"Stop"}),
+    ] {
+        assert_eq!(session_guidance(&other, true, Some(reentry)), None, "{other}");
     }
-}
-
-/// herdr-projects progress.rs `session_start_injects_instructions_and_resets_the_record`·
-/// `reminders_are_throttled_to_once_a_minute_and_stop_at_done`(초를 ms로)
-#[test]
-fn session_start_guides_and_reminders_are_throttled_to_once_a_minute() {
-    let mut rec = Progress { percent: Some(50), reported_at: 5, ..Progress::default() };
-    let thread = Reader { thread: true, reentry: None };
-    let text = respond(&mut rec, "SessionStart", "/p/aaa", 1_000_000, thread, false).unwrap();
-    assert!(text.contains("`/p/aaa report --percent 25"), "{text}");
-    assert!(!text.contains("자동화 기억"), "일반 thread에 기억 재독 안내가 섞였다: {text}");
-    assert_eq!(rec, Progress { reminded_at: 1_000_000, ..Progress::default() });
-
-    assert!(respond(&mut rec, "PostToolUse", "aaa", 1_030_000, thread, false).is_none());
-    assert!(respond(&mut rec, "PostToolUse", "aaa", 1_061_000, thread, false).is_some());
-    assert_eq!(rec.reminded_at, 1_061_000);
-    // 새 보고도 1분 동안 알림을 멈춘다
-    rec.reported_at = 1_100_000;
-    assert!(respond(&mut rec, "PostToolUse", "aaa", 1_130_000, thread, false).is_none());
-    assert!(respond(&mut rec, "PostToolUse", "aaa", 1_200_000, thread, false).is_some());
-    rec.percent = Some(100);
-    assert!(respond(&mut rec, "PostToolUse", "aaa", 9_000_000, thread, false).is_none());
-    assert!(
-        respond(&mut rec, "UserPromptSubmit", "aaa", 9_001_000, thread, false).unwrap().contains("Waiting for you")
-    );
-    assert!(respond(&mut rec, "Stop", "aaa", 9_002_000, thread, false).is_none());
     let out: Value = serde_json::from_str(&output("PostToolUse", "hi")).unwrap();
     assert_eq!(out, json!({"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"hi"}}));
-}
-
-/// 진행 안내는 역할별이다: thread만 report.md `## 진행` 줄을 받고, 외부 푸시 정책은 둘 다 받지 않는다(coordinator
-/// 안내에 있다). aaa가 친 입력(inbox 알림)에는 매 입력 알림을 넣지 않고 기록도 바꾸지 않는다.
-#[test]
-fn guidance_follows_the_reader_and_skips_prompts_typed_by_aaa() {
-    let mut rec = Progress::default();
-    let coordinator = respond(&mut rec, "SessionStart", "aaa", 1, Reader::default(), false).unwrap();
-    let thread = respond(&mut rec, "SessionStart", "aaa", 1, Reader { thread: true, reentry: None }, false).unwrap();
-    assert!(!coordinator.contains("`## 진행`") && thread.contains("`## 진행`"), "{coordinator}\n{thread}");
-    assert!(!thread.contains("외부 푸시") && !coordinator.contains("외부 푸시"));
-    let nudge =
-        json!({"hook_event_name":"UserPromptSubmit","prompt":"[aaa inbox] t-0001 new report (aaa inbox list demo)"});
-    let person = json!({"hook_event_name":"UserPromptSubmit","prompt":"배포해 줘"});
-    assert!(
-        typed_by_aaa(&nudge) && !typed_by_aaa(&person) && !typed_by_aaa(&json!({"hook_event_name":"UserPromptSubmit"}))
-    );
-    let before = rec.clone();
-    assert_eq!(respond(&mut rec, "UserPromptSubmit", "aaa", 120_000, Reader::default(), true), None);
-    assert_eq!(rec, before, "알림을 넣지 않은 입력은 다음 알림 시각을 바꾸지 않는다");
-    let prompt = respond(&mut rec, "UserPromptSubmit", "aaa", 120_000, Reader::default(), false).unwrap();
-    assert!(prompt.contains("새 일을") && prompt.contains("Waiting for you") && prompt.len() < 200, "{prompt}");
 }

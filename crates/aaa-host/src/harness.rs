@@ -2,7 +2,7 @@
 //!
 //! - agent가 보낸 사건(`HarnessEvent`)으로 pane별 상태를 바꾸고 front에 알린다. polling하지 않는다.
 //!   상태(working·idle·question)는 agent의 화면 감지가 낸다(herdr 0.9.5, plan §8.110). hook 사건은 harness 세션 ID와
-//!   진행 보고 정리에만 쓴다. 옛 agent의 hook 상태 사건(turn_start·turn_end 등)도 그대로 받는다.
+//!   대화 경계에만 쓴다. 옛 agent의 hook 상태 사건(turn_start·turn_end 등)도 그대로 받는다.
 //! - 질문은 한 pane에 열린 것을 하나로 묶는다(brief 안내 중 화면에서 연 질문과 화면 감지 질문이 같은 창이다).
 //!   답은 질문이 아직 열려 있고 세션이 살아 있는지 다시 본 뒤 adapter 키(기본 선택 Enter, 거절 Esc)로 보낸다.
 //! - 입력(brief 안내·메시지)은 harness가 작업 중이나 질문으로 보이면 accepted다(herdr-projects `agent_prompt_confirmed`:
@@ -49,7 +49,6 @@ struct Submission<'a> {
 struct LateReceipt {
     watch: crate::InputWatch,
     probe: ReceiptProbe,
-    waiting_at: Option<u64>,
 }
 
 impl<'a> Submission<'a> {
@@ -363,6 +362,10 @@ impl Host {
 
     /// agent가 harness 사건을 보냈다
     pub(crate) fn on_harness(self: &Arc<Self>, mid: &str, mut ev: HarnessEvent) {
+        // 옛 agent가 보내는 `aaa report`(백분율·활동·「Waiting for you」)는 버린다. 모든 머신이 1.216 뒤 판이면 지운다(plan §8.578)
+        if ev.harness == "report" {
+            return;
+        }
         if ev.harness == "agy" && ev.kind == "agy_receipt" {
             self.agy_brief_receipt(mid, &ev);
             return;
@@ -442,10 +445,6 @@ impl Host {
                 since_ms: ev.at_ms,
                 harness: ev.harness.clone(),
                 message: None,
-                percent: None,
-                progress: None,
-                progress_at_ms: None,
-                progress_since_ms: None,
                 harness_session: None,
                 seen: true,
                 plan: None,
@@ -456,9 +455,7 @@ impl Host {
                 model_observation: None,
                 provider_turn: None,
             });
-            if ev.harness != "report" {
-                st.harness = ev.harness.clone();
-            }
+            st.harness = ev.harness.clone();
             if ev.kind != "provider_turn" && (ev.kind == "session_start" || ev.harness_session.is_some()) {
                 st.harness_session = ev.harness_session.clone();
             }
@@ -477,14 +474,6 @@ impl Host {
                     "harness 상태: host 적용 판정"
                 );
             }
-            if ev.kind == "progress" && st.progress_at_ms.is_none_or(|at| ev.at_ms >= at) {
-                if st.progress != ev.message || st.progress_since_ms.is_none() {
-                    st.progress_since_ms = ev.message.as_ref().map(|_| ev.at_ms);
-                }
-                st.percent = ev.percent;
-                st.progress = ev.message.clone();
-                st.progress_at_ms = Some(ev.at_ms);
-            }
             // agent가 대화 기록에서 읽은 계획·배경 작업 수(차이 목록 S5): 상태는 바꾸지 않는다(참고 `pane-status` plan·background_tasks)
             if ev.kind == "plan" {
                 st.plan = ev.plan.clone();
@@ -497,12 +486,7 @@ impl Host {
                 st.background = None;
                 st.context = None;
             }
-            // 새 harness 세션: 옛 진행 보고는 이 세션을 말하지 않는다(herdr-projects progress `respond` SessionStart)
             if ev.kind == "session_start" {
-                st.percent = None;
-                st.progress = None;
-                st.progress_at_ms = None;
-                st.progress_since_ms = None;
                 st.model_observation = None;
                 let generation = ev.provider_turn.as_ref().map_or(ev.at_ms, |n| n.generation_ms);
                 st.provider_turn = provider_boundary(&st, generation, generation);
@@ -515,14 +499,6 @@ impl Host {
             if ev.kind == "prompt_submit" && st.provider_turn.as_ref().is_none_or(|n| ev.at_ms >= n.at_ms) {
                 let generation = st.provider_turn.as_ref().map_or(p.info.started_at_ms, |n| n.generation_ms);
                 st.provider_turn = provider_boundary(&st, ev.at_ms, generation);
-            }
-            // 사용자가 답했다: 옛 「Waiting for you」는 더 맞지 않다(herdr-projects `respond` UserPromptSubmit)
-            if matches!(ev.kind.as_str(), "prompt_submit" | "turn_start")
-                && st.progress.as_deref() == Some(crate::orch::WAITING)
-            {
-                st.progress = None;
-                st.progress_at_ms = None;
-                st.progress_since_ms = None;
             }
             // brief 화면 읽기가 먼저 질문을 열고 답할 수 있다. 아직 Question을 관측하지 않았다면
             // 종류·본문이 같은 첫 사건은 답한 그 창이다. 이미 관측한 막힘의 재질문은 agent 계약을 따른다.
@@ -619,10 +595,10 @@ impl Host {
             self.tick_wake.notify_one();
         }
         self.bump();
-        // harness 상태·진행 보고는 thread 묶음과 nudge를 바꿀 수 있다(transitions.rs, inbox.rs). 참고는 15초마다 보지만
+        // harness 상태는 thread 묶음과 nudge를 바꿀 수 있다(transitions.rs, inbox.rs). 참고는 15초마다 보지만
         // aaa는 사건마다 다시 세어, 짧은 턴도 전이로 남는다. thread는 보고를 먼저 다시 본다(orch.rs `refresh_report`).
         // 끝남은 보고 확인을 건 뒤에 미룬다(notice.rs `turn_finished`): ticker는 확인 중인 thread를 셈하지 않는다
-        if activity.is_some() || ev.kind == "progress" {
+        if activity.is_some() {
             let thread = self.thread_of_pane(&ev.session);
             match &thread {
                 Some(r) if r.status == ThreadStatus::Open => self.refresh_report(&r.project, &r.id),

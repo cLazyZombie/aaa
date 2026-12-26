@@ -698,7 +698,6 @@ fn completed_reply(harness: &str, start: u64, end: u64, text: &str) -> aaa_proto
         harness_session: None,
         message: None,
         question_kind: None,
-        percent: None,
         at_ms: end,
         transcript: None,
         plan: None,

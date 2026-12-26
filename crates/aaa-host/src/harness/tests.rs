@@ -149,7 +149,6 @@ fn older_events_do_not_change_the_activity() {
         harness_session: None,
         message: None,
         question_kind: None,
-        percent: None,
         at_ms,
         transcript: None,
         plan: None,
@@ -165,10 +164,6 @@ fn older_events_do_not_change_the_activity() {
         since_ms: 2_000,
         harness: "claude".into(),
         message: None,
-        percent: None,
-        progress: None,
-        progress_at_ms: None,
-        progress_since_ms: None,
         harness_session: None,
         seen: true,
         plan: None,
@@ -325,7 +320,6 @@ fn codex_event(kind: &str, at_ms: u64) -> HarnessEvent {
         harness_session: None,
         message: None,
         question_kind: None,
-        percent: None,
         transcript: None,
         plan: None,
         background: None,
@@ -1620,32 +1614,20 @@ async fn shell_harness_replacement_clears_the_previous_chat_identity() {
     assert_eq!(h.inner.lock().unwrap().panes["s"].transcript, None);
 }
 
+/// 옛 agent의 `aaa report` 사건은 버린다: 상태를 만들지도 바꾸지도 않는다(plan §8.578)
 #[tokio::test]
-async fn progress_activity_clock_survives_heartbeats_and_resets_with_activity_and_session() {
+async fn old_agent_progress_events_are_dropped() {
     let (h, _tmp) = host_with_pane();
-    let report = |at_ms, percent, text: &str| {
-        let mut ev = codex_event("progress", at_ms);
-        ev.percent = percent;
-        ev.message = Some(text.into());
-        h.on_harness("m", ev);
-        h.inner.lock().unwrap().panes["s"].agent.clone().unwrap()
-    };
-    assert_eq!(report(1000, Some(20), "구현 중").progress_since_ms, Some(1000));
-    let a = report(2000, Some(30), "구현 중");
-    assert_eq!((a.progress_since_ms, a.progress_at_ms, a.percent), (Some(1000), Some(2000), Some(30)));
-    let a = report(1500, Some(25), "늦은 옛 활동");
-    assert_eq!(
-        (a.progress.as_deref(), a.progress_since_ms, a.progress_at_ms),
-        (Some("구현 중"), Some(1000), Some(2000))
-    );
-    assert_eq!(report(3000, None, "검증 중").progress_since_ms, Some(3000));
-    report(4000, Some(50), crate::orch::WAITING);
-    h.on_harness("m", codex_event("prompt_submit", 5000));
-    assert_eq!(h.inner.lock().unwrap().panes["s"].agent.as_ref().unwrap().progress_since_ms, None);
-    report(6000, Some(60), "수리 중");
-    h.on_harness("m", codex_event("session_start", 7000));
-    let a = h.inner.lock().unwrap().panes["s"].agent.clone().unwrap();
-    assert_eq!((a.progress, a.progress_since_ms, a.progress_at_ms), (None, None, None));
+    let mut old = codex_event("progress", 1);
+    old.harness = "report".into();
+    old.message = Some("Waiting for you".into());
+    h.on_harness("m", old.clone());
+    assert_eq!(h.pane_agent("s"), None);
+    h.on_harness("m", codex_event("idle", 2));
+    let before = h.pane_agent("s");
+    old.at_ms = 3;
+    h.on_harness("m", old);
+    assert_eq!(h.pane_agent("s"), before);
 }
 
 /// `thread read`는 입력창의 흐린 글(Claude 다음 입력 예측)에 표지를 단다(t-1940). host 화면 사본(replay)에서 읽는 실제 길이다.
@@ -1790,9 +1772,9 @@ async fn thread_keys_separates_paste_from_enter() {
 }
 
 /// 실제 메시지·Next 전송 owner를 통과한다. 가짜 Codex는 입력 받음 뒤 잠깐 idle 화면을 낸다.
-/// hook이 없어도 이미 답한 기다림이 되살아나지 않으며, 새 기다림·실제 질문은 숨기지 않는다.
+/// 카드 없는 확인 필요 보고는 답이 들어가면 끝나고 되살아나지 않으며, 새 보고·실제 질문은 숨기지 않는다.
 #[tokio::test]
-async fn codex_message_and_next_do_not_revive_previous_waiting_report() {
+async fn codex_message_and_next_end_the_wait_of_an_acked_report() {
     use aaa_common::conn::{FrameRx, spawn_writer};
     use aaa_proto::{AgentResponse, LinkMsg, Role, ThreadGroup, ThreadKind};
     for hooked in [false, true] {
@@ -1805,12 +1787,17 @@ async fn codex_message_and_next_do_not_revive_previous_waiting_report() {
             r.status = ThreadStatus::Open;
             r.brief = BriefState::Delivered;
             r.next = vec!["다음 작업".into()];
+            let report = "[확인 필요] 장비를 켠다\n\n## Next\n- 다음 작업\n";
+            let dir = h.project_dir("demo").unwrap().join("threads");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("t-0001.md"), report).unwrap();
+            r.report_hash = Some(hex::encode(<sha2::Sha256 as sha2::Digest>::digest(report)));
+            r.acked_hash = r.report_hash.clone();
+            r.report_changed_ms = Some(1);
             h.db.thread_import("demo", &r.id, "open", &serde_json::to_string(&r).unwrap()).unwrap();
             h.on_harness("m", codex_event("idle", 1));
-            let mut waiting = codex_event("progress", 2);
-            waiting.message = Some(crate::orch::WAITING.into());
-            h.on_harness("m", waiting.clone());
-            assert_eq!(h.thread_view(&r).group, ThreadGroup::WaitingOnYou);
+            let view = h.thread_view(&r);
+            assert_eq!((view.group, view.user_wait), (ThreadGroup::WaitingOnYou, Some(aaa_proto::UserWait::Report)));
 
             let (writer, reader) = tokio::io::duplex(65536);
             let conn = crate::AgentConn::new(spawn_writer(writer, aaa_proto::MAX_FRAME), 1);
@@ -1853,10 +1840,6 @@ async fn codex_message_and_next_do_not_revive_previous_waiting_report() {
                             if data.0 == b"\r" {
                                 if hooked {
                                     fake_host.on_harness("m", codex_event("prompt_submit", 3));
-                                    assert!(
-                                        fake_host.pane_agent("s").unwrap().progress.is_none(),
-                                        "hook이 옛 기다림을 지운다"
-                                    );
                                 }
                                 // 감지의 working이 받음 신호다. 곧바로 idle로 돌아온 중간 화면도 처리한다.
                                 fake_host.on_harness("m", codex_event("working", 4));
@@ -1902,10 +1885,10 @@ async fn codex_message_and_next_do_not_revive_previous_waiting_report() {
             );
             h.on_harness("m", codex_event("working", 6));
             assert_eq!(h.thread_view(&r).group, ThreadGroup::Working);
-            // 새 턴의 새 기다림은 다시 보인다.
-            waiting.at_ms = 7;
-            h.on_harness("m", waiting);
+            // 그 뒤 새로 낸 확인 필요 보고는 다시 보인다.
             h.on_harness("m", codex_event("idle", 8));
+            assert_ne!(h.thread_view(&r).group, ThreadGroup::WaitingOnYou);
+            r.report_changed_ms = Some(aaa_common::util::now_ms() + 60_000);
             assert_eq!(h.thread_view(&r).group, ThreadGroup::WaitingOnYou);
             h.on_harness("m", codex_event("question", 9));
             assert!(h.open_question_of("s").is_some());
@@ -1925,7 +1908,6 @@ async fn plan_events_set_counts_without_changing_the_activity() {
         harness_session: None,
         message: None,
         question_kind: None,
-        percent: None,
         at_ms,
         transcript: None,
         plan,
@@ -1996,7 +1978,6 @@ async fn a_late_question_event_does_not_reopen_the_answered_question() {
         harness_session: None,
         message: Some("Bash make test".into()),
         question_kind: Some("permission".into()),
-        percent: None,
         at_ms,
         transcript: None,
         plan: None,

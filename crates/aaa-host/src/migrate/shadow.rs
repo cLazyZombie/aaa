@@ -1,7 +1,8 @@
 //! shadow 비교(plan §15 2): `scripts/m4/shadow-capture.sh`가 같은 시각에 모은 원자료를 다시 읽어 표를 낸다.
 //!
 //! aaa host는 herdr pane을 보지 못한다(소유 도구가 다르다). 그래서 지금 운영 thread에 대해서는 같은 시각·같은 입력
-//! (thread 기록, herdr agent 상태와 그 지속 시간, 진행 보고, 보고 사본)을 두 규칙에 넣어 비교한다.
+//! (thread 기록, herdr agent 상태와 그 지속 시간, 보고 사본)을 두 규칙에 넣어 비교한다. 0.2 진행 보고는 aaa가 쓰지 않아
+//! 읽지 않는다(plan §8.578): 진행 보고가 묶음을 정한 줄은 아래의 재현 안 된 줄이 된다.
 //!
 //! - `hp_cli`: herdr-projects CLI가 그때 낸 묶음(정답).
 //! - `hp_replay`: 같은 입력에 herdr-projects `thread::group()`(1f05c00 src/thread.rs:565)을 옮긴 규칙. `hp_cli`와
@@ -27,20 +28,6 @@ use crate::orch::{ThreadRec, thread_group};
 const STARTING_TIMEOUT_SECS: i64 = 300;
 const BLOCKED_DEBOUNCE_SECS: i64 = 30;
 const NOT_READY_SECS: i64 = 60;
-/// `progress.rs`
-const ACTIVITY_TTL_SECS: i64 = 300;
-const WAITING: &str = "Waiting for you";
-
-/// 진행 보고(`herdr-projects report`) 기록
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct SelfReport {
-    pub pane_id: String,
-    pub terminal_id: String,
-    pub activity: String,
-    pub percent: Option<u8>,
-    pub reported_at: i64,
-}
 
 /// 두 규칙에 똑같이 넣는 입력
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -57,23 +44,6 @@ pub struct Facts {
     /// herdr agent 상태(idle·working·blocked·done·unknown). agent를 못 찾으면 None
     pub agent_state: Option<String>,
     pub state_secs: i64,
-    /// 진행 보고(있으면 activity·percent·지난 초)
-    pub self_activity: Option<String>,
-    pub self_percent: Option<u8>,
-    pub self_age_secs: Option<i64>,
-}
-
-impl Facts {
-    fn self_waiting(&self) -> bool {
-        self.self_activity.as_deref() == Some(WAITING) && self.agent_state.as_deref() != Some("working")
-    }
-
-    fn self_working(&self) -> bool {
-        self.self_activity.is_some()
-            && self.self_percent != Some(100)
-            && self.self_activity.as_deref() != Some(WAITING)
-            && self.self_age_secs.is_some_and(|a| a < ACTIVITY_TTL_SECS)
-    }
 }
 
 /// herdr-projects `thread::group()`을 옮겼다(줄 번호 주석도 원본대로). 결과는 0.2 token.
@@ -96,7 +66,7 @@ pub fn hp_group(f: &Facts, now_s: i64) -> &'static str {
         return "waiting-on-you";
     }
     // 4
-    if (state == Some("blocked") && f.state_secs >= BLOCKED_DEBOUNCE_SECS) || f.self_waiting() {
+    if state == Some("blocked") && f.state_secs >= BLOCKED_DEBOUNCE_SECS {
         return "waiting-on-you";
     }
     // 5
@@ -105,7 +75,7 @@ pub fn hp_group(f: &Facts, now_s: i64) -> &'static str {
         return "ready-for-review";
     }
     // 6
-    if matches!(state, Some("working") | Some("blocked")) || f.prompt_pending || f.self_working() {
+    if matches!(state, Some("working") | Some("blocked")) || f.prompt_pending {
         return "working";
     }
     // 7
@@ -221,10 +191,6 @@ pub fn aaa_group(f: &Facts, now_s: i64) -> ThreadGroup {
         since_ms: now_ms.saturating_sub((f.state_secs.max(0) as u64) * 1000),
         harness: String::new(),
         message: None,
-        percent: f.self_percent,
-        progress: f.self_activity.clone(),
-        progress_at_ms: f.self_age_secs.map(|a| now_ms.saturating_sub((a.max(0) as u64) * 1000)),
-        progress_since_ms: None,
         harness_session: None,
         // herdr `done`은 「끝남(안 봄)」이다. 묶음 규칙은 이 값을 보지 않는다
         seen: f.agent_state.as_deref() != Some("done"),
@@ -243,15 +209,9 @@ pub fn aaa_group(f: &Facts, now_s: i64) -> ThreadGroup {
 pub const UNCLASSIFIED: &str = "분류 안 됨(규칙을 다시 본다)";
 
 /// 차이의 까닭(규칙을 읽고 정한 분류)
-pub fn reason(f: &Facts, hp: &str, _aaa: &str) -> String {
+pub fn reason(f: &Facts) -> String {
     if f.agent_state.as_deref() == Some("unknown") {
         return "herdr `unknown`(셸·모르는 프로그램)을 aaa는 agent 없음으로 본다".into();
-    }
-    if f.agent_state.is_none() && f.self_activity.is_some() {
-        return "agent 없이 진행 보고만 있다: aaa 상태는 harness 활동이 있어야 진행 보고를 담는다".into();
-    }
-    if hp == "ready-for-review" && f.pane_exists && f.self_age_secs.is_some() && f.self_percent != Some(100) {
-        return "진행을 보고하는 agent의 중간 보고: aaa는 `Done`일 때만 검토 대기다(plan §8.85)".into();
     }
     UNCLASSIFIED.into()
 }
@@ -333,37 +293,22 @@ pub fn analyze_tick(dir: &Path, opts: &Opts) -> Result<Vec<Row>> {
         serde_json::from_str(&std::fs::read_to_string(dir.join("tick.json")).context("tick.json")?)?;
     let now_s = meta["started"].as_i64().unwrap_or(0);
     let mut rows = Vec::new();
-    // 머신별 herdr 스냅샷·진행 보고
+    // 머신별 herdr 스냅샷
     let mut snaps: BTreeMap<String, Snapshot> = BTreeMap::new();
-    let mut reports: BTreeMap<String, Vec<SelfReport>> = BTreeMap::new();
     for e in std::fs::read_dir(dir)?.filter_map(|e| {
         e.inspect_err(|error| aaa_common::diagnostic::observe(error, "선택 자료를 읽지 못해 기존 fallback을 쓴다")).ok()
     }) {
         let name = e.file_name().to_string_lossy().to_string();
-        if let Some(m) = name.strip_prefix("herdr-").and_then(|n| n.strip_suffix(".json")) {
-            if let Some(s) = read(dir, &name).and_then(|t| {
+        if let Some(m) = name.strip_prefix("herdr-").and_then(|n| n.strip_suffix(".json"))
+            && let Some(s) = read(dir, &name).and_then(|t| {
                 source::parse_snapshot(&t)
                     .inspect_err(|error| {
                         aaa_common::diagnostic::observe(error, "선택 자료를 읽지 못해 기존 fallback을 쓴다")
                     })
                     .ok()
-            }) {
-                snaps.insert(m.to_string(), s);
-            }
-        } else if let Some(m) = name.strip_prefix("progress-").and_then(|n| n.strip_suffix(".txt"))
-            && let Some(t) = read(dir, &name)
+            })
         {
-            let v = sections(&t)
-                .into_iter()
-                .filter_map(|(_, b)| {
-                    serde_json::from_str(&b)
-                        .inspect_err(|error| {
-                            aaa_common::diagnostic::observe(error, "선택 자료를 읽지 못해 기존 fallback을 쓴다")
-                        })
-                        .ok()
-                })
-                .collect();
-            reports.insert(m.to_string(), v);
+            snaps.insert(m.to_string(), s);
         }
     }
     if let Some(text) = read(dir, "hp-threads.json") {
@@ -400,18 +345,6 @@ pub fn analyze_tick(dir: &Path, opts: &Opts) -> Result<Vec<Row>> {
                     Some(st) if *st == t.last_state => secs_since(&t.last_state_change, now_s),
                     _ => 0,
                 };
-                let terminal = agent.map(|a| a.terminal_id.clone()).unwrap_or_default();
-                if let Some(r) = reports.get(&machine).and_then(|v| {
-                    v.iter().find(|r| {
-                        r.pane_id == t.pane_id
-                            && (terminal.is_empty() || r.terminal_id.is_empty() || r.terminal_id == terminal)
-                            && r.reported_at > 0
-                    })
-                }) {
-                    f.self_activity = Some(r.activity.clone());
-                    f.self_percent = r.percent;
-                    f.self_age_secs = Some(now_s - r.reported_at);
-                }
             } else {
                 // 스냅샷을 못 읽은 tick: 0.2 CLI도 「session unreachable」로 기록을 보인다
                 f.agent_state = (!t.last_state.is_empty()).then(|| t.last_state.clone());
@@ -437,7 +370,7 @@ pub fn analyze_tick(dir: &Path, opts: &Opts) -> Result<Vec<Row>> {
             let (agree, why) = match &hp_cli {
                 Some(cli) if reproduced => {
                     let same = *cli == aaa;
-                    (Some(same), (!same).then(|| reason(&f, cli, &aaa)))
+                    (Some(same), (!same).then(|| reason(&f)))
                 }
                 Some(_) => (None, Some("입력 재현 안 됨".into())),
                 None => (None, None),
@@ -709,7 +642,7 @@ mod tests {
     }
 
     #[test]
-    fn launch_and_self_report_rules_match() {
+    fn launch_rules_match() {
         let both = |f: &Facts| (hp_group(f, NOW), token(aaa_group(f, NOW)));
         // brief를 아직 못 넣었고 agent가 준비 안 된 채 60초: 둘 다 확인 필요
         let mut f = open();
@@ -726,18 +659,6 @@ mod tests {
         let mut g = open();
         g.pane_exists = false;
         assert_eq!(both(&g), ("waiting-on-you", "waiting-on-you"));
-        // 진행 보고 「Waiting for you」, agent idle
-        let mut w = open();
-        w.agent_state = Some("idle".into());
-        w.self_activity = Some(WAITING.into());
-        w.self_age_secs = Some(10);
-        assert_eq!(both(&w), ("waiting-on-you", "waiting-on-you"));
-        // 5분 안 진행 보고(100% 아님)면 idle이어도 작업 중, 5분 지나면 쉼
-        w.self_activity = Some("시험 중".into());
-        w.self_percent = Some(40);
-        assert_eq!(both(&w), ("working", "working"));
-        w.self_age_secs = Some(301);
-        assert_eq!(both(&w), ("idle", "idle"));
         // 시작 중: 5분까지 작업 중, 넘으면 확인 필요
         let mut s = open();
         s.status = "starting".into();

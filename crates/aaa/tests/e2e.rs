@@ -34,11 +34,10 @@ listen = ""
 mode = "none"
 "#;
 
-/// 쉬고 있는 가짜 Claude: SessionStart hook(대화 기록 위치)과 진행 보고를 내고 입력 상자를 그린 채 기다린다.
+/// 쉬고 있는 가짜 Claude: SessionStart hook(대화 기록 위치)을 내고 입력 상자를 그린 채 기다린다.
 /// `$1`은 aaa 실행 파일, `$2`는 hook JSON이다.
 const IDLE_CLAUDE: &str = r#"#!/bin/sh
 "$1" hook --agent claude "$2"
-"$1" report --percent 40 --activity 정리
 printf '────────────────\n\342\235\257 \n────────────────\n  ? for shortcuts'
 exec cat
 "#;
@@ -57,7 +56,7 @@ fn idle_claude_pane(lab: &Lab, h: &lab::Node, transcript: &std::path::Path) -> S
 }
 
 /// host를 죽였다 살려도 세션이 남고, agent가 끊기면 읽기 전용이 되며, agent가 돌아오면 다시 입력된다.
-/// host와 agent를 함께 다시 띄워도 harness 상태·진행·대화 기록 위치가 되살아난다(다음 hook을 기다리지 않는다).
+/// host와 agent를 함께 다시 띄워도 harness 상태·대화 기록 위치가 되살아난다(다음 hook을 기다리지 않는다).
 #[test]
 fn host_restart_keeps_sessions_and_disconnect_is_readonly() {
     let mut lab = Lab::new();
@@ -73,7 +72,7 @@ fn host_restart_keeps_sessions_and_disconnect_is_readonly() {
     h.ok(&["pane", "run", &id, "echo mark-$((6*7))"]);
     h.wait_output(&id, "mark-42", T);
 
-    // 쉬고 있는 Claude pane(SessionStart hook과 진행 보고 뒤 입력 상자에서 기다린다): 다시 떠도 상태·진행·대화 보기가
+    // 쉬고 있는 Claude pane(SessionStart hook 뒤 입력 상자에서 기다린다): 다시 떠도 상태·대화 보기가
     // 남아야 한다. 상태는 화면(입력 상자, herdr claude.toml `live_prompt_box`)으로 안다.
     let dir = claude.join("projects").join("-lab");
     std::fs::create_dir_all(&dir).unwrap();
@@ -91,19 +90,19 @@ fn host_restart_keeps_sessions_and_disconnect_is_readonly() {
     let mut ev = lab::Events::connect(&h);
     let cid = idle_claude_pane(&lab, &h, &tr);
     let chat_len = || h.json(&["pane", "chat", &cid]).ok().and_then(|v| v["messages"].as_array().map(|m| m.len()));
-    ev.wait("쉬는 Claude 상태·진행", T, |e| {
+    ev.wait("쉬는 Claude 상태", T, |e| {
         match e {
             aaa_proto::FrontEvent::State { panes, .. } => panes
                 .iter()
                 .find(|p| p.id == cid)
                 .and_then(|p| p.agent.as_ref())
-                .filter(|a| a.activity == aaa_proto::AgentActivity::Idle && a.percent == Some(40)),
+                .filter(|a| a.activity == aaa_proto::AgentActivity::Idle),
             _ => None,
         }
         .map(|_| ())
     });
     assert_eq!(chat_len(), Some(2));
-    // thread가 아닌 pane의 Claude hook에는 진행 안내를 넣지 않는다(aaa가 hook 설정을 주는 세션만, herdr-projects
+    // thread가 아닌 pane의 Claude hook에는 안내를 넣지 않는다(aaa가 hook 설정을 주는 세션만, herdr-projects
     // `managed`). 이 가짜는 hook 출력을 화면에 낸다
     let read = h.ok(&["pane", "read", &cid, "--lines", "1000"]);
     assert!(!read["text"].as_str().unwrap().contains("additionalContext"), "{read}");
@@ -260,7 +259,7 @@ fn stale_working_left_by_hooks_turns_idle_from_the_screen() {
     let file = h.state.join("agent").join("sessions").join(&id).join("harness.json");
     let old = serde_json::json!([{
         "session": id, "harness": "claude", "kind": "turn_start", "harness_session": "3c2b1a09-8f7e-4d6c-9b5a-4f3e2d1c0b9a",
-        "message": null, "question_kind": null, "percent": null, "at_ms": lab::now_ms() - 10 * 3600 * 1000,
+        "message": null, "question_kind": null, "at_ms": lab::now_ms() - 10 * 3600 * 1000,
     }]);
     std::fs::write(&file, old.to_string()).unwrap();
     lab.spawn("host2", &h, &["host"]);
@@ -368,21 +367,21 @@ fn stale_working_left_by_hooks_turns_idle_from_the_screen() {
     lab.kill("agent2");
 }
 
-/// pane 안 Codex가 낸 것처럼 notify 사건 셋을 보내고, 하나 보낼 때마다 진행 보고로 끝을 알린다. `$1`은 aaa 실행 파일이다.
+/// pane 안 Codex가 낸 것처럼 notify 사건 셋을 보내고, 하나 보낼 때마다 끝을 화면에 알린다. `$1`은 aaa 실행 파일이다.
 /// 둘째는 그 Codex 안에서 돈 중첩 thread다(물려받은 `CODEX_THREAD_ID`가 사건의 thread-id와 다르다).
-/// 진행 보고 뒤에는 Enter를 기다린다: 시험이 그 단계를 본 뒤에 다음 사건을 보낸다.
+/// 알린 뒤에는 Enter를 기다린다: 시험이 그 단계를 본 뒤에 다음 사건을 보낸다.
 const NESTED_CODEX: &str = r#"#!/bin/sh
 A=0a0a0a0a-0000-4000-8000-00000000000a
 B=0b0b0b0b-0000-4000-8000-00000000000b
 C=0c0c0c0c-0000-4000-8000-00000000000c
 "$1" hook --agent codex "{\"type\":\"agent-turn-complete\",\"thread-id\":\"$A\"}"
-"$1" report --percent 10 --activity 하나
+echo step-one
 read _
 CODEX_THREAD_ID=$A "$1" hook --agent codex "{\"type\":\"agent-turn-complete\",\"thread-id\":\"$B\"}"
-"$1" report --percent 20 --activity 둘
+echo step-two
 read _
 CODEX_THREAD_ID=$C "$1" hook --agent codex "{\"type\":\"agent-turn-complete\",\"thread-id\":\"$C\"}"
-"$1" report --percent 30 --activity 셋
+echo step-three
 exec cat
 "#;
 
@@ -400,32 +399,26 @@ fn nested_codex_events_do_not_replace_the_pane_session() {
     wait_for("labA 연결", T, || h.connected("labA").then_some(()));
     let script = lab.root.join("nested-codex.sh");
     std::fs::write(&script, NESTED_CODEX).unwrap();
-    let mut ev = lab::Events::connect(&h);
     let id = h.new_pane(None, "labA", Some("x1"), &["/bin/sh", script.to_str().unwrap(), lab::BIN], None);
-    // hook은 agent가 host에 보낸 뒤에 답하므로 사건은 보낸 차례로 온다: 그 단계의 진행 보고가 실린 상태 사건의 세션 ID를 본다.
-    // host는 상태 사건을 그때의 최신 하나로 합쳐 보낸다(front.rs `state_task`, watch). 스크립트가 쉬지 않고 셋을 보내면
-    // 빠른 머신에서는 한 단계의 상태 사건이 오지 않거나 다음 단계의 세션이 실린다(GitHub CI ubuntu 287c1d1은 세션 시작부터
-    // 셋째 보고까지 35ms). 그래서 단계를 본 뒤에 Enter로 다음 단계를 보낸다
-    let mut session_at = |step: &str| {
-        ev.wait(step, T, |e| match e {
-            aaa_proto::FrontEvent::State { panes, .. } => panes
-                .iter()
-                .find(|p| p.id == id)
-                .and_then(|p| p.agent.as_ref())
-                .filter(|a| a.progress.as_deref() == Some(step))
-                .map(|a| a.harness_session.clone()),
-            _ => None,
-        })
+    // hook은 agent가 host에 보낸 뒤에 답한다. 그 뒤에 찍은 글은 같은 연결로 사건을 뒤따르므로, 글이 host에 보이면 사건도 처리됐다.
+    // 스크립트는 단계마다 Enter를 기다려 다음 사건이 앞 단계의 값을 덮지 않는다
+    let session_at = |step: &str| {
+        h.wait_output(&id, step, T);
+        h.pane(&id)["agent"]["harness_session"].as_str().map(str::to_string)
     };
-    assert_eq!(session_at("하나").as_deref(), Some("0a0a0a0a-0000-4000-8000-00000000000a"), "바깥 표지를 물려받았다");
+    assert_eq!(
+        session_at("step-one").as_deref(),
+        Some("0a0a0a0a-0000-4000-8000-00000000000a"),
+        "바깥 표지를 물려받았다"
+    );
     h.ok(&["pane", "send-keys", &id, "enter"]);
     assert_eq!(
-        session_at("둘").as_deref(),
+        session_at("step-two").as_deref(),
         Some("0a0a0a0a-0000-4000-8000-00000000000a"),
         "중첩 thread가 세션을 바꿨다"
     );
     h.ok(&["pane", "send-keys", &id, "enter"]);
-    assert_eq!(session_at("셋").as_deref(), Some("0c0c0c0c-0000-4000-8000-00000000000c"));
+    assert_eq!(session_at("step-three").as_deref(), Some("0c0c0c0c-0000-4000-8000-00000000000c"));
 }
 
 /// 원격 agent 등록(TLS 1.3 + 확인 코드)과 원격 pane. 틀린 코드는 거부되고 곧바로 끝나는 명령도 결과가 남는다.

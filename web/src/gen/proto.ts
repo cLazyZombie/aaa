@@ -2347,6 +2347,8 @@ export type ReportAttention = "completed" | "needs_user";
 
 export type ThreadStage = "merge_ready" | "landing";
 
+export type UserWait = "prompt" | "question" | "report";
+
 export type ThreadFollowup = { id: string, revision: string, line: string,
 /**
  * 같은 프로젝트의 후속 할 일 표시 ID. 버림일 때는 없다.
@@ -2444,7 +2446,11 @@ automation_trigger?: string, status: ThreadStatus,
 /**
  * 끝남 기록 뒤 아직 정리 응답을 확정하지 못했다. 같은 resolve로 이어간다.
  */
-cleanup_pending?: boolean, artifacts?: Array<ArtifactStatus>, group: ThreadGroup, brief: BriefState, pane: string | null, cwd: string | null, work_dir: string | null, branch: string | null, report_hash: string | null, report_attention?: ReportAttention,
+cleanup_pending?: boolean, artifacts?: Array<ArtifactStatus>, group: ThreadGroup,
+/**
+ * 멈춰서 사용자를 기다리는 까닭(FRONT_API 1.216). 기다리지 않거나 옛 host면 없다
+ */
+user_wait?: UserWait, brief: BriefState, pane: string | null, cwd: string | null, work_dir: string | null, branch: string | null, report_hash: string | null, report_attention?: ReportAttention,
 /**
  * 회수한 보고의 작업 단계. 옛 host·표지 없는 보고·끝난 thread는 생략한다.
  */
@@ -2889,23 +2895,7 @@ export type ProviderFailureKind = "overloaded" | "authentication" | "allowance" 
 
 export type ContextCompaction = { before: number, after: number, };
 
-export type AgentStatus = { activity: AgentActivity, since_ms: number, harness: string, message: string | null,
-/**
- * `aaa report --percent`
- */
-percent: number | null,
-/**
- * `aaa report --activity`
- */
-progress: string | null,
-/**
- * 마지막 `aaa report` 시각. 5분이 지나면 진행 보고로 「작업 중」을 정하지 않는다(herdr-projects `ACTIVITY_TTL_MS`).
- */
-progress_at_ms: number | null,
-/**
- * 지금 활동 글이 처음 보고된 때(FRONT_API 1.104). 같은 활동의 진행률·정기 보고는 시작을 바꾸지 않는다.
- */
-progress_since_ms?: number, harness_session: string | null,
+export type AgentStatus = { activity: AgentActivity, since_ms: number, harness: string, message: string | null, harness_session: string | null,
 /**
  * 마지막으로 쉼(`Idle`)이 된 뒤 사람이 이 pane을 봤다. false면 「끝남(안 봄)」이다(herdr `PaneState::seen`:
  * 작업·질문에서 쉼으로 끝날 때 보는 화면이 없으면 false, 그 pane을 보면 true).

@@ -151,7 +151,6 @@ async fn compaction_goes_to_an_old_host_as_working() {
         harness_session: None,
         message: None,
         question_kind: None,
-        percent: None,
         at_ms: util::now_ms(),
         transcript: None,
         plan: None,
@@ -223,7 +222,7 @@ async fn codex_start_before_pane_registration_waits_for_registration() {
     });
     a.attach(&paths, &spec).await.unwrap();
     let hooks::Reply::Text(reply) = pending.await.unwrap().unwrap() else { panic!("hook 안내 형식") };
-    assert!(reply.contains("report --percent 25"), "{reply}");
+    assert!(reply.contains("`## Questions`"), "{reply}");
     let (_, bytes) = out.recv().await.unwrap();
     let event: LinkMsg = serde_json::from_slice(&bytes).unwrap();
     assert!(matches!(event, LinkMsg::Event(AgentEvent::Harness(ev)) if ev.kind == "session_start"));

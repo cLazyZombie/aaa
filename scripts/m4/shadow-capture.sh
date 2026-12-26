@@ -62,9 +62,6 @@ while :; do
   for spec in "${herdr[@]}"; do
     name="${spec%%=*}" target="${spec#*=}"
     on "$target" "$dir/herdr-$name.json" "herdr api snapshot"
-    # herdr-projects 진행 보고 기록(pane마다, group의 self_working·self_waiting 입력)
-    on "$target" "$dir/progress-$name.txt" \
-      "for f in \"\${HERDR_PROJECTS_ROOT:-\$HOME/.herdr-projects}\"/.progress/*.json; do [ -f \"\$f\" ] || continue; echo \"=== \$(basename \"\$f\")\"; cat \"\$f\"; echo; done"
   done
   aaa='$HOME/.local/bin/aaa'
   on "$aaa_host" "$dir/aaa-threads.json" "$aaa thread list --json"

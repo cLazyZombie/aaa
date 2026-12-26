@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createHash } from "node:crypto";
-import { finishFixtureFollowups, root, AA, aaa, until, step, browser, webkit, pairPage, inList, domIs, shot, waitOutput, drawerSettled } from "../lib/harness.mjs";
+import { finishFixtureFollowups, root, aaa, until, step, browser, webkit, pairPage, inList, domIs, shot, drawerSettled } from "../lib/harness.mjs";
 
 const config = `${root}/c/host.toml`;
 fs.writeFileSync(config, fs.readFileSync(config, "utf8")
@@ -15,11 +15,6 @@ async function scenario(engine, width, agent, rows) {
   fs.writeFileSync(`${root}/mark-task.md`, "질문 표지 확인\n");
   const t = aaa("thread", "start", "demo", "--title", "질문 표지", "--machine", "labA", "--profile", `fake-${agent}`, "--kind", "dir", "--task-file", `${root}/mark-task.md`);
   await until("첫 보고", () => aaa("thread", "show", t.id).report_hash);
-  // 작업 중 판정은 보고 첫 줄이 아니라 실제 세션의 미완료 진행 보고로 정한다.
-  fs.writeFileSync(`${root}/mark-progress.sh`, `"${AA}" report --percent 50 --activity '질문 표지 시험'\nprintf 'mark-progress-done\\n'\n`);
-  aaa("pane", "run", t.pane, `post-probe ${root}/mark-progress.sh`);
-  await waitOutput(t.pane, "mark-progress-done");
-  await until("작업 중 진행 보고", () => aaa("thread", "show", t.id).agent?.percent === 50);
   const write = async body => {
     fs.writeFileSync(`${t.work_dir}/report.md`, body);
     const hash = createHash("sha256").update(body).digest("hex");
@@ -46,7 +41,7 @@ async function scenario(engine, width, agent, rows) {
     }
     await domIs(page, "질문 없는 줄 반영", id => {
       const row = document.querySelector(`[data-testid="thread-demo-${id}"]`);
-      return !!row?.querySelector('.state-cell[data-tone="run"]') && !row.querySelector(".thread-question");
+      return !!row?.querySelector('.state-cell[data-tone="rest"]') && !row.querySelector(".thread-question");
     }, t.id);
     const source = `[결정 필요] 질문 2개: ${label}\n\n## Questions\n### 1. 진행\n- A 진행\n- B 보류\n### 2. 색\n- A 회색\n- B 파랑\n`;
     const v = await write(source);
@@ -74,7 +69,7 @@ async function scenario(engine, width, agent, rows) {
     aaa("thread", "ack", t.id);
     await domIs(page, "답한 질문 재보고 뒤 표지 없음", id => {
       const row = document.querySelector(`[data-testid="thread-demo-${id}"]`);
-      return !!row?.querySelector('.state-cell[data-tone="run"]') && !row.querySelector(".thread-question");
+      return !!row?.querySelector('.state-cell[data-tone="rest"]') && !row.querySelector(".thread-question");
     }, t.id);
     assert.deepEqual(errors, []);
   } finally {

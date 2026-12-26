@@ -415,16 +415,9 @@ impl Host {
                 return Err(before("agy의 빈 입력창을 확인하지 못했다".into()));
             }
         }
-        let hooked = agent.as_ref().is_some_and(|a| a.harness != "report");
+        let hooked = agent.is_some();
         // 이미 작업 중이면 새 본문의 대화·큐 영수증을 우선한다. 이전 Working 상태는 수락 증거가 아니다.
-        let busy = hooked && agent.as_ref().is_some_and(|a| a.activity == AgentActivity::Working);
-        // herdr-projects progress::respond(UserPromptSubmit)와 같은 정리다. 전역 hook이 없는 Codex도
-        // 입력 받음(working·question·화면 변화)을 확인한 바로 그 자리에서 직전 기다림을 끝낸다.
-        // 전송 전에 거부되거나 받음이 unknown이면 지우지 않으며, 그 사이 새로 온 보고도 지키도록 시각을 묶는다.
-        let waiting_at = agent
-            .as_ref()
-            .filter(|a| a.progress.as_deref() == Some(crate::orch::WAITING))
-            .and_then(|a| a.progress_at_ms);
+        let busy = agent.as_ref().is_some_and(|a| a.activity == AgentActivity::Working);
         let watch = watch.or_else(|| message_thread.map(|_| conn.watch_input(pane, false)));
         let input_watch = watch.as_ref().map(Arc::downgrade);
         // unknown으로 끝난 대기자가 남아도 host 자체를 붙잡지 않는다.
@@ -437,7 +430,6 @@ impl Host {
             }
             if let Some(me) = me.upgrade() {
                 me.input_event(&target, &accepted_trace, "accepted", "method=post_enter_evidence");
-                me.input_accepted(&target, waiting_at);
             }
             if let Some(f) = on_accept {
                 f();
@@ -870,7 +862,7 @@ impl Host {
         if submission.previous_message == PreviousMessage::None
             && let (Some(watch), Some(probe)) = (watch.filter(|watch| *watch.borrow()), probe)
         {
-            submission.late = Some(LateReceipt { watch, probe, waiting_at });
+            submission.late = Some(LateReceipt { watch, probe });
         }
         Ok(false)
     }
@@ -1032,35 +1024,6 @@ impl Host {
             }
             crate::text::pane_change(changes, deadline.min(tokio::time::Instant::now() + Duration::from_millis(100)))
                 .await;
-        }
-    }
-
-    pub(super) fn input_accepted(&self, pane: &str, waiting_at: Option<u64>) {
-        let changed = {
-            let mut i = self.inner.lock().unwrap();
-            let st = i.panes.get_mut(pane).and_then(|p| p.agent.as_mut());
-            if let Some(st) = st
-                && waiting_at.is_some()
-                && st.progress_at_ms == waiting_at
-                && st.progress.as_deref() == Some(crate::orch::WAITING)
-            {
-                st.progress = None;
-                st.progress_at_ms = None;
-                st.progress_since_ms = None;
-                true
-            } else {
-                false
-            }
-        };
-        if changed {
-            self.bump();
-            self.tick_wake.notify_one();
-            if let Some(r) = self.thread_of_pane(pane) {
-                aaa_common::diagnostic::ignored(
-                    self.thread_events.send(self.thread_view(&r)),
-                    "수신자가 끝난 뒤에도 현재 작업은 마친다",
-                );
-            }
         }
     }
 
@@ -1482,7 +1445,6 @@ impl Host {
                     && late.probe.still_running(self, pane)
                 {
                     self.input_event(pane, id, "accepted", &format!("method={method}; late=true"));
-                    self.input_accepted(pane, late.waiting_at);
                     self.flow(rec, "message_accepted_late", Some(id.to_owned()), id);
                     break;
                 }

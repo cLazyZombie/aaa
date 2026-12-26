@@ -102,8 +102,6 @@ impl Agent {
                 "agy의 구독 신원이나 aaa hook 구성이 없다"
             );
             agy::check_model(&spec.argv).await?;
-            #[cfg(target_os = "macos")]
-            spec.env.push((agy::sandbox_progress::ENV.into(), "1".into()));
         }
         if crate::thread_temp::managed_run(&spec).is_some() {
             let cfg = self.threads_cfg.lock().unwrap().clone();
@@ -165,7 +163,7 @@ impl Agent {
             }
         }
         let token = hex::encode(rand::random::<[u8; 16]>());
-        // 세션 안의 `aaa hook`·`aaa report`가 이 agent에 사건을 보낼 곳
+        // 세션 안의 `aaa hook`이 이 agent에 사건을 보낼 곳
         spec.env.push((hooks::ENV_SOCK.into(), hooks::socket(&self.state).to_string_lossy().to_string()));
         spec.env.push((hooks::ENV_TOKEN.into(), hooks::hook_token(&token)));
         let file = SpecFile {

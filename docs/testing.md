@@ -5299,3 +5299,4 @@ E2E 134의 Codex 초기 사용량 응답·native press 경합 대조와 수리�
 - [막 띄운 agy의 안내 글을 빈 입력창으로 읽기 검증(t-3455)](testing-agy-mode-hint-t-3455.md)
 - [보고서가 많을 때 용량 셈이 host를 멈추는 문제 측정·검증(t-3499)](testing-library-usage-t-3499.md)
 - [끝난 thread까지 되풀이해 읽는 문제와 긴 CLI 답 측정·검증(t-3504)](testing-thread-scan-t-3504.md)
+- [진행 보고 없애기와 host가 정하는 기다림 검증(t-3534)](testing-no-progress-report-t-3534.md)

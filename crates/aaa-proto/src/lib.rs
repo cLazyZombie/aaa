@@ -311,6 +311,7 @@ pub fn typescript_bindings() -> String {
         ThreadGroup::decl(&cfg),
         ReportAttention::decl(&cfg),
         ThreadStage::decl(&cfg),
+        UserWait::decl(&cfg),
         ThreadFollowup::decl(&cfg),
         ArtifactStatus::decl(&cfg),
         TempSlot::decl(&cfg),

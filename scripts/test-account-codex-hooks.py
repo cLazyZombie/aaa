@@ -52,7 +52,7 @@ class Handler(BaseHTTPRequestHandler):
         inputs = req.get('input', [])
         messages = [i for i in inputs if i.get('type') == 'message' or i.get('role')]
         # brief·요약의 인용으로 통과하지 않고 developer hook 문맥만 확인한다.
-        hook_messages = [m for m in messages if m.get('role') == 'developer' and '# 진행 보고(aaa)' in json.dumps(m, ensure_ascii=False)]
+        hook_messages = [m for m in messages if m.get('role') == 'developer' and '대화로만 묻지 않고 report.md' in json.dumps(m, ensure_ascii=False)]
         with changed:
             record = dict(phase=phase, tools=len(req.get('tools', [])), startup_contexts=len(hook_messages), memory_context=any(('AAA_REENTRY_PROOF' in json.dumps(m) for m in hook_messages)))
             requests.append(record)

@@ -117,10 +117,6 @@ fn agent(activity: AgentActivity, secs: u64) -> AgentStatus {
         since_ms: NOW - secs * 1000,
         harness: "claude".into(),
         message: None,
-        percent: None,
-        progress: None,
-        progress_at_ms: None,
-        progress_since_ms: None,
         harness_session: None,
         seen: true,
         plan: None,
@@ -268,7 +264,10 @@ fn a_just_delivered_brief_is_working_until_a_report_or_a_tick() {
     let later = ThreadRec { delivered_at_ms: Some(NOW - 16_000), ..open_thread() };
     assert_eq!(g(&later, None), ThreadGroup::Idle);
     // 창 길이는 설정을 따른다(host.toml `[projects] delivered_working_secs`)
-    assert_eq!(thread_group_with(&t, true, None, NOW, 4_000, STARTING_TIMEOUT_MS), ThreadGroup::Idle);
+    assert_eq!(
+        thread_group_with(&t, true, None, ReportFacts::default(), NOW, 4_000, STARTING_TIMEOUT_MS),
+        ThreadGroup::Idle
+    );
     // 새 보고가 오면 기다리지 않는다: 검토 대기, 확인하면 쉼
     let reported = with_report(t);
     assert_eq!(g(&reported, None), ThreadGroup::ReadyForReview);
@@ -289,40 +288,52 @@ fn a_closed_pane_needs_you_only_without_a_report() {
     assert_eq!(thread_group(&open_thread(), false, None, NOW), ThreadGroup::WaitingOnYou);
 }
 
-fn reported(activity: &str, percent: Option<u8>, age: u64, state: AgentActivity) -> Option<AgentStatus> {
-    Some(AgentStatus {
-        progress: Some(activity.into()),
-        percent,
-        progress_at_ms: Some(NOW - age * 1000),
-        progress_since_ms: None,
-        ..agent(state, 0)
-    })
+/// 사용자 차례는 host가 아는 것(질문 카드·확인 필요 보고·확인창)으로만 정한다. agent의 말은 보지 않는다(plan §8.578)
+#[test]
+fn user_wait_follows_cards_reports_and_prompts() {
+    use aaa_proto::ReportAttention::{Completed, NeedsUser};
+    let wait =
+        |r: &ThreadRec, a: Option<AgentStatus>, attention, input| user_wait(r, a.as_ref(), attention, || input, NOW);
+    let idle = || Some(agent(Idle, 0));
+    assert_eq!(wait(&open_thread(), Some(agent(Question, 29)), None, false), None);
+    assert_eq!(wait(&open_thread(), Some(agent(Question, 30)), None, false), Some(UserWait::Prompt));
+    // 카드: 표지·확인 여부와 상관없이 답할 때까지. 일하는 동안과 답한 뒤는 아니다
+    let mut card = with_report(open_thread());
+    card.questions = vec![serde_json::from_value(serde_json::json!({"text":"질문", "choices":[]})).unwrap()];
+    card.acked_hash = card.report_hash.clone();
+    assert_eq!(wait(&card, idle(), None, true), Some(UserWait::Question));
+    assert_eq!(wait(&card, None, Some(NeedsUser), false), Some(UserWait::Question), "닫힌 pane의 질문도 남는다");
+    assert_eq!(wait(&card, Some(agent(Working, 0)), Some(NeedsUser), false), None);
+    card.question_answer = Some(
+        serde_json::from_value(serde_json::json!({"picks":[0], "text":null, "summary":"A", "by":"web", "at_ms":1}))
+            .unwrap(),
+    );
+    assert_eq!(wait(&card, idle(), Some(NeedsUser), false), None);
+    // 카드 없는 확인 필요 보고: coordinator가 확인하고 그 뒤 입력이 들어가야 끝난다
+    let mut t = with_report(open_thread());
+    assert_eq!(wait(&t, idle(), Some(NeedsUser), true), Some(UserWait::Report));
+    t.acked_hash = t.report_hash.clone();
+    assert_eq!(wait(&t, idle(), Some(NeedsUser), false), Some(UserWait::Report));
+    assert_eq!(wait(&t, idle(), Some(NeedsUser), true), None);
+    assert_eq!(wait(&t, None, Some(NeedsUser), false), None, "답을 받을 agent가 없다");
+    for attention in [None, Some(Completed)] {
+        assert_eq!(wait(&t, idle(), attention, false), None);
+    }
 }
 
+/// 배경 작업을 기다리는 쉼은 작업 중이고, 배경 없이 쉬는 새 보고는 바로 검토 대기다. 끝난 보고 뒤의 배경 작업은 세지 않는다
 #[test]
-fn self_reports_feed_the_group() {
-    // 사람을 기다린다고 알렸는데 harness는 쉰다: 확인 필요
-    assert_eq!(g(&open_thread(), reported(WAITING, Some(40), 5, Idle)), ThreadGroup::WaitingOnYou);
-    // 기다림이 새 보고를 이기지만, 다시 일하는 harness는 이기지 못한다
+fn background_wait_keeps_interim_reports_working() {
+    let group = |r: &ThreadRec, pane: bool, wait: bool, completed: bool| {
+        let a = AgentStatus { background_wait: wait, ..agent(Idle, 0) };
+        let attention = completed.then_some(aaa_proto::ReportAttention::Completed);
+        let facts = ReportFacts { wait: None, attention };
+        thread_group_with(r, pane, Some(&a), facts, NOW, 0, STARTING_TIMEOUT_MS)
+    };
     let t = with_report(open_thread());
-    assert_eq!(g(&t, reported(WAITING, None, 5, Idle)), ThreadGroup::WaitingOnYou);
-    assert_eq!(g(&t, reported(WAITING, None, 5, Working)), ThreadGroup::Working);
-    // 100% 아래이고 새것이면 도구 호출 사이에도 작업 중
-    assert_eq!(g(&open_thread(), reported("시험 중", Some(55), 30, Idle)), ThreadGroup::Working);
-    // 5분이 지나면 묵은 것이고, 100%는 끝난 것
-    assert_eq!(g(&open_thread(), reported("시험 중", Some(55), 400, Idle)), ThreadGroup::Idle);
-    assert_eq!(g(&open_thread(), reported("끝", Some(100), 5, Idle)), ThreadGroup::Idle);
-    // 진행을 보고하는 agent의 새 보고는 `Done`일 때만 검토 대기다(plan §8.85, 참고는 새 보고가 이긴다):
-    // 배경 명령을 기다리며 턴을 끝낸 중간 보고는 작업 중, 묵으면 쉼이다.
-    assert_eq!(g(&t, reported("CI 기다림", Some(90), 5, Idle)), ThreadGroup::Working);
-    assert_eq!(g(&t, reported("CI 기다림", None, 5, Idle)), ThreadGroup::Working);
-    assert_eq!(g(&t, reported("CI 기다림", Some(90), 400, Idle)), ThreadGroup::Idle);
-    assert_eq!(g(&t, reported("Done", Some(100), 5, Idle)), ThreadGroup::ReadyForReview);
-    // pane이 닫혔으면 더 보고할 수 없다: 참고대로 검토 대기
-    assert_eq!(
-        thread_group(&t, false, reported("CI 기다림", Some(90), 5, Idle).as_ref(), NOW),
-        ThreadGroup::ReadyForReview
-    );
-    // 진행을 보고하지 않는 harness는 참고대로
-    assert_eq!(g(&t, Some(agent(Idle, 0))), ThreadGroup::ReadyForReview);
+    assert_eq!(group(&t, true, true, false), ThreadGroup::Working);
+    assert_eq!(group(&t, true, false, false), ThreadGroup::ReadyForReview);
+    assert_eq!(group(&t, true, true, true), ThreadGroup::ReadyForReview);
+    assert_eq!(group(&t, false, true, false), ThreadGroup::ReadyForReview, "닫힌 pane은 기다리지 않는다");
+    assert_eq!(group(&open_thread(), true, true, false), ThreadGroup::Working);
 }

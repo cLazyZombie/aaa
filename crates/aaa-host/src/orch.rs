@@ -20,8 +20,8 @@ use std::sync::Arc;
 
 use aaa_proto::{
     AgentActivity, AgentRequest, AgentResponse, AgentStatus, BriefState, CodexSpeed, ErrorBody, ErrorCode, FlowEvent,
-    FrontResponse, Launch, ProjectView, Role, SpawnSpec, ThreadGroup, ThreadKind, ThreadStatus, ThreadView, next_lines,
-    valid_project, valid_thread,
+    FrontResponse, Launch, ProjectView, ReportAttention, Role, SpawnSpec, ThreadGroup, ThreadKind, ThreadStatus,
+    ThreadView, UserWait, next_lines, valid_project, valid_thread,
 };
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
@@ -572,22 +572,62 @@ const STARTING_TIMEOUT_MS: u64 = 300_000;
 const BLOCKED_DEBOUNCE_MS: u64 = 30_000;
 /// brief를 아직 못 보냈는데 harness가 입력을 받을 상태가 아닌 채 이만큼 지나면 확인 필요(`NOT_READY_SECS`)
 const NOT_READY_MS: u64 = 60_000;
-/// 진행 보고가 「작업 중」을 정하는 시간(herdr-projects progress `ACTIVITY_TTL_MS`)
-const ACTIVITY_TTL_MS: u64 = 300_000;
 // brief를 보낸 뒤 작업 중으로 치는 시간은 host.toml `[projects] delivered_working_secs`(기본 15초)다. herdr-projects ticker는
 // 「안내를 보낸 tick은 작업 중」(`delivered`)이고 다음 tick(`TICK` 15초)에야 묶음을 센다: 방금 일을 받은 agent는 아직 쉼으로
 // 읽히기 때문이다. aaa는 사건마다 세므로 그 tick을 시간으로 옮겼다. 그 사이 새 보고가 오면 더 기다리지 않는다.
-/// agent가 사람을 기다린다고 알리는 진행 보고 문구(`aaa report --activity 'Waiting for you'`, herdr-projects `WAITING`)
-pub(crate) const WAITING: &str = "Waiting for you";
+/// 묶음이 보고에서 보는 것(`Host::report_facts`)
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ReportFacts {
+    /// 사용자를 기다리는 까닭
+    pub wait: Option<UserWait>,
+    /// 첫 줄의 표지 의도
+    pub attention: Option<ReportAttention>,
+}
+
+/// 답하지 않은 질문 카드가 있나. 읽지 못한 질문도 경고 카드로 남는다(`thread_view`의 questions와 같은 조건)
+fn open_card(r: &ThreadRec) -> bool {
+    r.question_answer.is_none()
+        && (!r.questions.is_empty()
+            || (r.report_stage != Some(aaa_proto::ThreadStage::Landing) && r.question_warning.is_some()))
+}
+
+/// 멈춘 thread가 사용자를 기다리는 까닭(plan §8.578). agent가 따로 알리지 않는다: 30초 넘은 확인창, 답하지 않은 질문 카드,
+/// 카드 없는 확인 필요 보고다. 카드는 답하면, 카드 없는 보고는 coordinator가 확인하고 그 뒤 입력이 들어가거나(`input_since`)
+/// 답을 받을 agent가 없으면 끝난다.
+/// 다시 일하는 동안은 기다리지 않는다.
+fn user_wait(
+    r: &ThreadRec,
+    agent: Option<&AgentStatus>,
+    attention: Option<ReportAttention>,
+    input_since: impl FnOnce() -> bool,
+    now_ms: u64,
+) -> Option<UserWait> {
+    match agent {
+        Some(a) if a.activity == AgentActivity::Question => {
+            return (now_ms.saturating_sub(a.since_ms) >= BLOCKED_DEBOUNCE_MS).then_some(UserWait::Prompt);
+        }
+        Some(a) if a.activity == AgentActivity::Working => return None,
+        _ => {}
+    }
+    if r.report_hash.is_none() || r.brief != BriefState::Delivered {
+        return None;
+    }
+    if open_card(r) {
+        return Some(UserWait::Question);
+    }
+    (crate::report_mark::pending_attention(r, attention) == Some(ReportAttention::NeedsUser)
+        && (r.report_hash != r.acked_hash || (agent.is_some() && !input_since())))
+    .then_some(UserWait::Report)
+}
 
 /// thread 묶음. 위에서부터 처음 맞는 줄이 이긴다. herdr-projects `thread::group()`(src/thread.rs)을 옮겼다.
 /// prompt_pending은 brief `Pending`, brief_stuck은 `Unknown`(aaa는 다시 보내지 않는다), harness 상태는 pane agent 활동,
 /// blocked는 `Question`이다. 보고 사본 실패는 시스템 오류이며 harness 상태와 분리한다.
-/// 보고 내용(첫 줄 태그)으로는 묶음을 정하지 않는다(D9, plan §8.78).
-/// 진행을 보고하는 agent의 새 보고는 `Done`일 때만 검토 대기다(5번 줄, plan §8.85).
+/// 보고 첫 줄에서는 사용자 차례와 끝남만 읽는다(`ReportFacts`, plan §8.578).
 pub(crate) fn thread_group(r: &ThreadRec, pane_exists: bool, agent: Option<&AgentStatus>, now_ms: u64) -> ThreadGroup {
     let delivered_ms = aaa_config::ProjectsSection::default().delivered_working_secs * 1000;
-    thread_group_with(r, pane_exists, agent, now_ms, delivered_ms, STARTING_TIMEOUT_MS)
+    let facts = ReportFacts { wait: user_wait(r, agent, None, || false, now_ms), attention: None };
+    thread_group_with(r, pane_exists, agent, facts, now_ms, delivered_ms, STARTING_TIMEOUT_MS)
 }
 
 /// `thread_group`과 같고, brief 뒤 작업 중으로 치는 시간(밀리초)을 설정에서 받는다(`thread_view`)
@@ -595,6 +635,7 @@ pub(crate) fn thread_group_with(
     r: &ThreadRec,
     pane_exists: bool,
     agent: Option<&AgentStatus>,
+    facts: ReportFacts,
     now_ms: u64,
     delivered_ms: u64,
     starting_ms: u64,
@@ -604,14 +645,11 @@ pub(crate) fn thread_group_with(
     let state_ms = agent.map_or(0, |a| now_ms.saturating_sub(a.since_ms));
     let has_report = r.report_hash.is_some();
     let prompt_pending = r.brief != BriefState::Delivered;
-    // herdr-projects `Live::self_waiting`·`self_working`
-    let reported = agent.filter(|a| a.progress_at_ms.is_some());
-    let self_waiting = reported.is_some_and(|a| a.progress.as_deref() == Some(WAITING)) && state != Some(A::Working);
-    let self_working = reported.is_some_and(|a| {
-        a.percent != Some(100)
-            && a.progress.as_deref() != Some(WAITING)
-            && now_ms.saturating_sub(a.progress_at_ms.unwrap_or(0)) < ACTIVITY_TTL_MS
-    });
+    let new_report = has_report && r.report_hash != r.acked_hash;
+    // 턴이 띄운 배경 작업을 기다리는 쉼은 작업 중이다(bgwait.rs). 끝난 보고를 낸 뒤 남은 dev server 등은 세지 않는다
+    let background = pane_exists
+        && agent.is_some_and(|a| a.background_wait)
+        && !(new_report && facts.attention == Some(ReportAttention::Completed));
     // 1
     if r.resolve_pending.is_some() {
         return if r.error.as_deref().is_some_and(|e| e.starts_with("정리 미완료")) {
@@ -641,30 +679,28 @@ pub(crate) fn thread_group_with(
     if r.status == ThreadStatus::Failed || (!pane_exists && !has_report) || stuck_launch {
         return ThreadGroup::WaitingOnYou;
     }
-    // 4: 확인창이 떠 있거나, agent가 사람을 기다린다고 알렸다
-    if (state == Some(A::Question) && state_ms >= BLOCKED_DEBOUNCE_MS) || self_waiting {
+    // 4: 사용자를 기다린다(확인창·질문 카드·확인 필요 보고)
+    if facts.wait.is_some() {
         return ThreadGroup::WaitingOnYou;
     }
     // 사본을 못 읽어도 마지막으로 알던 묶음을 보존한다. 실제 작업·확인창 사건은 위·아래에서 그대로 센다.
     // 옛 버전이 copy failed로 만든 WaitingOnYou는 다시 live 상태로 셈해 오표시를 회복한다.
     if r.copy.as_deref() == Some("failed")
         && state != Some(A::Working)
-        && !self_working
+        && !background
         && let Some(group) = r.last_group.filter(|g| *g != ThreadGroup::WaitingOnYou)
     {
         return group;
     }
-    // 5: 새 보고. harness가 작업 중이거나 진행 보고가 미완료이면 중간 보고로 본다.
-    let unfinished = pane_exists && reported.is_some_and(|a| a.percent != Some(100));
-    let new_report = has_report && r.report_hash != r.acked_hash;
-    if new_report && !prompt_pending && state != Some(A::Working) && !unfinished {
+    // 5: 새 보고. harness가 작업 중이거나 배경 작업을 기다리면 중간 보고로 본다.
+    if new_report && !prompt_pending && state != Some(A::Working) && !background {
         return ThreadGroup::ReadyForReview;
     }
-    // 6: harness나 진행 보고로 작업 중. brief 전송 뒤 새 보고가 없으면 받음 확인 뒤 유예 동안 작업 중이다.
+    // 6: harness나 배경 작업으로 작업 중. brief 전송 뒤 새 보고가 없으면 받음 확인 뒤 유예 동안 작업 중이다.
     let just_delivered = pane_exists
         && r.delivered_at_ms.is_some_and(|t| now_ms.saturating_sub(t) < delivered_ms)
         && r.report_hash == r.delivered_report;
-    if matches!(state, Some(A::Working | A::Question)) || prompt_pending || self_working || just_delivered {
+    if matches!(state, Some(A::Working | A::Question)) || prompt_pending || background || just_delivered {
         return ThreadGroup::Working;
     }
     // 7
@@ -773,15 +809,32 @@ impl Host {
         (pane_exists, agent)
     }
 
+    /// 묶음 셈의 입력 가운데 보고에서 읽는 것. 마지막 사본의 첫 줄을 읽는다
+    pub(crate) fn report_facts(&self, r: &ThreadRec, agent: Option<&AgentStatus>, now_ms: u64) -> ReportFacts {
+        let attention = r.report_hash.as_ref().and_then(|_| self.report_attention(r));
+        let input_since = || {
+            r.report_changed_ms.is_some_and(|received| {
+                self.db
+                    .work_input_since(&r.project, &r.id, received)
+                    .inspect_err(|error| tracing::warn!(thread = %r.id, %error, "보고 뒤 입력을 확인하지 못했다"))
+                    .unwrap_or(false)
+            })
+        };
+        ReportFacts { wait: user_wait(r, agent, attention, input_since, now_ms), attention }
+    }
+
     pub(crate) fn thread_view(&self, r: &ThreadRec) -> ThreadView {
         let (pane_exists, agent) = self.thread_live(r);
+        let now = aaa_common::util::now_ms();
+        let facts = self.report_facts(r, agent.as_ref(), now);
         let agy_limit = self.agy_limit_for(r, aaa_common::util::now_ms());
         let delivered_ms = self.cfg.projects.delivered_working_secs * 1000;
         let group = thread_group_with(
             r,
             pane_exists,
             agent.as_ref(),
-            aaa_common::util::now_ms(),
+            facts,
+            now,
             delivered_ms,
             (self.cfg.host.thread_prepare_timeout_secs + 60) * 1000,
         );
@@ -831,6 +884,7 @@ impl Host {
             artifacts: (!r.task_clean.artifacts.is_empty())
                 .then(|| r.task_clean.artifacts.values().flatten().cloned().collect()),
             group,
+            user_wait: facts.wait.filter(|_| group == ThreadGroup::WaitingOnYou),
             brief: r.brief,
             pane: r.pane.clone(),
             cwd: r.cwd.clone(),
@@ -838,7 +892,7 @@ impl Host {
             branch: r.branch.clone(),
             report_hash: r.report_hash.clone(),
             report_id: report_id.clone(),
-            report_attention: crate::report_mark::pending_attention(r, self.report_attention(r)),
+            report_attention: crate::report_mark::pending_attention(r, facts.attention),
             stage: r.execution_stage(),
             acked_hash: r.acked_hash.clone(),
             next: r.next.clone(),

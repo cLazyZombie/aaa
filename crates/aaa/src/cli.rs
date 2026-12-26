@@ -1222,15 +1222,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Cmd::Report { percent, unknown: _, activity } => {
-            // herdr-projects `progress::report`: 100은 「끝」이다
-            let activity = if percent == Some(100) { "Done".to_string() } else { activity };
-            if activity.trim().is_empty() {
-                anyhow::bail!("--activity가 비었다");
-            }
-            runtime()?.block_on(aaa_agent::hooks::report(percent, &activity))?;
-            Ok(ExitCode::SUCCESS)
-        }
+        Cmd::Report { .. } => Ok(ExitCode::SUCCESS),
         Cmd::Search { query, project, kind, after, limit } => front(
             json,
             FrontRequest::RecordSearch {

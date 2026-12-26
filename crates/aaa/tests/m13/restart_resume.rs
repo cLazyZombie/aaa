@@ -4,7 +4,7 @@
 use super::*;
 
 const SESSION: &str = "5d1c0b2a-6e4f-4a8b-9c3d-2e1f0a9b8c7d";
-/// harness 흉내: 첫 실행은 받은 줄마다 진행 보고를 내고 Esc까지 일한다. 이은 실행(`--resume`·`resume`)은 받은 줄을
+/// harness 흉내: 첫 실행은 받은 줄마다 Esc까지 일한다. 이은 실행(`--resume`·`resume`)은 받은 줄을
 /// 기록하고 Esc까지 일한다. `FIX_DROP`이면 이은 실행이 받은 줄을 버린다(화면에도 남기지 않는다).
 /// Codex는 이은 실행에서 hook을 보내지 않는다(실제 재개와 같다): 화면 제목으로 상태를 읽는다.
 const FIXTURE: &str = r#"
@@ -65,9 +65,6 @@ while data := os.read(0, 4096):
         with log.open('a', encoding='utf-8') as out:
             out.write(json.dumps({'resumed': resumed, 'text': text}, ensure_ascii=False) + '\n')
         hook('UserPromptSubmit')
-        if not resumed:
-            subprocess.run(['@BIN@', 'report', '--percent', '40', '--activity', '구현 중'], check=True,
-                           stdout=subprocess.DEVNULL)
         working = True
         note = 'fixture input: ' + text
     draw(draft, note, working)
@@ -107,13 +104,12 @@ fn received(log: &Path) -> Vec<(bool, String)> {
         .collect()
 }
 
-/// fx-a로 띄워 brief를 받고 진행 보고·`[진행 중]` 보고를 낸 채 일하는 thread
+/// fx-a로 띄워 brief를 받고 `[진행 중]` 보고를 낸 채 일하는 thread
 fn working_thread(w: &World) -> (String, String) {
     let v = w.start(&["--title", TITLE, "--profile", "fx-a", "--kind", "dir", "--task-file", &w.task("t.md", "x")]);
     let id = v["id"].as_str().unwrap().to_string();
-    let view = w.wait_show("brief 받고 일함", &id, |v| {
-        v["brief"] == "delivered" && v["agent"]["activity"] == "working" && v["agent"]["progress"] == "구현 중"
-    });
+    let view =
+        w.wait_show("brief 받고 일함", &id, |v| v["brief"] == "delivered" && v["agent"]["activity"] == "working");
     let report = "[진행 중] 구현 중\n\n## 진행\n- [~] 구현\n\n## Next\n";
     std::fs::write(Path::new(view["work_dir"].as_str().unwrap()).join("report.md"), report).unwrap();
     let hash = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(report));
@@ -135,7 +131,7 @@ fn continue_line(log: &Path, id: &str) -> String {
     let sent: Vec<_> = got.iter().filter(|(resumed, _)| *resumed).collect();
     assert_eq!(sent.len(), 1, "{got:?}");
     let line = sent[0].1.clone();
-    let head = format!("aaa: {id} 재시작, 앞 턴이 「구현 중 40%」에서 끊겼다. 「재개 작업: 긴 한글 제목");
+    let head = format!("aaa: {id} 재시작, 앞 턴이 작업 중에 끊겼다. 「재개 작업: 긴 한글 제목");
     assert!(line.starts_with(&head) && line.ends_with("…」을 이어서 진행하라."), "{line}");
     assert!((100..=110).contains(&width(&line)), "{} {line}", width(&line));
     line

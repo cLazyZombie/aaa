@@ -69,14 +69,13 @@ impl BriefState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum ThreadGroup {
-    /// 사람이나 coordinator가 할 일이 있다(시작 실패·5분 넘은 시작, 닫힌 pane, brief 전달 불명, 30초 넘은 확인창,
-    /// `Waiting for you` 진행 보고). 보고 내용으로는 정하지 않는다(herdr-projects `group`, plan §8.78).
+    /// 사람이나 coordinator가 할 일이 있다(시작 실패·5분 넘은 시작, 닫힌 pane, brief 전달 불명, `UserWait`)
     WaitingOnYou,
     /// 아직 확인(ack)하지 않은 새 보고. 옛 PR 병합 묶음은 검토로 읽는다.
     #[serde(alias = "landing")]
     ReadyForReview,
     Working,
-    /// 열려 있지만 harness가 쉬고 있고 새 보고도 진행 보고도 없다(herdr-projects `Group::Idle`)
+    /// 열려 있지만 harness가 쉬고 있고 새 보고도 배경 작업도 없다(herdr-projects `Group::Idle`)
     Idle,
     /// 보류(FRONT_API 1.105): 자리·pane 없이 이어 하기를 기다린다
     Parked,
@@ -108,6 +107,18 @@ impl ThreadGroup {
             ThreadGroup::Resolved => 7,
         }
     }
+}
+
+/// 멈춘 thread가 사용자를 기다리는 까닭(FRONT_API 1.216, plan §8.578). agent가 알리지 않고 host가 아는 것으로 정한다
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum UserWait {
+    /// 확인창이 30초 넘게 떠 있다
+    Prompt,
+    /// 답하지 않은 질문 카드
+    Question,
+    /// 카드 없이 `[확인 필요]` 같은 표지로 낸 보고
+    Report,
 }
 
 /// 회수한 보고 첫 줄의 작업 단계. thread 묶음·알림 의도와 별개다(FRONT_API 1.94).
@@ -397,6 +408,10 @@ pub struct ThreadView {
     #[ts(optional)]
     pub artifacts: Option<Vec<ArtifactStatus>>,
     pub group: ThreadGroup,
+    /// 멈춰서 사용자를 기다리는 까닭(FRONT_API 1.216). 기다리지 않거나 옛 host면 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub user_wait: Option<UserWait>,
     pub brief: BriefState,
     pub pane: Option<String>,
     pub cwd: Option<String>,

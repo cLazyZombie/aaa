@@ -369,7 +369,7 @@ impl Host {
         };
         // 끊긴 턴: 옛 pane이 일하던 중(또는 확인창)이었다. 이은 대화는 한 턴도 돌지 않고 입력을 기다리므로, 띄운 뒤
         // 「이어서 진행」 한 줄을 brief 경로로 보낸다. 보류 해제는 자기 줄을, 구현 결정은 카드 답을 보낸다.
-        // 턴이 끝나기 직전이라 이미 사람을 기다리는 보고·질문·착지·「Waiting for you」·100%이면 보내지 않는다(멈춤 감시와 같은 제외).
+        // 턴이 끝나기 직전이라 이미 사람을 기다리는 보고·질문·착지·끝난 보고이면 보내지 않는다(멈춤 감시와 같은 제외).
         let cut_turn = (resume
             && unpark.is_none()
             && rec.brief == BriefState::Delivered
@@ -379,11 +379,7 @@ impl Host {
             && self.report_attention(&rec).is_none())
         .then(|| rec.pane.as_deref().and_then(|p| self.pane_agent(p)))
         .flatten()
-        .filter(|a| {
-            matches!(a.activity, AgentActivity::Working | AgentActivity::Question)
-                && a.percent != Some(100)
-                && a.progress.as_deref() != Some(WAITING)
-        });
+        .is_some_and(|a| matches!(a.activity, AgentActivity::Working | AgentActivity::Question));
         let plan = restart_plan(&rec, resume, running && profile_change.is_none(), unpark.is_some())?;
         let with_handoff = |task: String| match unpark.filter(|t| !t.is_empty()) {
             Some(extra) => format!("{}\n\n{extra}", task.trim_end()),
@@ -547,8 +543,8 @@ impl Host {
             let detail =
                 if resume { "resume".to_string() } else { format!("새 대화·brief 다시 씀{profile_note}") };
             self.flow(&rec, "thread_restarted", None, detail);
-            if let Some(agent) = cut_turn.as_ref().filter(|_| resume) {
-                let line = resume_line(&rec, agent);
+            if cut_turn {
+                let line = resume_line(&rec);
                 rec = self.update_rec(project, id, |r| {
                     r.brief = BriefState::Pending;
                     r.brief_attempts = 0;
@@ -556,7 +552,7 @@ impl Host {
                 })?;
                 self.flow(&rec, "thread_resume_prompt", None, line);
             }
-            if !resume || cut_turn.is_some() {
+            if !resume || cut_turn {
                 self.spawn_brief(project, id);
             }
             Ok(Some(self.thread_view(&rec)))
@@ -685,16 +681,9 @@ fn record_profile_change(rec: &mut ThreadRec, profile: &ProfileRestart) {
 }
 
 /// 끊긴 턴을 이은 대화에 칠 한 줄. brief.rs가 이 줄이 화면에 보이는지로 받았는지 보므로(`Look.marker`는 한 화면 줄 전제)
-/// pane 120칸 안에 들게 표시 폭으로 자른다. 끊긴 지점은 옛 pane의 마지막 진행 보고, 작업은 thread 제목이다.
-pub(super) fn resume_line(rec: &ThreadRec, agent: &AgentStatus) -> String {
-    let progress =
-        agent.progress.as_deref().filter(|p| !p.trim().is_empty() && *p != WAITING).map(|p| clip_width(p, 20));
-    let at = match (progress, agent.percent) {
-        (Some(p), Some(n)) => format!("「{p} {n}%」에서"),
-        (Some(p), None) => format!("「{p}」에서"),
-        (None, _) => "작업 중에".into(),
-    };
-    let head = format!("aaa: {} 재시작, 앞 턴이 {at} 끊겼다. 「", rec.id);
+/// pane 120칸 안에 들게 thread 제목을 표시 폭으로 자른다.
+pub(super) fn resume_line(rec: &ThreadRec) -> String {
+    let head = format!("aaa: {} 재시작, 앞 턴이 작업 중에 끊겼다. 「", rec.id);
     let tail = "」을 이어서 진행하라.";
     let room = RESUME_LINE_WIDTH.saturating_sub(display_width(&head) + display_width(tail));
     format!("{head}{}{tail}", clip_width(&rec.title, room))
@@ -751,24 +740,12 @@ mod resume_line_tests {
             "created_at_ms":0, "updated_at_ms":0
         }))
         .unwrap();
-        let mut agent: AgentStatus = serde_json::from_value(serde_json::json!({
-            "activity":"working", "since_ms":0, "harness":"codex", "percent":55,
-            "progress":"수집 비용 확인과 측정 표 다시 만들기\n둘째 줄", "progress_at_ms":0
-        }))
-        .unwrap();
-        let line = resume_line(&rec, &agent);
+        let line = resume_line(&rec);
         assert!(display_width(&line) <= RESUME_LINE_WIDTH, "{} {line}", display_width(&line));
         assert!(!line.contains('\n'), "{line}");
-        assert!(
-            line.starts_with("aaa: t-0001 재시작, 앞 턴이 「수집 비용") && line.contains("55%」에서 끊겼다. 「n2 성능"),
-            "{line}"
-        );
+        assert!(line.starts_with("aaa: t-0001 재시작, 앞 턴이 작업 중에 끊겼다. 「n2 성능"), "{line}");
         assert!(line.ends_with("…」을 이어서 진행하라."), "{line}");
         rec.title = "짧은 일".into();
-        agent.progress = Some(WAITING.into());
-        assert_eq!(
-            resume_line(&rec, &agent),
-            "aaa: t-0001 재시작, 앞 턴이 작업 중에 끊겼다. 「짧은 일」을 이어서 진행하라."
-        );
+        assert_eq!(resume_line(&rec), "aaa: t-0001 재시작, 앞 턴이 작업 중에 끊겼다. 「짧은 일」을 이어서 진행하라.");
     }
 }

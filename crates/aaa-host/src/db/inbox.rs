@@ -195,6 +195,23 @@ impl Db {
         row.map(|text| serde_json::from_str(&text).map_err(Into::into)).transpose()
     }
 
+    /// 그 대상의 같은 사건 항목이 마지막으로 난 때(끝낸 항목도 센다)
+    pub(crate) fn inbox_latest_event(
+        &self,
+        project: &str,
+        kind: &str,
+        subject: &str,
+        event: &str,
+    ) -> Result<Option<u64>> {
+        let c = self.conn.lock().unwrap();
+        let at: Option<i64> = c.query_row(
+            "SELECT MAX(created_at) FROM inbox WHERE project=?1 AND kind=?2 AND subject=?3 AND event=?4",
+            params![project, kind, subject, event],
+            |r| r.get(0),
+        )?;
+        Ok(at.map(|at| at as u64))
+    }
+
     /// 끝낸 항목까지 포함해 옛 임무 알림이 이미 있었는지 확인한다.
     pub(crate) fn legacy_notice_exists(&self, project: &str, subject: &str, event: &str) -> Result<bool> {
         self.conn

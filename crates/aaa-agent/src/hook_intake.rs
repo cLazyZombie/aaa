@@ -3,7 +3,7 @@
 use super::*;
 
 impl Agent {
-    /// 세션 안의 `aaa hook`·`aaa report`가 보내는 사건을 받는다(로컬 socket, 같은 사용자만)
+    /// 세션 안의 `aaa hook`이 보내는 사건을 받는다(로컬 socket, 같은 사용자만)
     pub fn start_hooks(self: &Arc<Self>) -> Result<()> {
         let listener = aaa_common::ipc::LocalListener::bind(&hooks::socket(&self.state)).context("hook socket")?;
         let me = self.clone();
@@ -143,7 +143,7 @@ impl Agent {
                 return Ok(None);
             }
             if spec.spec.role == Some(aaa_proto::Role::Coordinator) {
-                // worker의 brief 접수와 진행 안내는 coordinator에 쓰지 않는다.
+                // worker의 brief 접수는 coordinator에 쓰지 않는다.
                 return Ok(None);
             }
             let root = {
@@ -153,12 +153,12 @@ impl Agent {
                     && msg.harness == "agy-pre-invocation"
                     && let Some(ev) = agy::initial_receipt(&msg.session, &msg.payload, now)
                 {
-                    self.progress
+                    self.agy_state
                         .lock()
                         .unwrap()
                         .entry(msg.session.clone())
                         .or_default()
-                        .agy_initial_receipt
+                        .initial_receipt
                         .get_or_insert_with(|| Box::new(ev));
                 }
                 root
@@ -168,23 +168,7 @@ impl Agent {
             {
                 self.harness_event(ev).await;
             }
-            #[cfg(target_os = "macos")]
-            if msg.harness == "agy-post-tool-use"
-                && agy::root_hook(root.as_deref(), &msg.payload).is_some()
-                && agy::sandbox_progress::report_tool_succeeded(&msg.payload, &self.exe)
-            {
-                self.accept_agy_sandbox_report(&msg.session, now).await;
-            }
-            let prefix = aaa_proto::fill_brief(aaa_proto::BRIEF_EXE, "", &self.exe.to_string_lossy());
-            let reply = agy::hook_reply(
-                &msg.harness,
-                root.as_deref(),
-                &msg.payload,
-                self.progress.lock().unwrap().entry(msg.session).or_default(),
-                &prefix,
-                now,
-            );
-            return Ok(Some(hooks::Reply::Text(reply)));
+            return Ok(Some(hooks::Reply::Text(agy::hook_reply(&msg.harness).into())));
         }
         if msg.harness == "quota" {
             self.observe_claude_effort(&msg.session, &msg.payload, util::now_ms());
@@ -202,11 +186,6 @@ impl Agent {
             self.observe_claude_effort(&msg.session, &msg.payload, now);
         }
         if let Some(ev) = hooks::normalize(&msg.session, &msg.harness, &msg.payload, now) {
-            if msg.harness == "report" {
-                let mut map = self.progress.lock().unwrap();
-                let rec = map.entry(msg.session.clone()).or_default();
-                (rec.reported_at, rec.percent) = (now, ev.percent);
-            }
             self.harness_event(ev).await;
         }
         // aaa가 hook 설정을 주는 thread 세션만 안내한다(herdr-projects `managed`: coordinator·thread pane)
@@ -234,13 +213,11 @@ impl Agent {
                 .iter()
                 .find(|(key, _)| key == aaa_proto::AUTOMATION_REENTRY_ENV)
                 .map(|(_, text)| text.as_str());
-            self.guide(
-                &msg.session,
-                &msg.payload,
-                hooks::Reader { thread: !coordinator, reentry },
-                now,
-                inbox.as_deref(),
-            )
+            match inbox {
+                Some(text) => Some(hooks::output("PostToolUse", &hooks::inbox_context(&text))),
+                None => hooks::session_guidance(&msg.payload, !coordinator, reentry)
+                    .map(|text| hooks::output("SessionStart", &text)),
+            }
             .map(hooks::Reply::Text)
         } else {
             None
@@ -291,7 +268,7 @@ impl Agent {
         if account_error.is_some() {
             // 등록한 계정이 아니면 대화 ID와 입력 접수도 넘기지 않는다.
             self.harness_started.lock().unwrap().remove(session);
-            self.progress.lock().unwrap().entry(session.into()).or_default().agy_initial_receipt = None;
+            self.agy_state.lock().unwrap().entry(session.into()).or_default().initial_receipt = None;
         } else if matches_account
             && let Some(expected) = root.as_deref().or(resume)
             && id != Some(expected)
@@ -303,56 +280,13 @@ impl Agent {
             && let Some(id) = id
         {
             self.harness_event(agy::event(session, "session_start", Some(id), None, now)).await;
-            let pending = self.progress.lock().unwrap().get_mut(session).and_then(|p| p.agy_initial_receipt.take());
+            let pending = self.agy_state.lock().unwrap().get_mut(session).and_then(|p| p.initial_receipt.take());
             if let Some(ev) = pending.filter(|e| e.harness_session.as_deref() == Some(id)) {
                 self.harness_event(*ev).await;
             }
         }
         let recoverable = kind == "error" && matches_account && agy::ready_context(payload);
         self.agy_status_event(agy::event(session, kind, None, message.map(str::to_owned), now), recoverable).await;
-    }
-
-    #[cfg(target_os = "macos")]
-    pub(super) async fn accept_agy_sandbox_report(self: &Arc<Self>, session: &str, now: u64) {
-        let ev = {
-            let mut map = self.progress.lock().unwrap();
-            let state = map.entry(session.into()).or_default();
-            let Some(report) = agy::sandbox_progress::read(session) else { return };
-            if state.agy_report_seen.as_ref() == Some(&report.nonce) {
-                return;
-            }
-            let payload = serde_json::json!({"percent": report.percent, "activity": report.activity});
-            let Some(ev) = hooks::normalize(session, "report", &payload, now) else { return };
-            state.agy_report_seen = Some(report.nonce);
-            (state.reported_at, state.percent) = (now, ev.percent);
-            ev
-        };
-        self.harness_event(ev).await;
-    }
-
-    /// Claude·Codex hook에 넣을 진행 안내(herdr-projects progress.rs `hook`). 이 세션이 시작한 harness 세션과 다른 세션의 사건에는
-    /// 넣지 않는다(`foreign_session`). 실행 파일 경로는 brief와 같은 꼴이다(`fill_brief`).
-    pub(super) fn guide(
-        &self,
-        session: &str,
-        p: &serde_json::Value,
-        reader: hooks::Reader,
-        now: u64,
-        inbox: Option<&str>,
-    ) -> Option<String> {
-        // `aaa report`의 PostToolUse는 진행 안내를 넣지 않지만 inbox는 붙인다
-        let Some(kind) = hooks::guide_kind(p) else {
-            return inbox.map(|text| hooks::output("PostToolUse", &hooks::inbox_context(text)));
-        };
-        if kind != "SessionStart" && self.foreign_hook(session, p) {
-            return None;
-        }
-        let prefix = aaa_proto::fill_brief(aaa_proto::BRIEF_EXE, "", &self.exe.to_string_lossy());
-        let mut map = self.progress.lock().unwrap();
-        let rec = map.entry(session.to_string()).or_default();
-        let progress = hooks::respond(rec, kind, &prefix, now, reader, hooks::typed_by_aaa(p));
-        let text = hooks::with_inbox(progress, inbox)?;
-        Some(hooks::output(kind, &text))
     }
 
     /// 이 pane이 시작한 harness 세션과 다른 세션의 hook 사건인가(SessionStart 전에는 모른다: 버리지 않는다)

@@ -10,10 +10,10 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
-use aaa_proto::{AgentActivity, AgentStatus, Connection, Role, ThreadGroup, ThreadStatus};
+use aaa_proto::{AgentActivity, AgentStatus, Connection, Role, ThreadGroup, ThreadStatus, UserWait};
 
 use crate::Host;
-use crate::orch::{ResolveWhy, ThreadRec, WAITING, thread_group_with};
+use crate::orch::{ResolveWhy, ThreadRec, thread_group_with};
 
 /// 이 수 이상 기록된 pane이 한 머신에서 모두 사라지면 세션 한 건으로 알린다(herdr-projects `session_lost`)
 const SESSION_LOST_PANES: usize = 2;
@@ -66,19 +66,10 @@ pub(crate) fn writes_item(to: ThreadGroup) -> bool {
 }
 
 /// 전이 항목 요약. 확인창이면 답하는 길을, 그 밖의 확인 필요면 pane과 머신을 적는다.
-pub(crate) fn transition_summary(
-    project: &str,
-    r: &ThreadRec,
-    t: &Transition,
-    machine: Option<&str>,
-    agent: Option<&AgentStatus>,
-) -> String {
+pub(crate) fn transition_summary(project: &str, r: &ThreadRec, t: &Transition, machine: Option<&str>) -> String {
     let mut s = format!("{}: {}({})", label(r), t.to.label(), t.note);
     if t.to != ThreadGroup::WaitingOnYou {
         return s;
-    }
-    if agent.is_some_and(|a| a.progress.as_deref() == Some(WAITING)) {
-        s.push_str(&format!(": agent가 「{WAITING}」라고 알렸다"));
     }
     let Some(pane) = r.pane.as_deref().filter(|_| t.note != "pane closed") else {
         if t.note == "pane closed" {
@@ -112,6 +103,9 @@ impl MachinePanes {
         self.recorded >= SESSION_LOST_PANES && self.missing == self.recorded
     }
 }
+
+/// 같은 thread의 중간 보고(`[진행 중]`) 알림 사이의 가장 짧은 간격
+const INTERIM_REPORT_GAP_MS: u64 = 300_000;
 
 fn auto_resolve_eligible(r: &ThreadRec) -> bool {
     // 기획 대화 thread는 끝내지 않고 쉬게 한다(chat_rest.rs `chat_rest_pass`)
@@ -159,7 +153,7 @@ impl Host {
             m.threads.push(r.id.clone());
         }
         let lost: HashSet<String> = per_machine.iter().filter(|(_, m)| m.lost()).map(|(mid, _)| mid.clone()).collect();
-        let mut seen: Vec<(ThreadRec, Option<Transition>, Option<AgentStatus>)> = Vec::new();
+        let mut seen: Vec<(ThreadRec, Option<Transition>, Option<UserWait>)> = Vec::new();
         for id in listed.into_iter().map(|r| r.id) {
             // 보고를 다시 확인하는 중이면 끝난 뒤에 센다(orch.rs `refresh_report`)
             if self.report_refresh.lock().unwrap().contains_key(&format!("{project}/{id}")) {
@@ -175,10 +169,12 @@ impl Host {
                 continue;
             }
             let (pane_exists, agent) = self.thread_live(&r);
+            let facts = self.report_facts(&r, agent.as_ref(), now);
             let group = thread_group_with(
                 &r,
                 pane_exists,
                 agent.as_ref(),
+                facts,
                 now,
                 delivered_ms,
                 (self.cfg.host.thread_prepare_timeout_secs + 60) * 1000,
@@ -197,18 +193,20 @@ impl Host {
                 r.group_changed_ms = Some(now);
                 self.save(&mut r);
             }
-            seen.push((r, change, agent));
+            seen.push((r, change, facts.wait));
         }
         for (mid, m) in &per_machine {
             self.session_lost_item(project, mid, lost.contains(mid), &m.threads);
         }
-        for (r, change, agent) in &seen {
+        for (r, change, wait) in &seen {
             if lost.contains(&r.machine_id) {
                 continue;
             }
-            if let Some(t) = change.as_ref().filter(|t| writes_item(t.to)) {
+            // 질문 카드·확인 필요 보고는 아래 보고 항목이 알린다: 같은 일을 두 번 내지 않는다
+            let told_by_report = matches!(wait, Some(UserWait::Question | UserWait::Report));
+            if let Some(t) = change.as_ref().filter(|t| writes_item(t.to) && !told_by_report) {
                 let machine = remote_name(&r.machine_id);
-                let summary = transition_summary(project, r, t, machine.as_deref(), agent.as_ref());
+                let summary = transition_summary(project, r, t, machine.as_deref());
                 self.inbox_add(project, "thread-state", &r.id, transition_event(t), &summary);
             }
             let reported = self.new_report_item(project, r);
@@ -265,6 +263,10 @@ impl Host {
         {
             return false;
         }
+        // 중간 보고를 잇달아 고쳐 쓰면 한 번으로 합친다: 앞 알림 뒤 5분은 내지 않고 두면 그 뒤 tick이 마지막 판으로 낸다
+        if self.report_marker(r) == Some("[진행 중]") && self.recent_report_item(project, &r.id) {
+            return false;
+        }
         let short: String = r.report_hash.as_deref().unwrap_or_default().chars().take(12).collect();
         let mut summary = format!("{}: 새 보고 threads/{}.md(보고 {short})", label(r), r.id);
         if !r.copy_notes.is_empty() {
@@ -299,6 +301,15 @@ impl Host {
             self.report_notice(project, r);
         }
         true
+    }
+
+    fn recent_report_item(&self, project: &str, id: &str) -> bool {
+        self.db
+            .inbox_latest_event(project, "thread-state", id, "new report")
+            .inspect_err(|error| tracing::warn!(thread = %id, %error, "앞 보고 알림을 읽지 못했다"))
+            .ok()
+            .flatten()
+            .is_some_and(|at| aaa_common::util::now_ms().saturating_sub(at) < INTERIM_REPORT_GAP_MS)
     }
 
     /// 한 머신의 기록된 pane이 모두 사라졌다: 세션 항목 한 건. 다시 하나라도 살면(또는 다시 시작하면) 잊는다.

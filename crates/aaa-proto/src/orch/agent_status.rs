@@ -4,7 +4,7 @@ use super::*;
 
 // ───────────────────────── harness 상태 사건(M1-3b, §8.3) ─────────────────────────
 
-/// agent harness가 지금 하는 일(hook·notify·`aaa report`로 안다. polling하지 않는다)
+/// agent harness가 지금 하는 일(화면 감지·hook·notify로 안다. polling하지 않는다)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentActivity {
@@ -25,9 +25,9 @@ pub enum AgentActivity {
 pub struct HarnessEvent {
     /// aaa 세션(pane) ID
     pub session: String,
-    /// claude·codex·report(`aaa report`)
+    /// claude·codex·agy
     pub harness: String,
-    /// session_start·turn_start·turn_end·question·idle·error·exited·progress·released(셸 앞 agent를 놓음)·
+    /// session_start·turn_start·turn_end·question·idle·error·exited·released(셸 앞 agent를 놓음)·
     /// compacting(대화 정리 중인 작업 중, plan §8.309: 옛 host는 모르는 kind로 버린다)
     pub kind: String,
     /// harness 자기 세션 ID(resume에 쓴다)
@@ -36,7 +36,6 @@ pub struct HarnessEvent {
     pub message: Option<String>,
     /// 질문 종류(permission·trust …)
     pub question_kind: Option<String>,
-    pub percent: Option<u8>,
     pub at_ms: u64,
     /// Claude hook이 알린 대화 기록 파일(§8.27). host는 pane에만 기억하고 웹·로그에 내보내지 않는다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -181,18 +180,6 @@ pub struct AgentStatus {
     pub since_ms: u64,
     pub harness: String,
     pub message: Option<String>,
-    /// `aaa report --percent`
-    pub percent: Option<u8>,
-    /// `aaa report --activity`
-    pub progress: Option<String>,
-    /// 마지막 `aaa report` 시각. 5분이 지나면 진행 보고로 「작업 중」을 정하지 않는다(herdr-projects `ACTIVITY_TTL_MS`).
-    #[serde(default)]
-    #[ts(type = "number | null")]
-    pub progress_at_ms: Option<u64>,
-    /// 지금 활동 글이 처음 보고된 때(FRONT_API 1.104). 같은 활동의 진행률·정기 보고는 시작을 바꾸지 않는다.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional, type = "number")]
-    pub progress_since_ms: Option<u64>,
     pub harness_session: Option<String>,
     /// 마지막으로 쉼(`Idle`)이 된 뒤 사람이 이 pane을 봤다. false면 「끝남(안 봄)」이다(herdr `PaneState::seen`:
     /// 작업·질문에서 쉼으로 끝날 때 보는 화면이 없으면 false, 그 pane을 보면 true).

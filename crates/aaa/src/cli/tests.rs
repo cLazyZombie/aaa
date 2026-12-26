@@ -131,17 +131,21 @@ fn post_help_explains_required_topic_without_changing_lookup_commands() {
     assert!(Cli::try_parse_from(["aaa", "post", "list", "demo"]).is_ok());
 }
 
-/// `aaa report`는 herdr-projects `report`와 같은 인자를 받는다(plan §8.78)
+/// 옛 안내를 받은 thread가 부르는 꼴은 모두 받고, 도움말에는 없다(plan §8.578)
 #[test]
-fn report_takes_percent_or_unknown_and_an_activity() {
-    let ok = |a: &[&str]| Cli::try_parse_from([&["aaa", "report"][..], a].concat()).is_ok();
-    assert!(ok(&["--percent", "25", "--activity", "코드 읽기"]));
-    assert!(ok(&["--unknown", "--activity", "일 가늠"]));
-    // 백분율이나 --unknown 하나, 활동은 늘 있어야 한다
-    assert!(!ok(&["--activity", "코드 읽기"]));
-    assert!(!ok(&["--percent", "25", "--unknown", "--activity", "x"]));
-    assert!(!ok(&["--percent", "101", "--activity", "x"]));
-    assert!(!ok(&["--percent", "25"]));
+fn removed_report_command_accepts_every_old_form_and_stays_hidden() {
+    for args in [
+        &["--percent", "25", "--activity", "코드 읽기"][..],
+        &["--unknown", "--activity", "Waiting for you"],
+        &["--activity", "x"],
+        &["--percent", "250"],
+        &[],
+    ] {
+        let cli = Cli::try_parse_from([&["aaa", "report"][..], args].concat()).unwrap();
+        assert!(matches!(cli.cmd, Cmd::Report { .. }), "{args:?}");
+    }
+    let help = <Cli as clap::CommandFactory>::command().render_long_help().to_string();
+    assert!(!help.lines().any(|l| l.trim_start().starts_with("report")), "{help}");
 }
 
 /// `aaa thread answer`의 답 글(plan §8.329): 띄어 쓰기·쉼표·붙여 쓰기·소문자를 받고, 없는 질문·꼴이 아닌 글은 거절한다

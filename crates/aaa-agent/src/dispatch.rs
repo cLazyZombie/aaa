@@ -859,7 +859,7 @@ impl Agent {
         }
         self.harness_last.lock().unwrap().remove(session);
         self.labels.lock().unwrap().remove(session);
-        self.progress.lock().unwrap().remove(session);
+        self.agy_state.lock().unwrap().remove(session);
         self.agy_quota.lock().unwrap().remove(session);
         let paths = SessionPaths::new(&self.state, session);
         if let Err(e) = std::fs::remove_dir_all(&paths.dir) {

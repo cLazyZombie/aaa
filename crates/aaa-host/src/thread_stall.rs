@@ -89,7 +89,7 @@ fn diagnostic_line(line: &str) -> bool {
 }
 
 /// 보고를 갱신하며 작업하는 thread와 아직 첫 결과가 없는 thread만 감시한다. 다시 띄운 세션은 한 턴도 돌지 않아
-/// Started로 남고 앞 `[진행 중]` 보고 때문에 검토 대기로 보일 수 있다: 이 세션의 진행 보고가 없으면 함께 감시한다.
+/// Started로 남고 앞 `[진행 중]` 보고 때문에 검토 대기로 보일 수 있다: 하던 일이 남은 보고(`in_progress`)면 함께 감시한다.
 fn eligible(r: &ThreadRec, a: &AgentStatus, group: ThreadGroup, attention: bool, in_progress: bool) -> bool {
     r.status == aaa_proto::ThreadStatus::Open
         && r.role == Role::Worker
@@ -103,27 +103,21 @@ fn eligible(r: &ThreadRec, a: &AgentStatus, group: ThreadGroup, attention: bool,
         && r.question_warning.is_none()
         && matches!(a.activity, AgentActivity::Idle | AgentActivity::Started)
         && matches!(a.harness.as_str(), "claude" | "codex")
-        && a.percent != Some(100)
-        && a.progress.as_deref() != Some(crate::orch::WAITING)
         && !a.background_wait
         // Claude 감시도 agent가 보낸 현재 배경 작업 수로 판단한다. 화면에 남은 감시 문구는 수명 근거가 아니다.
         && a.background.unwrap_or(0) == 0
         && !a.compacting
         && (group == ThreadGroup::Working
             || r.report_hash.is_none()
-            || (a.progress_at_ms.is_some() && group == ThreadGroup::Idle)
-            || (in_progress
-                && a.progress_at_ms.is_none()
-                && matches!(group, ThreadGroup::Idle | ThreadGroup::ReadyForReview)))
+            || (in_progress && matches!(group, ThreadGroup::Idle | ThreadGroup::ReadyForReview)))
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Watch {
-    /// pane·idle 시작: 같은 idle에서 진행 보고가 와도 다시 알리거나 재개하지 않는다.
+    /// pane·idle 시작: 같은 idle에서는 다시 알리거나 재개하지 않는다.
     idle: Option<(String, u64)>,
     since: u64,
     report: Option<String>,
-    progress: Option<u64>,
     notified: bool,
     attempts: Vec<u64>,
 }
@@ -160,12 +154,10 @@ impl Watch {
             self.since = now;
             self.notified = false;
             self.report = r.report_hash.clone();
-            self.progress = a.progress_at_ms;
         }
-        if self.report != r.report_hash || self.progress != a.progress_at_ms {
+        if self.report != r.report_hash {
             self.since = now;
             self.report = r.report_hash.clone();
-            self.progress = a.progress_at_ms;
         }
         if self.notified || now.saturating_sub(self.since.max(started)) < limit {
             return None;
@@ -190,8 +182,7 @@ impl Host {
         else {
             return false;
         };
-        if a.progress_since_ms.or(a.progress_at_ms).is_some_and(|at| at > received)
-            || a.provider_turn.as_ref().is_some_and(|turn| turn.started_ms > received)
+        if a.provider_turn.as_ref().is_some_and(|turn| turn.started_ms > received)
             || !crate::report_mark::landing_success(report, repo)
         {
             return false;
@@ -271,7 +262,9 @@ impl Host {
     fn stall_candidate(&self, r: &ThreadRec, a: &AgentStatus, group: ThreadGroup) -> bool {
         let report = self.verified_report(r);
         let attention = report.as_deref().and_then(report_mark::attention).is_some();
-        let in_progress = report.as_deref().and_then(report_mark::marker) == Some("[진행 중]");
+        // 한 턴이라도 돈 세션은 끝난 보고(attention)가 아니면 하던 일로 본다. 다시 띄워 턴이 없는 세션은 `[진행 중]`만이다
+        let in_progress =
+            a.activity == AgentActivity::Idle || report.as_deref().and_then(report_mark::marker) == Some("[진행 중]");
         eligible(r, a, group, attention, in_progress)
             && !report.is_some_and(|text| {
                 self.waiting_for_landing_close(r, a, &text)
@@ -295,7 +288,6 @@ impl Host {
         if r.pane != expected.pane
             || r.report_hash != expected.report_hash
             || a.since_ms != idle.since_ms
-            || a.progress_at_ms != idle.progress_at_ms
             || !self.stall_candidate(&r, &a, self.thread_view(&r).group)
             || self.report_refresh.lock().unwrap().contains_key(&format!("{}/{}", r.project, r.id))
             || crate::prompt_box::check(&a.harness, &screen.ansi) != crate::prompt_box::Draft::Empty
@@ -454,8 +446,7 @@ mod tests {
 
     pub(super) fn agent() -> AgentStatus {
         serde_json::from_value(serde_json::json!({
-            "activity":"idle", "since_ms":1000, "harness":"codex", "percent":25,
-            "progress":"구현 중", "progress_at_ms":1000
+            "activity":"idle", "since_ms":1000, "harness":"codex"
         }))
         .unwrap()
     }
@@ -501,7 +492,7 @@ mod tests {
         let base = rec();
         let a = agent();
         assert!(eligible(&base, &a, ThreadGroup::Working, false, false));
-        assert!(eligible(&base, &a, ThreadGroup::Idle, false, false), "첫 결과 없이 TTL이 지나도 감시한다");
+        assert!(eligible(&base, &a, ThreadGroup::Idle, false, false), "첫 결과가 아직 없으면 감시한다");
         assert!(!eligible(&base, &a, ThreadGroup::Working, true, false), "완료·검수·결정 보고");
         let mut first = a.clone();
         first.activity = AgentActivity::Started;
@@ -518,12 +509,6 @@ mod tests {
         let mut bg = a.clone();
         bg.background_wait = true;
         variants.push(bg);
-        let mut waiting = a.clone();
-        waiting.progress = Some(crate::orch::WAITING.into());
-        variants.push(waiting);
-        let mut done = a.clone();
-        done.percent = Some(100);
-        variants.push(done);
         let mut compact = a.clone();
         compact.compacting = true;
         variants.push(compact);
@@ -541,14 +526,11 @@ mod tests {
         r.report_stage = Some(aaa_proto::ThreadStage::MergeReady);
         assert!(!eligible(&r, &a, ThreadGroup::Working, false, false));
 
-        // 다시 띄운 세션: 앞 `[진행 중]` 보고 때문에 검토 대기·쉼으로 보여도 이 세션에 진행 보고가 없으면 감시한다
+        // 다시 띄운 세션: 앞 `[진행 중]` 보고 때문에 검토 대기·쉼으로 보여도 감시한다
         let mut reported = base.clone();
         reported.report_hash = Some("앞 보고".into());
         let mut fresh = a.clone();
         fresh.activity = AgentActivity::Started;
-        fresh.percent = None;
-        fresh.progress = None;
-        fresh.progress_at_ms = None;
         for group in [ThreadGroup::ReadyForReview, ThreadGroup::Idle] {
             assert!(eligible(&reported, &fresh, group, false, true), "{group:?}");
             let mut idle = fresh.clone();
@@ -557,7 +539,6 @@ mod tests {
             assert!(!eligible(&reported, &fresh, group, false, false), "진행 중이 아닌 보고는 끝난 일이다");
             assert!(!eligible(&reported, &fresh, group, true, true), "결정·검수·완료 보고");
         }
-        assert!(!eligible(&reported, &a, ThreadGroup::ReadyForReview, false, true), "이 세션의 진행 보고는 기존 규칙");
         let mut asked = reported.clone();
         asked.questions = vec![serde_json::from_value(serde_json::json!({"text":"질문", "choices":[]})).unwrap()];
         assert!(!eligible(&asked, &fresh, ThreadGroup::ReadyForReview, false, true), "열린 질문");
@@ -570,7 +551,7 @@ mod tests {
     }
 
     #[test]
-    fn debounce_report_progress_dedupe_restart_and_resume_budget() {
+    fn debounce_report_dedupe_restart_and_resume_budget() {
         let mut r = rec();
         let mut a = agent();
         let mut w = Watch::default();
@@ -578,10 +559,8 @@ mod tests {
         assert_eq!(w.observe(&r, &a, ResultKind::Quiet, 90_999, 0, 90_000), None);
         r.report_hash = Some("new-report".into());
         assert_eq!(w.observe(&r, &a, ResultKind::Quiet, 91_000, 0, 90_000), None);
-        a.progress_at_ms = Some(100_000);
-        assert_eq!(w.observe(&r, &a, ResultKind::Quiet, 100_000, 0, 90_000), None);
-        assert_eq!(w.observe(&r, &a, ResultKind::Quiet, 189_999, 0, 90_000), None);
-        assert_eq!(w.observe(&r, &a, ResultKind::Quiet, 190_000, 0, 90_000), Some(Action::Notify));
+        assert_eq!(w.observe(&r, &a, ResultKind::Quiet, 180_999, 0, 90_000), None);
+        assert_eq!(w.observe(&r, &a, ResultKind::Quiet, 181_000, 0, 90_000), Some(Action::Notify));
         // DB에서 읽어 새 host가 셈해도 같은 멈춤은 중복하지 않는다.
         w = serde_json::from_str(&serde_json::to_string(&w).unwrap()).unwrap();
         assert_eq!(w.observe(&r, &a, ResultKind::Transient, 300_000, 0, 90_000), None);
@@ -810,7 +789,7 @@ mod runtime_tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// 다시 띄운 세션(Started·이 세션의 진행 보고 없음)과 앞 `[진행 중]` 보고: 한 번 알리고, 사람을 기다리는 보고·
+    /// 다시 띄운 세션(Started·이 세션의 턴 없음)과 앞 `[진행 중]` 보고: 한 번 알리고, 사람을 기다리는 보고·
     /// 열린 질문·착지 중이면 알리지 않는다. 시각은 주입한다.
     #[tokio::test]
     async fn restarted_session_without_a_turn_is_watched_once_and_waits_are_quiet() {
@@ -877,9 +856,6 @@ mod runtime_tests {
             let mut a = super::tests::agent();
             a.harness = harness.into();
             a.activity = AgentActivity::Started;
-            a.percent = None;
-            a.progress = None;
-            a.progress_at_ms = None;
             h.inner.lock().unwrap().panes.get_mut("s").unwrap().agent = Some(a);
             let prompt = if harness == "codex" { "› " } else { "──────\n❯ \n──────" };
             let screen = format!("이어 붙인 대화\n{prompt}");

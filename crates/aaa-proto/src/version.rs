@@ -387,7 +387,9 @@ pub const AGENT_LINK: Version = Version { major: 1, minor: 11 };
 // 1.214: 음성 API(`/api/v1/voice/`)의 켜기·끄기 `voice`·`voice_set`과 coordinator의 답 `voice_reply`. 옛 host는 모르는 요청으로 거절한다.
 // 1.215: 보고서 목록·정리 미리 보기·보관 답의 페이지(`page`). 옛 host는 칸을 무시하고 한 답으로,
 // 옛 CLI는 칸 없이 묻는다. `library_archive`의 답은 모양이 그대로고 바뀐 보고서만 싣는다.
-pub const FRONT_API: Version = Version { major: 1, minor: 215 };
+// 1.216: 멈춘 thread가 사용자를 기다리는 까닭 `ThreadView.user_wait`. AgentStatus의 진행 보고 칸(percent·progress·progress_at_ms·
+//        progress_since_ms)을 뺐다. 옛 쪽은 없는 칸을 빈 값으로 읽고, 옛 agent가 보내는 진행 보고는 host가 버린다(agent link는 그대로).
+pub const FRONT_API: Version = Version { major: 1, minor: 216 };
 /// agent ↔ session host(내부). 세션이 몇 주 이어질 수 있으므로 이전 session host와 호환해야 한다.
 /// 1.1: `SessionRequest::Detect`(harness 상태 감지 입력). agent는 1.0 session host에 보내지 않고 `Screen`을 쓴다.
 /// 1.2: `SessionRequest::Colors`(색 질의에 답할 화면 색, plan §8.187). agent는 1.1 이하 session host에 보내지 않는다.

@@ -52,7 +52,7 @@ async fn authenticated_short_connections_reset_backoff_but_rejections_preserve_i
     }
 }
 /// Hello를 읽은 뒤 Welcome을 보류한다. 그 사이 화면 감지가 기억한 idle은 연결 뒤 반드시 전달되고,
-/// Hello를 읽는 host에는 이미 받은 진행 사건을 중복해서 보내지 않는다. Ping/Pong이 전달 완료 울타리다.
+/// Hello를 읽는 host에는 이미 받은 계획 사건을 중복해서 보내지 않는다. Ping/Pong이 전달 완료 울타리다.
 #[tokio::test]
 async fn harness_changes_while_waiting_for_welcome_reach_the_host() {
     use aaa_proto::{AgentEvent, HarnessEvent};
@@ -67,7 +67,6 @@ async fn harness_changes_while_waiting_for_welcome_reach_the_host() {
             harness_session: None,
             message: None,
             question_kind: None,
-            percent: None,
             at_ms,
             transcript: None,
             plan: None,
@@ -79,10 +78,9 @@ async fn harness_changes_while_waiting_for_welcome_reach_the_host() {
             turn_reply: None,
         };
         let working = event("turn_start", 1);
-        let mut report = event("progress", 2);
-        report.harness = "report".into();
+        let plan = event("plan", 2);
         agent.harness_event(working.clone()).await;
-        agent.harness_event(report.clone()).await;
+        agent.harness_event(plan.clone()).await;
         let (stream, peer) = tokio::io::duplex(1 << 20);
         let running = tokio::spawn({
             let agent = agent.clone();
@@ -92,7 +90,7 @@ async fn harness_changes_while_waiting_for_welcome_reach_the_host() {
         let tx = spawn_writer(w, MAX_FRAME);
         let mut rx = FrameRx::new(r, MAX_FRAME);
         let LinkMsg::Hello(h) = rx.control().await.unwrap() else { panic!("hello가 없다") };
-        assert_eq!(h.harness, vec![working, report.clone()]);
+        assert_eq!(h.harness, vec![working, plan.clone()]);
         // 실제 화면 감지 진입점을 마친 뒤에만 Welcome을 보낸다. 부하나 sleep에 기대지 않는다.
         let mut reply = event("turn_reply", 3);
         reply.turn_reply =
@@ -117,7 +115,7 @@ async fn harness_changes_while_waiting_for_welcome_reach_the_host() {
                 other => panic!("예상하지 못한 사건: {other:?}"),
             }
         }
-        let expected = if reads_hello { vec![reply, idle] } else { vec![report, reply, idle] };
+        let expected = if reads_hello { vec![reply, idle] } else { vec![plan, reply, idle] };
         assert_eq!(received, expected, "Hello와 Welcome 사이의 idle이 빠졌다(reads_hello={reads_hello})");
         // 연결 뒤 같은 밀리초에 바뀐 상태도 replay보다 뒤에 전달된다.
         let live = event("working", 4);
@@ -155,7 +153,6 @@ async fn live_hook_waits_for_the_replay_to_finish() {
             harness_session: None,
             message: None,
             question_kind: None,
-            percent: None,
             at_ms: 3,
             transcript: None,
             plan: None,

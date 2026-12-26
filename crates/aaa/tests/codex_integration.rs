@@ -43,7 +43,6 @@ async fn codex_trust_detection_question_and_answer_share_the_front_path() {
             question_kind: Some(kind.into()),
             at_ms: util::now_ms(),
             harness_session: None,
-            percent: None,
             transcript: None,
             plan: None,
             background: None,
@@ -666,7 +665,7 @@ async fn codex_hook_cli_reaches_host_and_returns_guidance() {
     };
     let start = invoke("s1", &token, Some(id), event("SessionStart", "startup")).await;
     let text = guidance(start, "SessionStart");
-    assert!(text.contains("report --percent 25") && text.contains("진행 보고"), "{text}");
+    assert!(text.contains("`## Questions`"), "{text}");
     assert!(!text.contains("자동화 기억"), "일반 thread에 기억 안내가 섞였다: {text}");
     let p =
         state(&mut front, "s1", |p| p.agent.as_ref().is_some_and(|s| s.harness_session.as_deref() == Some(id))).await;
@@ -677,21 +676,15 @@ async fn codex_hook_cli_reaches_host_and_returns_guidance() {
         panes.iter().find(|p| p.id == "s2").unwrap().agent,
         before_rejections.iter().find(|p| p.id == "s2").unwrap().agent
     );
-    silent(
-        invoke(
-            "s1",
-            &token,
-            None,
-            vec!["report".into(), "--unknown".into(), "--activity".into(), "Waiting for you".into()],
-        )
-        .await,
-    );
-    state(&mut front, "s1", |p| p.agent.as_ref().is_some_and(|s| s.progress.as_deref() == Some("Waiting for you")))
-        .await;
-    let prompt = invoke("s1", &token, Some(id), event("UserPromptSubmit", "")).await;
-    let text = guidance(prompt, "UserPromptSubmit");
-    assert!(text.contains("Waiting for you") && text.contains("새 일을"), "{text}");
-    state(&mut front, "s1", |p| p.agent.as_ref().is_some_and(|s| s.progress.is_none())).await;
+    // 옛 안내를 받은 세션의 `aaa report`는 조용히 성공하고, 사용자 입력 hook에는 넣을 안내가 없다
+    let before = after_hook(&mut front).await;
+    for old in [["--unknown", "--activity", "Waiting for you"], ["--percent", "--activity", "검증 완료"]] {
+        let args = std::iter::once("report").chain(old).map(Into::into).collect();
+        silent(invoke("s1", &token, None, args).await);
+    }
+    let agent_of = |panes: &[aaa_proto::PaneView]| panes.iter().find(|p| p.id == "s1").unwrap().agent.clone();
+    assert_eq!(agent_of(&after_hook(&mut front).await), agent_of(&before));
+    silent(invoke("s1", &token, Some(id), event("UserPromptSubmit", "")).await);
     // host가 저장한 실행 문맥만 쓴다. hook 요청에 이 환경을 넣지 않아도 agent 재연결용 명세에서 읽는다.
     let paths = SessionPaths::new(&a.state, "s1");
     let mut spec: SpecFile = util::read_json(&paths.spec()).unwrap();
@@ -700,7 +693,7 @@ async fn codex_hook_cli_reaches_host_and_returns_guidance() {
     util::write_json(&paths.spec(), &spec).unwrap();
     let compact = invoke("s1", &token, Some(id), event("SessionStart", "compact")).await;
     let text = guidance(compact, "SessionStart");
-    assert!(text.contains("report --percent 25") && text.contains("진행 보고"), "{text}");
+    assert!(text.contains("`## Questions`"), "{text}");
     assert!(text.contains(reentry), "{text}");
     let resume = invoke("s1", &token, Some(id), event("SessionStart", "resume")).await;
     assert!(guidance(resume, "SessionStart").contains(reentry));
@@ -714,19 +707,6 @@ async fn codex_hook_cli_reaches_host_and_returns_guidance() {
 
     silent(invoke("s1", &token, Some(id), event("PostToolUse", "")).await);
     silent(invoke("s1", &token, Some(id), event("Stop", "")).await);
-    silent(
-        invoke(
-            "s1",
-            &token,
-            None,
-            vec!["report".into(), "--percent".into(), "65".into(), "--activity".into(), "검증 완료".into()],
-        )
-        .await,
-    );
-    state(&mut front, "s1", |p| {
-        p.agent.as_ref().is_some_and(|s| s.percent == Some(65) && s.progress.as_deref() == Some("검증 완료"))
-    })
-    .await;
     link.abort();
     for fake in fakes {
         fake.abort();

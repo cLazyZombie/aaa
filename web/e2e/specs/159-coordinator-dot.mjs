@@ -1,22 +1,12 @@
-// 필요: 빨간 점은 사용자가 나설 일이 실제로 열려 있을 때만 나온다(t-3299). agent의 「Waiting for you」는 물을 것이 없어도, 답한 뒤에도 남아
-// 이 말로 칠하면 쉬는 coordinator가 빨강으로 보였다. 실제 host의 요청·답과 진행 보고를 엇갈리게 두고 목록·빠른 찾기·휴대폰의 색을 본다.
+// 필요: 빨간 점은 사용자가 나설 일이 실제로 열려 있을 때만 나온다(t-3299). 그 까닭은 agent의 말이 아니라 host가 아는 카드·요청·보고로
+// 정한다(plan §8.578). 실제 host의 요청·답·보고로 목록·빠른 찾기·휴대폰의 색을 본다.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createHash } from "node:crypto";
 import { root, AA, aaa, until, step, browser, webkit, pairPage, inList, shot, waitOutput, coordinatorPost, drawerSettled, finishFixtureFollowups } from "../lib/harness.mjs";
 
-const WAITING = "Waiting for you";
 let coord = null;
-let turn = 0;
 
-/** 그 pane의 agent가 진행을 알리고 host가 받은 것까지 본다 */
-async function say(pane, activity) {
-  const done = `dot-report-${++turn}-done`;
-  fs.writeFileSync(`${root}/dot-${turn}.sh`, `"${AA}" report --unknown --activity '${activity}'\nprintf '${done}\\n'\n`);
-  aaa("pane", "run", pane, `post-probe ${root}/dot-${turn}.sh`);
-  await waitOutput(pane, done);
-  await until("진행 보고 받음", () => aaa("pane", "list").panes.find((p) => p.id === pane)?.agent?.progress === activity);
-}
 async function report(t, body) {
   fs.writeFileSync(`${t.work_dir}/report.md`, body);
   const hash = createHash("sha256").update(body).digest("hex");
@@ -37,20 +27,21 @@ export default async function () {
     await phone.page.locator(".view [data-testid='drawer-toggle']").click();
     await drawerSettled(phone.page);
   });
+  // 가짜 coordinator는 화면으로 상태를 알 수 없다: 시작 hook으로 agent가 있음을 알린다
+  fs.writeFileSync(`${root}/dot-start.sh`, `"${AA}" hook --agent claude '{"hook_event_name":"SessionStart","source":"startup","session_id":"5d1c0b2a-6e4f-4a8b-9c3d-2e1f0a9b8c7d"}'\n`);
+  aaa("pane", "run", coord, `post-probe ${root}/dot-start.sh`);
   const rows = () => [desk, phone].map((x) => x.page.locator(".is-coordinator"));
   const both = (t) => Promise.all(rows().map((row) => tone(row, t)));
   const header = (t) => tone(desk.page.locator(`section.term[data-pane="${coord}"] .agent-chip`), t);
 
-  await step("열린 요청 없이 「Waiting for you」를 보고하고 쉬면 초록", async () => {
-    await say(coord, WAITING);
+  await step("열린 요청 없이 쉬면 초록", async () => {
     await both("rest");
     await header("rest");
     await shot(desk.page, "coordinator-dot-1-rest");
     await shot(phone.page, "coordinator-dot-1-rest-phone");
   });
-  await step("질문을 올리면 진행 글과 상관없이 빨강, 빠른 찾기도 같다", async () => {
+  await step("질문을 올리면 빨강, 빠른 찾기도 같다", async () => {
     await coordinatorPost({ request: true, title: "로그인 단추 자리", body: "## Questions\n### 1. 로그인 단추 자리\n- A 오른쪽 아래 (추천) — 지금과 같음\n- B 가운데 — 누르기 쉬움\n" });
-    await say(coord, "답 정리");
     await both("need");
     await header("need");
     await shot(desk.page, "coordinator-dot-2-need");
@@ -59,7 +50,7 @@ export default async function () {
     await tone(desk.page.locator(`.palette-pane[data-target*="${coord}"]`).first(), "need");
     await desk.page.keyboard.press("Escape");
   });
-  await step("카드에서 답하면 새로고침 없이 초록이고, 다시 「Waiting for you」를 보고해도 초록", async () => {
+  await step("카드에서 답하면 새로고침 없이 초록", async () => {
     const page = desk.page;
     await page.evaluate(() => { window.__sameDocument = true; });
     const id = aaa("question", "list").questions.at(-1).id;
@@ -67,7 +58,6 @@ export default async function () {
     await page.getByTestId("thread-ask-pick-1A").click();
     await page.getByTestId("thread-ask-send").click();
     await page.getByTestId("ask-done-card").waitFor();
-    await say(coord, WAITING);
     await both("rest");
     await inList(page, page.locator(".is-coordinator .pane-select"));
     await header("rest");
@@ -75,21 +65,23 @@ export default async function () {
     await shot(page, "coordinator-dot-3-answered");
     await shot(phone.page, "coordinator-dot-3-answered-phone");
   });
-  await step("thread: 답할 질문은 빨강, 답하고 새 보고를 내면 「Waiting for you」가 남아도 초록", async () => {
+  await step("thread: 답할 질문은 빨강, 답하고 새 보고를 내면 초록, 카드 없는 확인 필요 보고는 다시 빨강", async () => {
     fs.writeFileSync(`${root}/dot-task.md`, "점 확인\n");
     const t = aaa("thread", "start", "demo", "--title", "점 확인", "--machine", "labA", "--profile", "fake", "--kind", "dir", "--task-file", `${root}/dot-task.md`);
     await until("첫 보고", () => aaa("thread", "show", t.id).report_hash);
     const row = desk.page.getByTestId(`thread-demo-${t.id}`);
     await report(t, "[결정 필요] 질문 1개: 색\n\n## Questions\n### 1. 색\n- A 회색 (추천) — 지금과 같음\n- B 파랑 — 눈에 띔\n");
-    await say(t.pane, WAITING);
     await tone(row, "need");
+    assert.equal(aaa("thread", "show", t.id).user_wait, "question");
     await tone(rows()[0], "rest"); // thread의 카드는 그 thread의 점이 말한다
     aaa("thread", "answer", aaa("thread", "show", t.id).questions.items[0].id, "A");
     await until("답 기록", () => aaa("thread", "show", t.id).questions?.answer);
     await report(t, "[병합 준비됨] 회색으로 고쳤다\n");
-    await say(t.pane, WAITING);
-    await until("host 묶음은 여전히 확인 필요", () => aaa("thread", "show", t.id).group === "waiting_on_you");
     await tone(row, "rest");
+    assert.equal(aaa("thread", "show", t.id).user_wait, undefined);
+    await report(t, "[확인 필요] 시험 장비를 켠다\n");
+    await tone(row, "need");
+    assert.match(await row.locator(".state-cell").getAttribute("aria-label"), /확인할 보고/);
     finishFixtureFollowups(t.id);
   });
   for (const x of [desk, phone]) assert.deepEqual(x.errors, []);

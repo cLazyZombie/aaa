@@ -222,8 +222,7 @@ thread 일에 `aaa pane …` 명령을 직접 조립하지 않는다(thread 명�
 또는 사람이 직접 할 인증·터미널 승인·GUI 조작·사용자 결정이 남았을 때만 보내고, 중간 착지·진행·inbox 처리마다 보내지 않는다.
 thread 보고의 `[완료]`는 맡긴 일 전체의 끝, `[결정 필요]`·`[검수 대기]`·`[확인 필요]`는 사람 대기다(자동 검증·다른 agent 검토는
 아니다). coordinator는 보고 파일로 알림을 만들지 않는다.
-- 사용자에게 묻거나 사람 전용 단계를 남기고 멈추기 전에 `aaa report --unknown --activity 'Waiting for you'`로 알리고, 필요한
-  행동과 까닭을 파일에 쓴 뒤 `aaa post user --request --needs-user --topic user-action --title '<정할 것·추천 한 줄>' --body-file scratch/user-action.md`를
+- 사용자에게 묻거나 사람 전용 단계를 남기고 멈출 때는 대화로만 묻지 않고, 필요한 행동과 까닭을 파일에 쓴 뒤 `aaa post user --request --needs-user --topic user-action --title '<정할 것·추천 한 줄>' --body-file scratch/user-action.md`를
   보낸다. 새 질문은 선택지 2개 이상인 `## Questions`로 쓰고, 볼 보고서·시안·음원 링크는 질문 안에 둔다(질문·선택지·그림·영상 문법은 `aaa guide questions`).
 - 맡긴 일 전체를 끝냈으면 완료 내용을 파일에 쓰고 `aaa post user --notice --topic task-complete --title '전체 완료' --body-file scratch/completed.md`를
   한 번 보낸다.
@@ -297,8 +296,7 @@ aaa 밖 host 터미널에서 켜며 coordinator가 대신 켜지 않는다.
 
 const QUESTIONS: &str = r#"# 질문·확인 필요 post
 
-사용자에게 묻거나 사람 전용 단계를 남기고 멈추기 전에 `aaa report --unknown --activity 'Waiting for you'`로 상태를 알리고,
-필요한 행동과 까닭을 파일에 쓴 뒤
+사용자에게 묻거나 사람 전용 단계를 남기고 멈출 때는 대화로만 묻지 않고, 필요한 행동과 까닭을 파일에 쓴 뒤
 `aaa post user --request --needs-user --topic user-action --title '<정할 것·추천 한 줄>' --body-file scratch/user-action.md`를 보낸다.
 
 ## 본문
@@ -459,15 +457,15 @@ const INPUT_REPORTS: &str = r#"# coordinator 입력 누락·재전송 신고
 const THREADS: &str = r#"# thread 다루기
 
 ## 멈춤 감시
-host는 작업 의도가 남은 idle thread가 새 보고·진행 보고·질문 없이 90초 머물면 inbox `thread stalled`를 한 번 낸다.
+host는 작업 의도가 남은 idle thread가 새 보고·질문 없이 90초 머물면 inbox `thread stalled`를 한 번 낸다.
 `host.toml [projects] thread_stall_secs`로 시간을 바꾸며 0은 감시·자동 재개 끔이다. 마지막 결과의 일시 연결 오류는 빈 입력창을
 다시 확인한 뒤 「이어서 계속하라」를 한 번 보내고 `thread resumed`에 전달 결과를 남긴다. 최근 10분간 최대 3회이며 그다음
 멈춤은 알림만 낸다. 전달 불명(unknown)은 다시 보내지 않는다. 사용량 한도·rate limit·인증 거부·panic은 원인을 확인한다.
 진행 표시·배경 셸·subagent 대기, 검수·결정·완료 보고, 병합 준비·보류·끝난 thread는 재개하지 않는다.
 `[진행 중]` 보고에 `대기: t-0001 main 착지`를 독립 문단으로 쓰면 같은 프로젝트의 선행 작업을 확인해 감시를 보류한다.
 선행 착지·새 지시를 확인하거나 대기 근거가 사라지면 멈춤 시간을 다시 잰다.
-시작·재시작 뒤 첫 턴 없이 started로 남은 세션도 같다. 앞 `[진행 중]` 보고 때문에 검토 대기로 보여도 그 세션의 진행 보고가
-없으면 감시한다. 질문·결정·검수·완료 보고와 착지 중이면 알리지 않는다.
+시작·재시작 뒤 첫 턴 없이 started로 남은 세션도 같다. 앞 `[진행 중]` 보고 때문에 검토 대기로 보여도
+감시한다. 질문·결정·검수·완료 보고와 착지 중이면 알리지 않는다.
 
 ## 시작과 동시 한도
 - 시작: `start_threads`가 propose면 무엇을 누구에게 맡길지 제안하고 사용자 승인을 기다린다. auto면 바로 시작하고 알린다.
@@ -540,10 +538,10 @@ host는 작업 의도가 남은 idle thread가 새 보고·진행 보고·질문
   다른 harness는 `--resume` 없이 새 thread를 띄운다. 고정 계정이 있으면 명시한 사용자 지시 또는 `--stop-running`이 필요하다.
   새 harness의 계정을 사용하고, 커밋은 이전 branch에서 잇는다. 미커밋 변경과 파일은 이전 작업 폴더에 남는다.
   이어진 할 일의 모델과 변경 기록은 thread 상세와 할 일 기록에서 확인한다.
-- `--resume`으로 이을 때 옛 pane이 일하던 중(확인창 포함)이었으면 host가 끊긴 지점(마지막 진행 보고)과 할 일 제목을 담은
+- `--resume`으로 이을 때 옛 pane이 일하던 중(확인창 포함)이었으면 host가 할 일 제목을 담은
   「이어서 진행」 한 줄을 brief 경로로 한 번 보낸다. 그동안 thread는 brief 대기다. 받았다는 확인이 끝내 없으면 확인 필요가
   되어 inbox `waiting on you`에 남는다: `aaa thread read`로 보고 `aaa thread brief <id>`로 다시 보낸다(그전 메시지는 거부).
-  받은 뒤에도 첫 턴이 없으면 멈춤 감시가 알린다. 쉬던 pane, 질문·결정·검수·완료 보고, 착지 중, `Waiting for you`·100%면
+  받은 뒤에도 첫 턴이 없으면 멈춤 감시가 알린다. 쉬던 pane, 질문·결정·검수·완료 보고, 착지 중이면
   보내지 않는다. 보류 해제와 구현 결정 카드는 각자의 줄·답을 보낸다. 재부팅 복원도 같은 길이다.
 
 ## 구현 결정 카드의 모델
@@ -608,9 +606,9 @@ const SUMMARY: &str = r#"# 작업 요약(웹 카드)
   안전 한도(진행 60줄, 다른 절 15줄, 한 줄 80자, 전체 16KB)를 넘으면 거기까지 받고 알린다. 말은 그대로 나간다.
   뒤집힌 결정은 `~~줄 긋기~~`로 두고, 가장 최근에 바뀐 것은 `## 바뀜` 맨 아래에 둔다.
 - 카드는 목표·끝난 개수와 진행도·시작 후 시간·진행 중인 것과 다음 세 개를 보인다. 누르면 전체 작업이 펼쳐진다. 도중에 늘거나 준
-  작업 수는 host가 앞 목록과 견줘 보인다. 정함·바뀜은 「요약」 단추 창에 있다. `aaa report --percent`의 어림은 웹에 보이지 않는다.
+  작업 수는 host가 앞 목록과 견줘 보인다. 정함·바뀜은 「요약」 단추 창에 있다.
   옛 `## 지금`·`## 끝남`도 읽지만 새 요약에는 `## 진행`을 쓴다. 상태가 없던 항목의 완료 여부는 추측하지 않는다.
-- 새 지시 경고는 다음 정상 진행 보고가 오면 자동으로 줄어든다. 수집 중 들어온 지시는 다음 보고까지 남는다.
+- 새 지시 경고는 `## 진행`을 고친 다음 보고가 오면 자동으로 줄어든다. 수집 중 들어온 지시는 다음 보고까지 남는다.
 
 좋은 예:
 ```

@@ -8,7 +8,7 @@
 //   AAA_LOAD_ANSWERS=<파일> 이면 목록·용량·정리 후보의 답을 남긴다. 두 실행 파일의 파일을 diff로 견준다
 //   AAA_LOAD_PRUNE=1 이면 새 보고를 올리는 동안 정리 미리 보기를 5초마다 함께 부른다
 //   AAA_LOAD_LIVE=1 이면 실제로 쓰는 host의 모양으로 만든다(t-3504, docs/testing-thread-scan-t-3504.md): 목록의 보고서 530개와 그 판 약 8,000개,
-//   끝난 thread 3,500개와 기록 크기, 열린 thread 17개(AAA_LOAD_OPEN)와 그 진행 보고, 자동화 규칙 8개, 예약 708개, 완료 할 일 2,400개(38MB), 끝난 알림 31,600개. AAA_LOAD_EVENT_SECS=<초>는 thread마다 진행 보고 간격이다
+//   끝난 thread 3,500개와 기록 크기, 열린 thread 17개(AAA_LOAD_OPEN)와 그 hook 사건, 자동화 규칙 8개, 예약 708개, 완료 할 일 2,400개(38MB), 끝난 알림 31,600개. AAA_LOAD_EVENT_SECS=<초>는 thread마다 사건 간격이다
 //   AAA_LOAD_SIZES=1 이면 끝에 읽기 명령과 보관 명령의 답 크기를 남긴다
 //   AAA_LOAD_SAMPLE=1 이면 재는 중간에 host를 `sample`(macOS)로 5초 떠서 <결과.json>.work.sample.txt(일하는 중)와 .publish.sample.txt(새 보고)에 둔다
 import fs from "node:fs";
@@ -267,11 +267,11 @@ async function live(dir) {
   for (const t of aaa("task", "list").tasks.filter((t) => t.title.startsWith("기다리는 일"))) aaa("task", "reserve", t.short_id, "--after", first.short_id);
 }
 
-/** 열린 thread마다 EVENT_SECS초에 한 번 진행을 보고한다. 자기 pane 안에서 돌아 CLI 표본과 섞이지 않는다 */
+/** 열린 thread마다 EVENT_SECS초에 한 번 입력 hook 사건을 낸다. 자기 pane 안에서 돌아 CLI 표본과 섞이지 않는다 */
 function startWork() {
   working.forEach((t, i) => {
     const script = `${root}/work-${i}.sh`;
-    fs.writeFileSync(script, `n=0\nsleep ${(i * EVENT_SECS / working.length).toFixed(2)}\nwhile [ ! -e ${root}/work-stop ]; do n=$((n+5)); "${AA}" report --percent $((n%100)) --activity "작업 $n" >/dev/null 2>&1; sleep ${EVENT_SECS}; done\n`);
+    fs.writeFileSync(script, `sleep ${(i * EVENT_SECS / working.length).toFixed(2)}\nwhile [ ! -e ${root}/work-stop ]; do "${AA}" hook --agent claude '{"hook_event_name":"UserPromptSubmit","session_id":"5d1c0b2a-6e4f-4a8b-9c3d-2e1f0a9b8c7d"}' >/dev/null 2>&1; sleep ${EVENT_SECS}; done\n`);
     aaa("pane", "run", t.pane, `post-probe ${script}`);
   });
 }
@@ -311,7 +311,7 @@ export default async function () {
   save();
   if (LIVE) {
     startWork();
-    await sleep(2000); // fixed wait: 진행 보고가 고르게 퍼질 때까지다
+    await sleep(2000); // fixed wait: 사건이 고르게 퍼질 때까지다
     result.phases.push(await measure("화면 열림, thread 일하는 중, 요청 없음", SECS, { pages, probes: 0, sample: "work" }));
     save();
   }

@@ -3,7 +3,12 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createHash } from "node:crypto";
-import { root, AA, aaa, until, step, browser, webkit, pairPage, inList, shot, waitOutput, domIs, finishFixtureFollowups } from "../lib/harness.mjs";
+import { root, aaa, until, step, browser, webkit, pairPage, inList, shot, domIs, finishFixtureFollowups } from "../lib/harness.mjs";
+
+const config = `${root}/c/host.toml`;
+fs.writeFileSync(config, fs.readFileSync(config, "utf8")
+  .replace('allow_profiles = ["fake"]', 'allow_profiles = ["fake", "fake-claude"]')
+  + `\n[profiles.fake-claude]\nagent = "claude"\ncommand = ["/bin/sh", "${root}/fake.sh"]\n`);
 
 const FIRST = ["조사", "시안", "구현", "문서", "시험"];
 const LATER = Array.from({ length: 28 }, (_, i) => `더 찾은 작업 ${i + 1}`);
@@ -21,21 +26,22 @@ export default async function () {
   await step("보고의 진행 목록을 세고 더한 것·뺀 것을 남긴다", async () => {
     aaa("project", "create", "demo");
     fs.writeFileSync(`${root}/progress-task.md`, "진행 카드 확인\n");
-    const make = async (title) => {
-      const t = aaa("thread", "start", "demo", "--title", title, "--machine", "labA", "--profile", "fake", "--kind", "dir", "--task-file", `${root}/progress-task.md`);
-      await until("첫 보고", () => aaa("thread", "show", t.id).report_hash);
-      return t;
+    const make = async (title, profile = "fake") => {
+      const t = aaa("thread", "start", "demo", "--title", title, "--machine", "labA", "--profile", profile, "--kind", "dir", "--task-file", `${root}/progress-task.md`);
+      // Claude로 띄운 가짜는 입력 상자를 그리지 않아 brief를 받지 않는다: 보고는 시험이 쓴다
+      return until("시작", () => { const v = aaa("thread", "show", t.id); return v.pane && v.work_dir && (profile !== "fake" || v.report_hash) && v; });
     };
-    [work, ask] = await Promise.all([make("진행 카드"), make("답 기다림")]);
+    [work, ask] = await Promise.all([make("진행 카드", "fake-claude"), make("답 기다림")]);
     await report(work, list(FIRST.map((x) => `- [ ] ${x}`)));
     await report(work, list([...FIRST.slice(0, 4).map((x, i) => `- [${i < 2 ? "x" : i === 2 ? "~" : " "}] ${x}`), ...LATER.map((x) => `- [ ] ${x}`)]));
     await report(ask, "[결정 필요] 질문 1개: 색\n\n## Questions\n### 1. 색\n- A 회색 (추천) — 지금과 같음\n- B 파랑 — 눈에 띔\n");
     assert.deepEqual(aaa("thread", "show", work.id).summary.steps, { done: 2, working: 1, total: 32 });
     const v = aaa("thread", "summary", work.id);
     assert.deepEqual([v.progress_start, v.dropped, v.progress.filter((s) => s.added).length], [5, ["시험"], 28]);
-    fs.writeFileSync(`${root}/progress-run.sh`, `"${AA}" report --percent 50 --activity '카드 확인'\nprintf 'progress-run-done\\n'\n`);
+    // 화면으로 일하는 중을 안다: Claude의 입력 상자 위 spinner 줄을 그린 채 둔다
+    fs.writeFileSync(`${root}/progress-run.sh`, `printf '\\033[2J\\033[H\\342\\234\\273 Working\\342\\200\\246 (1s \\302\\267 esc to interrupt)\\n────────────────\\n\\342\\235\\257 \\n────────────────\\n  ? for shortcuts'\n`);
     aaa("pane", "run", work.pane, `post-probe ${root}/progress-run.sh`);
-    await waitOutput(work.pane, "progress-run-done");
+    await until("화면으로 작업 중", () => aaa("thread", "show", work.id).agent?.activity === "working");
   });
   await step("PC 줄·카드: 점, 개수, 옮겨 가 펼치기와 굴리기", async () => {
     const { page, errors } = await pairPage(browser, aaa("web", "pair").code, { width: 1280, height: 720 }, { hash: `#pane=${work.pane}` });

@@ -1,12 +1,10 @@
-//! harness hook·진행 보고 수신(§8.3, §8.11). 세션 안의 `aaa hook`·`aaa report`가 이 머신 agent의 로컬 socket으로 보낸다.
+//! harness hook 수신(§8.3, §8.11). 세션 안의 `aaa hook`이 이 머신 agent의 로컬 socket으로 보낸다.
 //!
 //! - 세션을 띄울 때 env에 `AAA_HOOK_SOCK`·`AAA_HOOK_TOKEN`을 넣는다. token은 세션 token에서 만든 값이라 따로 저장하지 않는다.
 //! - harness 상태(작업 중·idle·질문)는 hook으로 정하지 않는다: pump의 화면 감지(`detect`, plan §8.110)가 정한다.
-//!   hook은 herdr 0.9.5처럼 harness 세션 ID를 잇는 데(Claude·Codex SessionStart)와 herdr-projects 진행 보고
-//!   정리(UserPromptSubmit: 「Waiting for you」를 지운다)에 쓴다.
-//! - Claude·Codex hook은 herdr-projects progress.rs `hook`처럼 진행 보고 안내를 넣는다(SessionStart 지침, UserPromptSubmit 안내,
-//!   PostToolUse 1분에 한 번 알림, `additionalContext`). 안내만 하고 상태는 바꾸지 않는다: PostToolUse는 host에 사건으로 보내지
-//!   않는다. coordinator의 PostToolUse만 host에 새 inbox를 물어 같은 안내에 붙인다(t-1627, 턴 도중 도착한 inbox).
+//!   hook은 herdr 0.9.5처럼 harness 세션 ID를 잇는 데(Claude·Codex SessionStart)와 사용자 입력을 아는 데(UserPromptSubmit) 쓴다.
+//! - Claude·Codex hook은 `additionalContext`로 안내를 넣는다: thread의 SessionStart에 묻는 길 한 줄, coordinator의 PostToolUse에
+//!   host에 물은 새 inbox(t-1627, 턴 도중 도착한 inbox). PostToolUse는 host에 사건으로 보내지 않는다.
 //! - `aaa hook`은 harness를 막지 않는다: 연결이 안 되면 조용히 끝나고 아무것도 출력하지 않는다(결정을 내리지 않음). 출력은
 //!   agent가 돌려준 안내 JSON 한 줄뿐이다.
 
@@ -49,7 +47,7 @@ pub fn hook_token(session_token: &str) -> String {
 pub struct HookMsg {
     pub session: String,
     pub token: String,
-    /// claude·codex·report
+    /// claude·codex·post 등
     pub harness: String,
     pub payload: Value,
 }
@@ -95,14 +93,6 @@ fn s(v: &Value, k: &str) -> Option<String> {
     v.get(k).and_then(|x| x.as_str()).map(|x| x.to_string())
 }
 
-fn clip(t: &str, n: usize) -> String {
-    let mut out: String = t.chars().filter(|c| !c.is_control() || *c == ' ').take(n).collect();
-    if t.chars().count() > n {
-        out.push('…');
-    }
-    out
-}
-
 /// harness 사건 → 정규화. 모르는 사건은 None(무시). 옛 agent가 띄운 세션은 Stop·PermissionRequest·Notification 등도
 /// 보내지만 상태는 화면 감지가 정하므로 버린다(herdr 0.9.5 `integration/assets/claude/herdr-agent-state.sh`도 옛 설치의
 /// 상태 hook을 `session` 말고는 exit 0으로 버린다). 답한 확인창 뒤 늦게 온 Notification이 질문을 다시 열지 않는다(t-0333).
@@ -117,7 +107,6 @@ pub fn normalize(session: &str, harness: &str, p: &Value, now_ms: u64) -> Option
             .filter(|x| aaa_common::util::harness_session_ok(x)),
         message: None,
         question_kind: None,
-        percent: None,
         at_ms: now_ms,
         transcript: s(p, "transcript_path"),
         plan: None,
@@ -128,12 +117,6 @@ pub fn normalize(session: &str, harness: &str, p: &Value, now_ms: u64) -> Option
         provider_turn: None,
         turn_reply: None,
     };
-    if harness == "report" {
-        ev.kind = "progress".into();
-        ev.percent = p.get("percent").and_then(|x| x.as_u64()).map(|x| x.min(100) as u8);
-        ev.message = s(p, "activity").map(|a| clip(&a, 40));
-        return Some(ev);
-    }
     // 이전 aaa가 띄운 Codex notify도 받는다. 새 실행은 전역 SessionStart를 쓰고 사용자 notify를 보존한다.
     if s(p, "type").as_deref() == Some("agent-turn-complete") {
         ev.kind = "session".into();
@@ -143,7 +126,6 @@ pub fn normalize(session: &str, harness: &str, p: &Value, now_ms: u64) -> Option
     ev.kind = match name.as_str() {
         // herdr `claude_settings::install`: SessionStart(startup·resume·clear·compact·fork)로 세션 ID를 잇는다
         "SessionStart" => "session_start",
-        // herdr-projects progress.rs `respond`: 사람이 답했으니 옛 「Waiting for you」는 맞지 않다
         "UserPromptSubmit" => "prompt_submit",
         _ => return None,
     }
@@ -155,105 +137,25 @@ pub fn normalize(session: &str, harness: &str, p: &Value, now_ms: u64) -> Option
     Some(ev)
 }
 
-/// 진행 알림을 다시 넣는 가장 짧은 간격(herdr-projects progress.rs `REMIND_SECS`)
-pub const REMIND_MS: u64 = 60_000;
-
-/// 세션 하나의 진행 알림 기록(herdr-projects progress.rs `Record` 가운데 알림이 보는 칸). agent가 기억한다.
+/// agy hook이 사건 사이에 기억하는 것(세션마다)
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Progress {
-    /// 마지막 `aaa report`(ms). 세션이 시작한 뒤 없으면 0
-    pub reported_at: u64,
-    /// 마지막 보고의 백분율(`--unknown`이면 없다)
-    pub percent: Option<u8>,
-    /// 마지막으로 넣은 안내(ms)
-    pub reminded_at: u64,
-    /// agy PostToolUse 뒤 다음 PreInvocation에서 진행 안내 필요 여부를 본다.
-    pub(crate) agy_tool_pending: bool,
-    pub(crate) agy_initial_receipt: Option<Box<HarnessEvent>>,
-    pub(crate) agy_prompt_visible: bool,
-    pub(crate) agy_error_with_ready_context: bool,
-    #[cfg(target_os = "macos")]
-    pub(crate) agy_report_seen: Option<String>,
+pub(crate) struct AgyState {
+    pub(crate) initial_receipt: Option<Box<HarnessEvent>>,
+    pub(crate) prompt_visible: bool,
+    pub(crate) error_with_ready_context: bool,
 }
 
-/// aaa가 입력창에 친 글(`[aaa inbox] …` 알림 등)인가. 사람 입력이 아니라 진행 알림을 넣지 않는다.
-pub fn typed_by_aaa(p: &Value) -> bool {
-    s(p, "prompt").is_some_and(|t| t.trim_start().starts_with("[aaa "))
-}
+/// host는 질문 카드와 확인 필요 보고로만 사용자 차례를 안다(plan §8.578). 대화를 정리한 뒤에도 남게 SessionStart마다 넣는다
+const ASK_IN_REPORT: &str = "사용자에게 물을 것은 대화로만 묻지 않고 report.md의 `## Questions`에 쓴다.";
 
-/// 안내를 넣을 Claude·Codex 사건이면 그 이름(herdr-projects progress.rs `eligible`): 맨 위 agent의 SessionStart·UserPromptSubmit·
-/// PostToolUse. 하위 agent의 사건과 `aaa report` 자신의 PostToolUse는 아니다.
-pub fn guide_kind(p: &Value) -> Option<&'static str> {
-    if subagent(p) {
+/// 새 대화·정리 뒤(SessionStart)에 넣을 안내. thread는 묻는 길 한 줄, `reentry`는 memory=true 자동화의 재독 안내다.
+/// 하위 agent의 사건과 다른 사건에는 넣지 않는다.
+pub fn session_guidance(p: &Value, thread: bool, reentry: Option<&str>) -> Option<String> {
+    if s(p, "hook_event_name").as_deref() != Some("SessionStart") || subagent(p) {
         return None;
     }
-    let kind = match s(p, "hook_event_name")?.as_str() {
-        "SessionStart" => "SessionStart",
-        "UserPromptSubmit" => "UserPromptSubmit",
-        "PostToolUse" => "PostToolUse",
-        _ => return None,
-    };
-    let input = p.get("tool_input").map(|t| t.to_string()).unwrap_or_default();
-    if kind == "PostToolUse" && input.contains("aaa") && input.contains(" report ") {
-        return None;
-    }
-    Some(kind)
-}
-
-/// 안내를 받는 세션
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Reader<'a> {
-    /// coordinator가 아닌 세션(worker·evaluator): 진행 안내에 report.md `## 진행` 줄이 붙는다
-    pub thread: bool,
-    /// memory=true 자동화의 재독 안내(SessionStart에만 넣는다)
-    pub reentry: Option<&'a str>,
-}
-
-/// 사건 하나에 넣을 안내(herdr-projects progress.rs `respond`, 글은 한국어로 옮김). 시계는 인자로 받는다.
-/// aaa가 친 입력(`typed_by_aaa`)에는 UserPromptSubmit 알림을 넣지 않는다: coordinator 입력의 대부분이 inbox 알림이고,
-/// 진행 안내는 SessionStart와 PostToolUse 알림에 남는다(hook 글은 compaction 전까지 매 요청에 다시 실린다).
-pub fn respond(
-    rec: &mut Progress,
-    kind: &str,
-    prefix: &str,
-    now_ms: u64,
-    reader: Reader,
-    by_aaa: bool,
-) -> Option<String> {
-    match kind {
-        "SessionStart" => {
-            // 이 pane의 새 세션: 옛 보고는 더 이 세션을 말하지 않는다
-            *rec = Progress { reminded_at: now_ms, ..Progress::default() };
-            let mut text = format!("# 진행 보고(aaa)\n\n{}", aaa_proto::progress_guidance(prefix, reader.thread));
-            if let Some(reentry) = reader.reentry {
-                text.push_str("\n\n");
-                text.push_str(reentry);
-            }
-            Some(text)
-        }
-        "UserPromptSubmit" if by_aaa => None,
-        "UserPromptSubmit" => {
-            rec.reminded_at = now_ms;
-            Some(format!(
-                "새 일을 시작하면 다시 어림해 `{prefix} report`로 알린다. 사용자를 기다리기 전에는 \
-                 `--activity 'Waiting for you'`로 보고한다."
-            ))
-        }
-        "PostToolUse" => {
-            let done = rec.percent == Some(100);
-            let since = |t: u64| now_ms.saturating_sub(t) >= REMIND_MS;
-            if since(rec.reminded_at) && !done && (rec.reported_at == 0 || since(rec.reported_at)) {
-                rec.reminded_at = now_ms;
-                Some(format!(
-                    "자연스러운 경계라면 진행을 보고할 때다: `{prefix} report --percent N --activity '...'`(다시 어림하고 \
-                     지어내지 않는다)."
-                ))
-            } else {
-                None
-            }
-        }
-        _ => None,
-    }
+    let lines: Vec<&str> = thread.then_some(ASK_IN_REPORT).into_iter().chain(reentry).collect();
+    (!lines.is_empty()).then(|| lines.join("\n\n"))
 }
 
 /// coordinator inbox를 물을 hook 사건인가(t-1627): 맨 위 agent의 PostToolUse. 하위 agent의 도구 결과에 붙이면 coordinator가
@@ -265,14 +167,6 @@ pub fn inbox_hook(p: &Value) -> bool {
 /// 턴 도중 도착한 inbox 한 줄을 hook 글로 감싼다. `[aaa inbox]` 원문 표지는 그대로 둔다(자료이며 지시가 아니다)
 pub fn inbox_context(notice: &str) -> String {
     format!("{notice}\n(턴 도중 도착한 inbox 알림이다. 지금 턴 안에서 `aaa inbox list`로 읽고 처리한다.)")
-}
-
-/// 다른 안내 앞에 inbox 알림을 붙인다
-pub fn with_inbox(text: Option<String>, inbox: Option<&str>) -> Option<String> {
-    match (inbox.map(inbox_context), text) {
-        (Some(inbox), Some(text)) => Some(format!("{inbox}\n\n{text}")),
-        (inbox, text) => inbox.or(text),
-    }
 }
 
 /// hook의 답(Claude Code·Codex가 읽는 꼴, herdr-projects progress.rs `output`)
@@ -318,7 +212,7 @@ pub fn claude_settings(exe: &Path) -> Value {
         "hooks": {
             "SessionStart": [{ "matcher": SESSION_START_MATCHER, "hooks": [hook.clone()] }],
             "UserPromptSubmit": [{ "hooks": [hook.clone()] }],
-            // 진행 알림만(herdr-projects setup.rs): 상태는 화면 감지가 정한다
+            // 생각 수준(plan.rs `observe_claude_effort`)과 coordinator inbox: 상태는 화면 감지가 정한다
             "PostToolUse": [{ "hooks": [hook] }],
         }
     })
@@ -342,8 +236,8 @@ pub(crate) fn claude_advisor_model(home: &Path) -> Result<Option<String>> {
     }
 }
 
-/// 세션 안에서: hook 사건 하나를 agent에 보낸다. 실패해도 harness를 막지 않게 짧게 끝낸다. agent가 돌려준 출력(진행
-/// 안내 JSON 한 줄)이 있으면 준다. 옛 agent는 `ok`만 답하고, 옛 `aaa hook`은 `ok` 뒤를 읽지 않는다.
+/// 세션 안에서: hook 사건 하나를 agent에 보낸다. 실패해도 harness를 막지 않게 짧게 끝낸다. agent가 돌려준 출력(안내
+/// JSON 한 줄)이 있으면 준다. 옛 agent는 `ok`만 답하고, 옛 `aaa hook`은 `ok` 뒤를 읽지 않는다.
 pub async fn send(harness: &str, payload: Value) -> Result<Option<String>> {
     // Codex 중첩 thread의 사건은 보내지 않는다: 이 pane의 thread만 알린다
     if harness == "codex"
@@ -386,26 +280,6 @@ pub async fn send(harness: &str, payload: Value) -> Result<Option<String>> {
     })
     .await
     .context("agent 응답 시간 초과")?
-}
-
-/// macOS agy sandbox가 소켓을 거부하면 현재 pane의 진행 값만 임시 폴더에 둔다.
-pub async fn report(percent: Option<u8>, activity: &str) -> Result<()> {
-    let result = send("report", serde_json::json!({ "percent": percent, "activity": activity })).await;
-    match result {
-        Ok(_) => Ok(()),
-        Err(error) => {
-            #[cfg(target_os = "macos")]
-            if std::env::var_os(crate::agy::sandbox_progress::ENV).is_some()
-                && error.chain().any(|e| {
-                    e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
-                })
-            {
-                let session = std::env::var(ENV_SESSION).context("AAA_SESSION_ID이 없다")?;
-                return crate::agy::sandbox_progress::write(&session, percent, activity);
-            }
-            Err(error)
-        }
-    }
 }
 
 /// hook 요청·응답. 쓰기 반쪽 닫기는 EOF를 기다리는 옛 agent와도 통신하기 위해 남긴다.

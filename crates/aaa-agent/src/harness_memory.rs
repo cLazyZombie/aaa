@@ -5,8 +5,6 @@ use super::*;
 /// 다시 알릴 harness 사건의 칸. 칸마다 마지막 하나를 남긴다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Slot {
-    /// 진행 보고(`aaa report`)
-    Report,
     /// harness 세션 ID·기록 위치(SessionStart hook, Codex notify)
     Session,
     /// 상태(화면 감지, 끝남). 세션 ID 사건이 이것을 덮으면 다시 붙은 host가 상태를 잃는다.
@@ -25,7 +23,6 @@ impl Slot {
     /// 다시 알리지 않는 사건(입력 제출 같은 한때 신호)은 None
     pub(super) fn of(e: &aaa_proto::HarnessEvent) -> Option<Slot> {
         match e.kind.as_str() {
-            _ if e.harness == "report" => Some(Slot::Report),
             "session_start" | "session" => Some(Slot::Session),
             "plan" => Some(Slot::Plan),
             "codex_speed" => Some(Slot::CodexSpeed),
@@ -69,7 +66,7 @@ impl Agent {
             });
         }
         // 이 pane이 시작한 harness 세션과 다른 세션(중첩 Codex thread 등)의 사건은 버린다(herdr-projects `foreign_session`)
-        if ev.harness != "report" {
+        {
             let mut started = self.harness_started.lock().unwrap();
             if ev.kind == "session_start" {
                 if ev.harness == "agy" && started.contains_key(&ev.session) {
@@ -98,10 +95,10 @@ impl Agent {
     pub(super) async fn agy_status_event(self: &Arc<Self>, mut ev: aaa_proto::HarnessEvent, recoverable: bool) {
         let _delivery = self.harness_delivery.lock().await;
         {
-            let mut progress = self.progress.lock().unwrap();
-            let state = progress.entry(ev.session.clone()).or_default();
-            state.agy_error_with_ready_context = recoverable;
-            if recoverable && state.agy_prompt_visible {
+            let mut states = self.agy_state.lock().unwrap();
+            let state = states.entry(ev.session.clone()).or_default();
+            state.error_with_ready_context = recoverable;
+            if recoverable && state.prompt_visible {
                 ev.kind = "idle".into();
                 ev.message = None;
             }
@@ -123,10 +120,10 @@ impl Agent {
     pub(super) async fn detected(self: &Arc<Self>, session: &str, harness: detect::Harness, r: detect::Report) {
         let _delivery = self.harness_delivery.lock().await;
         if harness == detect::Harness::Agy {
-            let mut progress = self.progress.lock().unwrap();
-            let state = progress.entry(session.into()).or_default();
-            state.agy_prompt_visible = r.rule.as_deref() == Some("idle_prompt");
-            if r.kind == "unknown" || (state.agy_prompt_visible && !state.agy_error_with_ready_context) {
+            let mut states = self.agy_state.lock().unwrap();
+            let state = states.entry(session.into()).or_default();
+            state.prompt_visible = r.rule.as_deref() == Some("idle_prompt");
+            if r.kind == "unknown" || (state.prompt_visible && !state.error_with_ready_context) {
                 return;
             }
         }
@@ -138,7 +135,6 @@ impl Agent {
             harness_session: None,
             message: r.message,
             question_kind: r.question_kind.map(str::to_string),
-            percent: None,
             at_ms: util::now_ms(),
             transcript: None,
             plan: None,
@@ -163,7 +159,6 @@ impl Agent {
             harness_session: None,
             message: None,
             question_kind: None,
-            percent: None,
             transcript: None,
             plan: None,
             background: None,

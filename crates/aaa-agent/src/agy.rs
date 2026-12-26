@@ -65,102 +65,6 @@ impl LoginObservation {
     }
 }
 
-/// macOS agy sandbox는 소켓과 작업 폴더 쓰기를 거부할 수 있다. 시스템 임시 폴더의 진행 값만 공식 hook이 회수한다.
-#[cfg(target_os = "macos")]
-pub(crate) mod sandbox_progress {
-    use super::*;
-    use serde::Deserialize;
-    use std::fs::{self, DirBuilder, OpenOptions};
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
-    use std::path::PathBuf;
-
-    pub(crate) const ENV: &str = "AAA_AGY_SANDBOX_PROGRESS";
-
-    #[derive(serde::Serialize, Deserialize)]
-    pub(crate) struct Report {
-        pub nonce: String,
-        pub percent: Option<u8>,
-        pub activity: String,
-    }
-
-    fn dir(session: &str) -> Result<PathBuf> {
-        ensure!(
-            session.len() == 26 && session.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()),
-            "agy 보고의 pane ID 형식이 아니다"
-        );
-        Ok(Path::new("/private/tmp").join(format!("aaa-agy-report-{session}")))
-    }
-
-    fn check_dir(path: &Path) -> Result<()> {
-        let m = fs::symlink_metadata(path)?;
-        let uid = unsafe { libc::geteuid() };
-        ensure!(m.is_dir() && m.uid() == uid && m.mode() & 0o777 == 0o700, "agy 진행 보고 임시 폴더를 확인할 수 없다");
-        Ok(())
-    }
-
-    pub(crate) fn write(session: &str, percent: Option<u8>, activity: &str) -> Result<()> {
-        let dir = dir(session)?;
-        match DirBuilder::new().mode(0o700).create(&dir) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e).context("agy 진행 보고 임시 폴더 만들기"),
-        }
-        check_dir(&dir)?;
-        let value = Report {
-            nonce: aaa_common::util::new_id(),
-            percent: percent.map(|n| n.min(100)),
-            activity: activity.chars().take(40).collect(),
-        };
-        aaa_common::util::write_json(&dir.join("progress.json"), &value).context("agy 임시 폴더에 진행 보고 쓰기")
-    }
-
-    pub(crate) fn read(session: &str) -> Option<Report> {
-        let dir = dir(session).ok()?;
-        check_dir(&dir).ok()?;
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(dir.join("progress.json"))
-            .ok()?;
-        let meta = file.metadata().ok()?;
-        if !meta.is_file() || meta.len() > 1024 {
-            return None;
-        }
-        serde_json::from_reader(file.take(1024)).ok()
-    }
-
-    pub(crate) fn report_tool_succeeded(payload: &Value, exe: &Path) -> bool {
-        if payload.pointer("/toolCall/name").and_then(Value::as_str) != Some("run_command")
-            || payload.get("error").and_then(Value::as_str).is_some_and(|s| !s.is_empty())
-        {
-            return false;
-        }
-        let Some(command) = payload.pointer("/toolCall/args/CommandLine").and_then(Value::as_str) else {
-            return false;
-        };
-        let exe = exe.to_string_lossy();
-        let single = format!("'{}'", exe.replace('\'', "'\\''"));
-        let double = format!("\"{exe}\"");
-        [single.as_str(), double.as_str(), exe.as_ref(), "aaa"].into_iter().any(|prefix| {
-            command
-                .trim_start()
-                .strip_prefix(prefix)
-                .and_then(|s| s.strip_prefix(char::is_whitespace))
-                .and_then(|s| s.trim_start().strip_prefix("report"))
-                .is_some_and(|s| s.starts_with(char::is_whitespace))
-        })
-    }
-
-    pub(crate) fn clean(session: &str) {
-        if let Ok(dir) = dir(session)
-            && check_dir(&dir).is_ok()
-        {
-            let _ = fs::remove_file(dir.join("progress.json"));
-            let _ = fs::remove_dir(dir);
-        }
-    }
-}
-
 pub(crate) use aaa_common::agy_settings::check_local_settings;
 
 /// agy 1.5.13은 `--settings`를 현재 실행에만 적용한다.
@@ -317,32 +221,9 @@ pub(crate) fn root_hook<'a>(root: Option<&str>, payload: &'a Value) -> Option<&'
     (root == Some(id) && !child_transcript && !crate::hooks::subagent(payload)).then_some(id)
 }
 
-pub(crate) fn hook_reply(
-    harness: &str,
-    root: Option<&str>,
-    payload: &Value,
-    progress: &mut crate::hooks::Progress,
-    prefix: &str,
-    now: u64,
-) -> String {
-    let is_root = root_hook(root, payload).is_some();
-    match harness {
-        "agy-post-tool-use" if is_root => progress.agy_tool_pending = true,
-        "agy-pre-invocation" if is_root && std::mem::take(&mut progress.agy_tool_pending) => {
-            let reader = crate::hooks::Reader { thread: true, reentry: None };
-            if let Some(text) = crate::hooks::respond(progress, "PostToolUse", prefix, now, reader, false) {
-                return serde_json::json!({"injectSteps": [{"ephemeralMessage": text}]}).to_string();
-            }
-        }
-        "agy-stop" => {
-            if is_root && payload.get("fullyIdle").and_then(Value::as_bool) == Some(true) {
-                progress.agy_tool_pending = false;
-            }
-            return r#"{"decision":""}"#.into();
-        }
-        _ => {}
-    }
-    "{}".into()
+/// 설치한 hook 정의(`hook_definition`)는 전역 파일과 글자까지 같아야 agy를 띄우므로, 하는 일이 없는 PostToolUse·Stop도 답만 한다.
+pub(crate) fn hook_reply(harness: &str) -> &'static str {
+    if harness == "agy-stop" { r#"{"decision":""}"# } else { "{}" }
 }
 
 pub(crate) fn pre_invocation(session: &str, root: Option<&str>, payload: &Value, at_ms: u64) -> Option<HarnessEvent> {
@@ -363,7 +244,6 @@ pub(crate) fn event(session: &str, kind: &str, id: Option<&str>, message: Option
         harness_session: id.map(str::to_owned),
         message,
         question_kind: None,
-        percent: None,
         at_ms,
         transcript: None,
         plan: None,
@@ -419,24 +299,6 @@ mod tests {
         assert_eq!(observation.snapshot(&registered, 1_200_105).1, Some(true));
         observation.begin_login(&registered);
         assert_eq!(observation.snapshot(&registered, 1_200_106).1, None, "새 재로그인은 앞선 일치를 승계하지 않는다");
-    }
-
-    #[test]
-    fn root_tool_completion_reminds_at_next_invocation_once() {
-        let root = "00000000-0000-4000-8000-000000000001";
-        let child = serde_json::json!({"conversationId": "00000000-0000-4000-8000-000000000002"});
-        let event = serde_json::json!({"conversationId": root, "fullyIdle": true});
-        let mut progress = crate::hooks::Progress::default();
-        let mut reply = |kind, payload, at| hook_reply(kind, Some(root), payload, &mut progress, "aaa", at);
-        assert_eq!(reply("agy-post-tool-use", &child, 60000), "{}");
-        assert_eq!(reply("agy-pre-invocation", &event, 60000), "{}");
-        assert_eq!(reply("agy-post-tool-use", &event, 60000), "{}");
-        let answer: Value = serde_json::from_str(&reply("agy-pre-invocation", &event, 60000)).unwrap();
-        assert!(answer["injectSteps"][0]["ephemeralMessage"].as_str().unwrap().contains("aaa report"));
-        assert_eq!(reply("agy-pre-invocation", &event, 120000), "{}");
-        assert_eq!(reply("agy-post-tool-use", &event, 120000), "{}");
-        assert_eq!(reply("agy-stop", &event, 120000), r#"{"decision":""}"#);
-        assert_eq!(reply("agy-pre-invocation", &event, 120000), "{}");
     }
 
     #[test]

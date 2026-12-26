@@ -131,7 +131,7 @@ impl Host {
         self.refresh_report(project, id);
     }
 
-    /// 보고를 다시 확인하고(바뀌었으면 사본을 받는다) 묶음을 다시 센다. harness 사건(턴 끝·진행 보고)과 세션 끝남은 agent의
+    /// 보고를 다시 확인하고(바뀌었으면 사본을 받는다) 묶음을 다시 센다. harness 사건(턴 끝)과 세션 끝남은 agent의
     /// report.md 감시(1초마다)보다 먼저 온다. 옛 보고로 세면 쉼 다음에 새 보고가 따로 오고, 끝낸 보고 대신 중간 보고가 검토
     /// 대기가 된다. herdr-projects ticker는 같은 tick 안에서 파일 hash를 읽는다(`fresh_hash`). 확인하는 동안 묶음 셈은 이
     /// thread를 건너뛰고(transitions.rs), 그동안 또 부탁받으면 한 번 더 확인한다.

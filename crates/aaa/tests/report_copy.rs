@@ -76,7 +76,6 @@ async fn report_copy_recovers(fail_library: bool, fail_history: bool, interleave
             harness_session: None,
             message: None,
             question_kind: None,
-            percent: None,
             transcript: None,
             plan: None,
             background: None,

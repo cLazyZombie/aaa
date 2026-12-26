@@ -189,7 +189,11 @@ impl Agent {
                 self.harness_last
                     .lock()
                     .unwrap()
-                    .insert(id.clone(), list.into_iter().filter(|e| e.session == id).collect());
+                    // 옛 판이 적어 둔 `aaa report` 사건은 다시 알리지 않는다(plan §8.578)
+                    .insert(
+                        id.clone(),
+                        list.into_iter().filter(|e| e.session == id && e.harness != "report").collect(),
+                    );
             }
             if paths.exit().exists() {
                 let info = self.offline_info(&paths, &spec);
@@ -444,10 +448,6 @@ impl Agent {
                                 // session host가 늦은 연결에 더 응답하는 동안에도 harness는
                                 // 끝난 상태다. 감시는 멈추되 pump는 마지막 화면 요청을 잇는다.
                                 if !info.state.is_running() {
-                                    #[cfg(target_os = "macos")]
-                                    if spec.spec.harness.as_deref() == Some("agy") {
-                                        agy::sandbox_progress::clean(&id);
-                                    }
                                     if let Some(ended) = watch.take() {
                                         self.detected(&id, ended.harness(), detect::Report {
                                             kind: "exited", message: None, question_kind: None, rule: None,

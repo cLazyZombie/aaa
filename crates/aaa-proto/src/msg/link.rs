@@ -1056,7 +1056,7 @@ pub enum AgentEvent {
         #[serde(flatten)]
         input: crate::PostInput,
     },
-    /// harness hook·notify·`aaa report`에서 온 상태 사건(adapter가 정규화)
+    /// harness hook·notify·화면 감지에서 온 상태 사건(adapter가 정규화)
     Harness(HarnessEvent),
     /// 감시 중인 thread의 report.md hash(없으면 None)가 바뀌었다
     ReportChanged {

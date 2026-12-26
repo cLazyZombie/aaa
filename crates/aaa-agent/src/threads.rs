@@ -981,13 +981,13 @@ subprocess.run(config['notify'] + [payload], check=True)
         let wd = root.join(".aaa").join("p-t-0001");
         std::fs::create_dir_all(&wd).unwrap();
         let old = resolve("c", &profile("claude")).unwrap();
-        let brief = format!("새 brief `{}/report.md` `{} report`", aaa_proto::BRIEF_WORK_DIR, aaa_proto::BRIEF_EXE);
+        let brief = format!("새 brief `{}/report.md` `{} guide`", aaa_proto::BRIEF_WORK_DIR, aaa_proto::BRIEF_EXE);
         let mut cfg = ThreadsConfig { exe: "/opt/aaa".into(), ..Default::default() };
         let new = rebrief(&cfg, wd.to_str().unwrap(), &brief, old.clone(), None, None, None).unwrap();
         // 작업 폴더·실행 파일 자리는 이 머신 값으로 채운다
         assert_eq!(
             std::fs::read_to_string(wd.join("brief.md")).unwrap(),
-            format!("새 brief `{}/report.md` `/opt/aaa report`", wd.display())
+            format!("새 brief `{}/report.md` `/opt/aaa guide`", wd.display())
         );
         assert_ne!(new.session_key, old.session_key);
         let i = new.argv.iter().position(|a| a == "--session-id").unwrap();

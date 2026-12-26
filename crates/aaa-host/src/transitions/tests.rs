@@ -28,7 +28,6 @@ fn hello_replay_does_not_publish_idle_between_panes() {
                 harness_session: None,
                 message: None,
                 question_kind: None,
-                percent: None,
                 at_ms,
                 transcript: None,
                 plan: None,
@@ -209,6 +208,82 @@ async fn working_threads_publish_landing_reports_once() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// 사용자 차례가 된 thread는 보고 항목 하나로만 알린다. 중간 보고를 잇달아 고쳐 써도 5분에 한 번이고, 미룬 판은 잃지 않는다(plan §8.578)
+#[tokio::test]
+async fn asking_reports_notify_once_and_interim_reports_are_coalesced() {
+    use sha2::Digest;
+    let root = std::env::temp_dir().join(format!("aaa-interim-{}", aaa_common::util::new_id()));
+    let mut cfg = aaa_config::HostConfig::default();
+    cfg.projects.root = root.join("projects").to_string_lossy().into();
+    cfg.notify.web_push = false;
+    let h = Host::open(cfg, root.join("host")).unwrap();
+    h.project_create("p", Default::default(), "local:cli").unwrap();
+    let dir = h.project_dir("p").unwrap().join("threads");
+    std::fs::create_dir_all(&dir).unwrap();
+    h.db.upsert_machine("m", "mac-a", None, true).unwrap();
+    let (writer, _peer) = tokio::io::duplex(65536);
+    let hello = aaa_proto::AgentHello {
+        proto: aaa_proto::AGENT_LINK,
+        machine_id: "m".into(),
+        machine_name: "mac-a".into(),
+        boot_id: "boot".into(),
+        os: "test".into(),
+        arch: "test".into(),
+        software: "test".into(),
+        features: vec![],
+        dev_mode: true,
+        sha256: None,
+        selfcheck: None,
+        sessions: vec![],
+        identity: None,
+        harness: vec![],
+    };
+    let conn = crate::AgentConn::new(aaa_common::conn::spawn_writer(writer, aaa_proto::MAX_FRAME), h.next_gen());
+    h.agent_connected(&hello, true, conn);
+    let mut r = rec();
+    r.last_group = Some(ThreadGroup::Working);
+    h.db.thread_import("p", &r.id, "open", &serde_json::to_string(&r).unwrap()).unwrap();
+    let write = |body: &str| {
+        std::fs::write(dir.join("t-0001.md"), body).unwrap();
+        let mut r = h.load("p", "t-0001").unwrap();
+        r.report_hash = Some(hex::encode(sha2::Sha256::digest(body)));
+        r.questions = crate::report_mark::questions(body);
+        h.db.thread_save("p", &r.id, "open", &serde_json::to_string(&r).unwrap()).unwrap();
+        h.thread_pass("p");
+        h.load("p", "t-0001").unwrap()
+    };
+    let events = || {
+        let mut items = h.inbox("p", true, true).unwrap().items;
+        items.sort_by_key(|i| i.created_at_ms);
+        items.into_iter().map(|i| i.event).collect::<Vec<_>>()
+    };
+    let first = write("[진행 중] 하나\n");
+    assert_eq!((first.last_group, events()), (Some(ThreadGroup::ReadyForReview), vec!["new report".to_string()]));
+    let second = write("[진행 중] 둘\n");
+    assert_eq!(events().len(), 1, "5분 안의 중간 보고는 미룬다");
+    assert_ne!(second.review_item_hash, second.report_hash, "미룬 판을 알린 것으로 적으면 뒤에 잃는다");
+    let later = |ms: u64| {
+        h.db.conn_for_test().execute("UPDATE inbox SET created_at=created_at-?1", [ms as i64]).unwrap();
+        h.thread_pass("p");
+    };
+    later(super::INTERIM_REPORT_GAP_MS - 60_000);
+    assert_eq!(events().len(), 1, "아직 5분이 안 됐다");
+    later(60_000);
+    assert_eq!(events(), ["new report", "new report"], "미룬 마지막 판을 알린다");
+    assert_eq!(h.load("p", "t-0001").unwrap().review_item_hash, second.report_hash);
+    let asked = write("[착지] 셋\n\n## Questions\n### 1. 색\n- A 회색\n- B 파랑\n");
+    assert_eq!(asked.last_group, Some(ThreadGroup::WaitingOnYou));
+    assert_eq!(
+        events(),
+        ["new report", "new report", "new report"],
+        "열린 카드가 있는 보고는 미루지 않고, 확인 필요 항목을 따로 더하지 않는다"
+    );
+    write("[확인 필요] 장비를 켠다\n");
+    assert_eq!(events(), ["new report", "new report", "new report", "report needs user"]);
+    drop(h);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 fn rec() -> ThreadRec {
     serde_json::from_value(serde_json::json!({
         "project": "p", "id": "t-0001", "title": "t", "machine_id": "m", "profile": "x", "role": "worker",
@@ -252,10 +327,6 @@ fn agent(activity: AgentActivity) -> AgentStatus {
         since_ms: 0,
         harness: "claude".into(),
         message: None,
-        percent: None,
-        progress: None,
-        progress_at_ms: None,
-        progress_since_ms: None,
         harness_session: None,
         seen: true,
         plan: None,

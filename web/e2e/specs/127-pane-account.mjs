@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { token } from "../../../scripts/fixture-secret.mjs";
-import { root, AA, aaa, until, step, browser, webkit, pairPage, shot, waitOutput } from "../lib/harness.mjs";
+import { root, aaa, until, step, browser, webkit, pairPage, shot } from "../lib/harness.mjs";
 
 const config = `${root}/c/host.toml`;
 // 계정 인증은 harness가 같아야 붙는다: 가짜 agent(fake.sh)를 Claude profile로 띄운다
@@ -90,13 +90,9 @@ export default async function () {
       const v = aaa("thread", "show", t.id);
       return v.pane && v.account === "sample-claude" && v;
     });
-    // 머리줄의 끝난 개수는 보고의 진행 목록, 점은 실제 세션의 진행 보고에서 온다
+    // 머리줄의 끝난 개수는 보고의 진행 목록, 점은 host 묶음에서 온다
     fs.writeFileSync(`${thread.work_dir}/report.md`, "[진행 중] 계정 표시\n\n## 진행\n- [x] 하나\n- [ ] 둘\n");
-    await until("진행 목록", () => aaa("thread", "show", t.id).summary?.steps?.total === 2);
-    fs.writeFileSync(`${root}/account-progress.sh`, `"${AA}" report --percent 50 --activity '계정 표시'\nprintf 'account-progress-done\\n'\n`);
-    aaa("pane", "run", thread.pane, `post-probe ${root}/account-progress.sh`);
-    await waitOutput(thread.pane, "account-progress-done");
-    thread = await until("진행률 50%", () => { const v = aaa("thread", "show", t.id); return v.agent?.percent === 50 && v; });
+    thread = await until("진행 목록", () => { const v = aaa("thread", "show", t.id); return v.summary?.steps?.total === 2 && v; });
   });
   await step("계정을 모르는 pane은 계정을 보이지 않는다", async () => {
     const shell = aaa("pane", "list").panes.find((p) => p.name === "t1");

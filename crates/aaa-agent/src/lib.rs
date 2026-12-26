@@ -131,9 +131,8 @@ pub struct Agent {
     claude_effort: Mutex<HashMap<String, plan::ClaudeEffort>>,
     /// 세션마다 harness가 알린 처리 속도(Claude 상태줄 `fast_mode`, Codex OSC 제목, plan.rs `HarnessSpeed`)
     harness_speed: Mutex<HashMap<String, plan::HarnessSpeed>>,
-    /// 세션마다 진행 알림 기록(Claude·Codex hook 안내, herdr-projects progress.rs `Record`). 기억만 한다: agent가 다시 뜨면 알림이
-    /// 한 번 일찍 갈 수 있을 뿐이다.
-    progress: Mutex<HashMap<String, hooks::Progress>>,
+    /// 세션마다 agy hook·화면 감지가 함께 보는 상태. 기억만 한다
+    agy_state: Mutex<HashMap<String, hooks::AgyState>>,
     /// pane 등록보다 먼저 온 Codex hook을 등록 사건으로 깨운다.
     session_ready: tokio::sync::Notify,
     /// 마지막 머신 건강(host가 다시 붙으면 다시 보낸다)
@@ -216,7 +215,7 @@ impl Agent {
             plan_since: Mutex::new(HashMap::new()),
             claude_effort: Mutex::new(HashMap::new()),
             harness_speed: Mutex::new(HashMap::new()),
-            progress: Mutex::new(HashMap::new()),
+            agy_state: Mutex::new(HashMap::new()),
             session_ready: tokio::sync::Notify::new(),
             health: Mutex::new(None),
             host_health: std::sync::atomic::AtomicBool::new(false),

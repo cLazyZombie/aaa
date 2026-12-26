@@ -508,17 +508,11 @@ pub(super) enum Cmd {
         agent: String,
         payload: Option<String>,
     },
-    /// 세션 안에서 진행을 보고한다(예: `aaa report --percent 40 --activity "시험 중"`, herdr-projects `report`와 같은 인자)
+    /// (없앤 명령) 옛 안내를 받은 thread가 부르면 성공으로 끝내고 버린다. 그런 thread가 모두 끝나면 지운다(plan §8.578)
+    #[command(hide = true, disable_help_flag = true)]
     Report {
-        /// 어림한 진행(0~100). 100이면 활동은 `Done`이다
-        #[arg(long, value_parser = clap::value_parser!(u8).range(0..=100), required_unless_present = "unknown", conflicts_with = "unknown")]
-        percent: Option<u8>,
-        /// 범위를 아직 모른다
-        #[arg(long)]
-        unknown: bool,
-        /// 두~네 단어의 활동. 사용자를 기다리면 `Waiting for you`
-        #[arg(long)]
-        activity: String,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+        ignored: Vec<String>,
     },
     /// 질문을 검사하고 열린 질문을 보고 답한다
     Question {

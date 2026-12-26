@@ -879,9 +879,8 @@ while IFS= read -r line; do
     post-probe\\ *) sh "\${line#post-probe }" ;;
     *brief.md*)
       dir=$(dirname "$(printf '%s' "$line" | sed 's/를 읽고.*//')")
-      # 할 일에 「사람을 기다림」이 있으면 보고 없이 사람을 기다린다고만 알린다(host 묶음 확인 필요, 12 「프로젝트 머리 셈」)
+      # 할 일에 「사람을 기다림」이 있으면 보고 없이 쉰다
       if grep -q '사람을 기다림' "$dir/brief.md"; then
-        "${AA}" report --percent 50 --activity 'Waiting for you'
         printf 'fake> '
         continue
       fi

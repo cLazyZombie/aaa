@@ -4,7 +4,7 @@
 /// 작업 폴더(`<cwd>/.aaa/<project>-<thread>`)의 절대 경로
 pub const BRIEF_WORK_DIR: &str = "{{aaa:work_dir}}";
 
-/// 그 머신 aaa 실행 파일(진행 보고 명령)
+/// 그 머신 aaa 실행 파일. 새 brief는 쓰지 않지만 옛 host가 지은 brief에 들어 있다
 pub const BRIEF_EXE: &str = "{{aaa:exe}}";
 
 /// memory=true 자동화의 재독 안내. host가 세션 명세에 넣으며 hook 요청의 환경·경로는 믿지 않는다.
@@ -49,24 +49,4 @@ pub fn fill_brief(brief: &str, work_dir: &str, exe: &str) -> String {
         .replace(BRIEF_INBOX_LIST, &work_inbox_list_command(work_dir))
         .replace(BRIEF_WORK_DIR, work_dir)
         .replace(BRIEF_EXE, &exe)
-}
-
-/// 진행 보고 안내(herdr-projects `progress::guidance`를 옮김). thread brief(host)와 SessionStart hook(agent)이 함께 쓴다:
-/// hook을 쓰지 못하는 harness·세션은 brief가 유일한 길이다(참고도 둘 다 둔다). `prefix`는 그 머신 aaa 실행 파일이다.
-/// thread(`for_thread`)에는 report.md `## 진행` 줄을 더한다. 외부 푸시 정책은 coordinator 안내(AGENTS.md)에만 있다.
-pub fn progress_guidance(prefix: &str, for_thread: bool) -> String {
-    let thread = if for_thread {
-        "report.md의 `## 진행`도 함께 고친다: 명령만으로는 웹 작업 요약의 목록이 바뀌지 않는다.\n"
-    } else {
-        ""
-    };
-    format!(
-        "일 전체가 얼마나 됐는지 어림해 `{prefix} report --percent 25 --activity '코드 읽기'`로 알린다(5 단위, 활동은 두~네 단어).\n\
-         범위가 분명하지 않으면 `{prefix} report --unknown --activity '일 가늠'`. 타이머·도구 수가 아니라 너의 어림이다.\n\
-         새 일을 시작할 때, 고비를 넘긴 뒤, 활동이 바뀔 때, 막혔을 때, 내용 있는 답 전에, 일하는 동안 1분에 한 번쯤 보고한다.\n\
-         진행을 지어내지 않고 일이 늘면 어림을 낮춘다. 사용자에게 물으려고 멈출 때는 늘 `--activity 'Waiting for you'`(이 말 그대로).\n\
-         `--percent 100`은 결과 전체와 확인이 끝났을 때만 쓴다(그 뒤 일을 받으면 다시 낮게).\n\
-         {thread}이 pane의 맨 위 agent만 보고하고(subagent·도우미는 하지 않는다), 명령은 끝날 때까지 기다린다(배경 금지).\n\
-         보고가 실패해도 일을 멈추지 않는다: 진단 한 줄만 남기고 이어 간다."
-    )
 }

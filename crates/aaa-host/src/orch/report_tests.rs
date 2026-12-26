@@ -1702,18 +1702,17 @@ async fn landing_success_defers_stall_until_window_or_work_changes() {
         unreachable!();
     };
     let cases = [
-        ("현재 창의 성공", SUCCESS, "repo", issued_ms + 1, false, false),
-        ("착지 결과 전", WORKING, "repo", issued_ms + 2, false, true),
-        ("실패 보고", FAILED, "repo", issued_ms + 3, false, true),
-        ("앞 창의 성공", SUCCESS, "repo", issued_ms - 1, false, true),
-        ("같은 밀리초", SUCCESS, "repo", issued_ms, false, true),
-        ("다른 저장소의 보고", "착지: other main abc1234d · push함 · 실패 없음\n", "repo", issued_ms + 4, false, true),
-        ("다른 저장소의 창", "착지: other main abc1234d · push함 · 실패 없음\n", "other", issued_ms + 5, false, true),
-        ("후속 작업 진행 보고", SUCCESS, "repo", issued_ms + 6, true, true),
+        ("현재 창의 성공", SUCCESS, "repo", issued_ms + 1, false),
+        ("착지 결과 전", WORKING, "repo", issued_ms + 2, true),
+        ("실패 보고", FAILED, "repo", issued_ms + 3, true),
+        ("앞 창의 성공", SUCCESS, "repo", issued_ms - 1, true),
+        ("같은 밀리초", SUCCESS, "repo", issued_ms, true),
+        ("다른 저장소의 보고", "착지: other main abc1234d · push함 · 실패 없음\n", "repo", issued_ms + 4, true),
+        ("다른 저장소의 창", "착지: other main abc1234d · push함 · 실패 없음\n", "other", issued_ms + 5, true),
     ];
     let stalled =
         || h.db.inbox_list(Some("p"), false).unwrap().iter().filter(|item| item.event == "thread stalled").count();
-    for (index, (name, report, repo, receipt, followup, expect_stall)) in cases.into_iter().enumerate() {
+    for (index, (name, report, repo, receipt, expect_stall)) in cases.into_iter().enumerate() {
         let tick = h.started_ms + index as u64 * 200_000;
         *lab.report.lock().unwrap() = report;
         h.collect_snapshot("p", "t-0001", false).await.unwrap();
@@ -1725,11 +1724,9 @@ async fn landing_success_defers_stall_until_window_or_work_changes() {
             })
             .unwrap();
         assert_eq!(h.verified_report(&r).as_deref(), Some(report));
-        let progress_at = if followup { receipt + 1 } else { issued_ms - 2 };
         h.inner.lock().unwrap().panes.get_mut("s").unwrap().agent = Some(
             serde_json::from_value(serde_json::json!({
-                "activity":"idle", "since_ms":tick, "harness":"codex",
-                "percent":50, "progress":"작업 중", "progress_at_ms":progress_at
+                "activity":"idle", "since_ms":tick, "harness":"codex"
             }))
             .unwrap(),
         );
@@ -1743,7 +1740,6 @@ async fn landing_success_defers_stall_until_window_or_work_changes() {
         let mut inner = h.inner.lock().unwrap();
         let a = inner.panes.get_mut("s").unwrap().agent.as_mut().unwrap();
         a.since_ms = tick;
-        a.progress_at_ms = Some(issued_ms - 2);
         a.provider_turn = Some(aaa_proto::ProviderTurn {
             generation_ms: issued_ms - 3,
             harness_session: "00000000-0000-4000-8000-000000000001".into(),
@@ -1756,7 +1752,7 @@ async fn landing_success_defers_stall_until_window_or_work_changes() {
     let before = stalled();
     h.thread_stall_pass_at("p", tick).await;
     h.thread_stall_pass_at("p", tick + 90_000).await;
-    assert_eq!(stalled() - before, 1, "새 턴이 진행률 갱신 없이 끝나도 다시 감시한다");
+    assert_eq!(stalled() - before, 1, "보고 뒤 새 턴이 끝나면 다시 감시한다");
 
     assert!(h.db.close_landing_window("p", "t-0001", &window).unwrap(), "감시는 창을 닫지 않는다");
     let tick = tick + 200_000;
@@ -1796,7 +1792,6 @@ async fn landing_dependency_main_push_restarts_stall_watch_for_its_waiter() {
     push("t-0002", "/source/other", "main");
     push("t-0002", "/source/app", "dev");
     h.thread_stall_pass_at("p", now).await;
-    h.inner.lock().unwrap().panes.get_mut("s").unwrap().agent.as_mut().unwrap().progress_since_ms = Some(now + 1);
     h.thread_stall_pass_at("p", now + 90_000).await;
     assert_eq!(landing_wait_alerts(h), 0, "선행 작업의 main push만 대기를 끝낸다");
 
@@ -1962,8 +1957,7 @@ async fn landing_wait_lab(report: &'static str) -> Lab {
     h.update_rec("p", "t-0001", |r| r.report_changed_ms = Some(h.started_ms - 1)).unwrap();
     h.inner.lock().unwrap().panes.get_mut("s").unwrap().agent = Some(
         serde_json::from_value(serde_json::json!({
-            "activity":"idle", "since_ms":h.started_ms, "harness":"codex",
-            "percent":50, "progress":"합본 검증", "progress_at_ms":h.started_ms - 2
+            "activity":"idle", "since_ms":h.started_ms, "harness":"codex"
         }))
         .unwrap(),
     );

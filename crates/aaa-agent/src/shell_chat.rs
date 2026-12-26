@@ -82,7 +82,7 @@ impl crate::Agent {
         {
             return;
         }
-        // 같은 세션의 경로 보완은 session: 진행 보고를 다시 초기화하지 않는다.
+        // 같은 세션의 경로 보완은 session: 새 대화로 보지 않는다.
         let kind = if same_id { "session" } else { "session_start" };
         // 새 프로세스는 옛 hook ID와 다를 수 있다. session_start가 foreign_session 문도 갱신한다.
         if b.is_none() {
@@ -97,7 +97,6 @@ impl crate::Agent {
             at_ms: aaa_common::util::now_ms(),
             message: None,
             question_kind: None,
-            percent: None,
             plan: None,
             background: None,
             context: None,

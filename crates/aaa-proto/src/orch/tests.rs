@@ -506,11 +506,8 @@ fn report_questions_read_rich_bodies_and_choice_pictures() {
 
 #[test]
 fn fill_brief_puts_the_machine_paths() {
-    let b = format!("`{BRIEF_WORK_DIR}/report.md` `{BRIEF_EXE} report --unknown`");
-    assert_eq!(
-        fill_brief(&b, "/w/.aaa/p-t-0001", "/opt/aaa"),
-        "`/w/.aaa/p-t-0001/report.md` `/opt/aaa report --unknown`"
-    );
+    let b = format!("`{BRIEF_WORK_DIR}/report.md` `{BRIEF_EXE} guide`");
+    assert_eq!(fill_brief(&b, "/w/.aaa/p-t-0001", "/opt/aaa"), "`/w/.aaa/p-t-0001/report.md` `/opt/aaa guide`");
     assert_eq!(fill_brief(BRIEF_EXE, "", r"C:\Program Files\aaa.exe"), r#""C:\Program Files\aaa.exe""#);
     assert_eq!(fill_brief(BRIEF_INBOX_LIST, "/work/it's a folder", ""), "ls -1 -- '/work/it'\\''s a folder/inbox'");
     assert_eq!(fill_brief(BRIEF_INBOX_LIST, r"C:\work dir\task", ""), "ls -1 -- 'C:/work dir/task/inbox'");

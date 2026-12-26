@@ -32,7 +32,6 @@ fn harness(kind: &str, at_ms: u64) -> aaa_proto::HarnessEvent {
         harness_session: None,
         message: None,
         question_kind: None,
-        percent: None,
         at_ms,
         transcript: None,
         plan: None,

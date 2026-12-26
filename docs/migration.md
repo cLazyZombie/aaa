@@ -45,7 +45,7 @@
 
 ### shadow 판정
 
-aaa host는 herdr pane을 보지 못한다. 그래서 지금 운영 thread는 **같은 시각·같은 입력**(thread 기록, herdr agent 상태와 그 지속 시간, 진행 보고, 보고 사본 첫 줄)을 두 규칙에 넣어 비교한다.
+aaa host는 herdr pane을 보지 못한다. 그래서 지금 운영 thread는 **같은 시각·같은 입력**(thread 기록, herdr agent 상태와 그 지속 시간, 보고 사본)을 두 규칙에 넣어 비교한다. 0.2 진행 보고는 이제 읽지 않으므로(plan §8.578) 그것이 묶음을 정한 줄은 「입력 재현 안 됨」이다.
 
 | 열 | 뜻 |
 |---|---|
@@ -61,11 +61,9 @@ aaa thread(pilot 등)는 host가 낸 묶음·harness 활동과 그 pane 화면 �
 | 경우 | 0.2 | aaa | 근거 |
 |---|---|---|---|
 | herdr `unknown`(셸) | agent 있음 | agent 없음 | aaa는 harness 활동이 있어야 agent다 |
-| agent 상태 없이 진행 보고만 있다 | 진행 보고대로(작업 중·확인 필요) | 진행 보고를 담지 않는다 | aaa 진행 보고는 harness 활동(`AgentStatus`)에 붙는다 |
-| 진행을 보고하는 agent의 중간 보고(`Done` 아님) | 검토 대기 | 검토 대기 아님 | plan §8.85, aaa `orch.rs` thread_group 5 |
 
-- 위 세 줄이 `aaa migrate shadow`가 까닭을 붙이는 차이 전부다(`migrate/shadow.rs` `reason`). 그 밖의 다름은 「분류 안 됨」으로 G4에서 센다.
-- 보고 첫 줄 태그(`[결정 필요]`·`[사용자 작업 필요]`)와 PR 승인(Landing)은 이제 0.2와 같다: 태그로 묶음을 정하지 않고(D9, plan §8.78) 열린 PR이 승인되면 둘 다 Landing이다(D11, plan §8.113, 0.2 `src/thread.rs:596`과 같은 조건). 다르면 G4가 센다(`shadow.rs` `rules_agree_and_differ_where_intended`).
+- 위 한 줄이 `aaa migrate shadow`가 까닭을 붙이는 차이 전부다(`migrate/shadow.rs` `reason`). 그 밖의 다름은 「분류 안 됨」으로 G4에서 센다.
+- 보고 첫 줄 태그(`[결정 필요]`·`[사용자 작업 필요]`)와 PR 승인(Landing)은 이제 0.2와 같다: shadow의 재현은 태그로 묶음을 정하지 않고(D9, plan §8.78) 열린 PR이 승인되면 둘 다 Landing이다(D11, plan §8.113, 0.2 `src/thread.rs:596`과 같은 조건). 다르면 G4가 센다(`shadow.rs` `rules_agree_and_differ_where_intended`).
 
 ## 2. 전환 gate: 무엇이 같아야 하는가
 

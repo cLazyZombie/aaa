@@ -173,7 +173,7 @@ ESC=$(printf '\033'); BEL=$(printf '\007'); LATE=$(printf '\016'); NL='
 '; typed=; queued=
 RULE='────────────────────────────────────────'
 WORKING=$(printf '\342\234\273 Working\342\200\246 (1s \302\267 esc to interrupt)')
-# 실제 Claude처럼 hook 출력(진행 안내 JSON)은 화면에 내지 않고 받는다. `HOOK_LOG`가 있으면 거기 한 줄씩 적는다
+# 실제 Claude처럼 hook 출력(안내 JSON)은 화면에 내지 않고 받는다. `HOOK_LOG`가 있으면 거기 한 줄씩 적는다
 hook() { out=$("$AA" hook --agent claude "$1"); [ -z "$out" ] || [ -z "$HOOK_LOG" ] || printf '%s\n' "$out" >> "$HOOK_LOG"; }
 key() { stty -icanon -echo min 1 time 0; k=$(dd bs=1 count=1 2>/dev/null); }
 keyt() { stty -icanon -echo min 0 time "$1"; k=$(dd bs=1 count=1 2>/dev/null); }
@@ -181,17 +181,17 @@ box() { printf '%s\n\342\235\257 \n%s\n  ? for shortcuts' "$RULE" "$RULE"; }
 # 입력 대기: 커서를 입력 상자 「❯ 」 뒤에 둔다. Enter 뒤(커서는 상자 아래 선)에는 상자를 지운다.
 prompt() { stty icanon echo; box; printf '\033[2A\r\033[2C'; }
 taken() { printf '\033[2A\r\033[J'; }
-# 진행 보고가 실패해 진단 줄이 추가되어도 spinner를 그리기 전 자리부터 지운다.
+# 다른 줄이 끼어도 spinner를 그리기 전 자리부터 지운다.
 spin() { printf '\0337%s\n' "$WORKING"; box; }
 unspin() { printf '\0338\033[J'; }
 # 일하는 동안 친 글은 Claude처럼 입력 상자에 보인다(커서는 상자 아래 안내 줄 첫 칸)
 shown() { printf '\033[2A\r\342\235\257 %s\033[K\033[2B\r' "$typed"; }
 interrupted() { printf '  \342\216\277  Interrupted \302\267 What should Claude do instead?\n'; }
 # 옛 agent가 띄운 세션의 Claude는 확인창에 답한 뒤에도 Notification(permission_prompt) hook을 늦게 낸다(t-0333).
-# 끝은 진행 보고로 알린다(hook은 차례로 host에 간다)
+# 끝은 화면으로 알린다: hook 사건 뒤에 찍은 글은 같은 연결로 뒤따른다. spinner가 없는 화면이 보이지 않게 한 번에 다시 그린다
 late() {
   hook '{"hook_event_name":"Notification","session_id":"0f5b2c1e-7a3d-4c8e-9b21-5d6e7f809a1b","notification_type":"permission_prompt","message":"Claude needs your permission to use Bash"}'
-  "$AA" report --percent 60 --activity '늦은 알림 뒤'
+  out "$(unspin; printf 'late notice done\n'; spin)"
 }
 turn() {
   while key; do
@@ -255,17 +255,17 @@ while :; do
   case "$line" in
     *brief.md*)
       dir=$(dirname "$(printf '%s' "$line" | sed 's/를 읽고.*//')")
-      spin; "$AA" report --percent 40 --activity '권한 확인 중'
+      spin
       perm 'make test'
       [ "$pick" = cancel ] || printf '[진행 중] 권한 확인 뒤 계속\n\n## Report\n%s\n\n## Next\n- 확인\n' "$pick" > "$dir/report.md" ;;
     *late*)
-      # 같은 확인창의 Notification이 답보다 늦게 온다(ci-local에서 경쟁으로 난 차례, plan §8.99). 진행 보고가 같은 agent
+      # 같은 확인창의 Notification이 답보다 늦게 온다(ci-local에서 경쟁으로 난 차례, plan §8.99). 끝 글이 같은 agent
       # 연결로 그 뒤를 잇는다
       spin
       hook '{"hook_event_name":"PermissionRequest","session_id":"0f5b2c1e-7a3d-4c8e-9b21-5d6e7f809a1b","tool_name":"Bash","tool_input":{"command":"make late"}}'
       perm 'make late'
       hook '{"hook_event_name":"Notification","session_id":"0f5b2c1e-7a3d-4c8e-9b21-5d6e7f809a1b","notification_type":"permission_prompt","message":"Claude needs your permission to use Bash"}'
-      "$AA" report --percent 40 --activity '늦은 짝 뒤' ;;
+      echo 'late pair done' ;;
     *race*)
       # 치는 동안 뜨는 권한 창(t-0340 보안 감사): 받은 턴(작업 중)을 BEL로 마치면 입력 상자를 보인 채(쉼) 다음 입력의 첫
       # 글자를 받고, Enter 전에 권한 창을 그린다(상자 지우기와 함께 한 번에: host는 친 글에 화면이 반응한 뒤 Enter 전
@@ -825,7 +825,6 @@ fn worktree_thread_round_trip() {
     // 작업 폴더·aaa 실행 파일 자리는 agent가 그 머신 값으로 채웠다(plan §8.78)
     let work = cwd.join(".aaa/demo-t-0001");
     assert!(brief.contains(&format!("- 보고: `{}/report.md`", work.display())), "{brief}");
-    assert!(brief.contains(&format!("`{} report --percent 25", lab::BIN)), "{brief}");
     assert!(!brief.contains("{{aaa:") && brief.contains("[진행 중]") && brief.contains("[완료]"), "{brief}");
     assert!(w.projects.join("demo/threads/t-0001.task.md").is_file());
 
@@ -1653,16 +1652,6 @@ fn claude_menu_consumes_a_batched_answer_before_redrawing() {
     assert_eq!(output.matches(title).count(), 1, "Enter가 대기 중인데 질문을 다시 그렸다: {output}");
 }
 
-/// thread `id`의 진행 보고가 `text`가 되기를 기다린다
-fn progress_seen(ev: &mut Events, id: &str, text: &str) {
-    ev.wait(&format!("진행 보고 {text}"), T, |e| match e {
-        FrontEvent::Thread(v) if v.id == id && v.agent.as_ref().and_then(|a| a.progress.as_deref()) == Some(text) => {
-            Some(())
-        }
-        _ => None,
-    });
-}
-
 /// 화면으로 아는 harness 상태(herdr 0.9.5 감지, plan §8.110), 확인창 질문의 원격 응답, 메시지 queue·interrupt(§8.3~8.5).
 /// 기다림은 모두 host가 밀어 주는 사건(thread 기록·질문·흐름)으로 끝난다.
 #[test]
@@ -1690,24 +1679,19 @@ fn claude_thread_states_questions_and_messages() {
     flow_event(&mut ev, "brief_delivered", "안내 줄을 보냈다");
     let p1 = open_question(&mut ev, &id, "permission", &[]);
     assert_eq!(p1.text, "Do you want to proceed?");
-    // Claude hook은 진행 보고 안내를 받는다(herdr-projects progress.rs `hook`): SessionStart에 지침, UserPromptSubmit에 안내
+    // thread의 Claude hook은 SessionStart에 묻는 길 한 줄만 받는다(plan §8.578)
     let guided: Vec<Value> = std::fs::read_to_string(w.scripts.join("hook.log"))
         .unwrap()
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    let said = |i: usize| {
-        let o = &guided[i]["hookSpecificOutput"];
-        (o["hookEventName"].as_str().unwrap().to_string(), o["additionalContext"].as_str().unwrap().to_string())
-    };
-    assert_eq!(guided.len(), 2, "{guided:?}");
-    let (start, prompt) = (said(0), said(1));
-    assert!(start.0 == "SessionStart" && start.1.contains(&format!("`{} report --percent 25", lab::BIN)), "{start:?}");
-    assert!(prompt.0 == "UserPromptSubmit" && prompt.1.contains("Waiting for you"), "{prompt:?}");
+    assert_eq!(guided.len(), 1, "{guided:?}");
+    let start = &guided[0]["hookSpecificOutput"];
+    assert_eq!(start["hookEventName"], "SessionStart", "{start}");
+    assert!(start["additionalContext"].as_str().unwrap().contains("`## Questions`"), "{start}");
     let v = w.show(&id);
     let ag = &v["agent"];
     assert_eq!((ag["activity"].as_str(), ag["harness"].as_str()), (Some("question"), Some("claude")), "{v}");
-    assert_eq!((ag["percent"].as_u64(), ag["progress"].as_str()), (Some(40), Some("권한 확인 중")), "{v}");
     // 세션 ID는 SessionStart hook으로 잇는다
     assert_eq!(ag["harness_session"], "0f5b2c1e-7a3d-4c8e-9b21-5d6e7f809a1b");
     // 기본 선택(No, exit)이 아니라 Yes까지 옮겨 골랐다
@@ -1722,10 +1706,10 @@ fn claude_thread_states_questions_and_messages() {
     // 허락하면 도구가 돈다(spinner). 턴이 끝나 입력 상자가 보이면 idle이다.
     agent_became(&mut ev, &id, AgentActivity::Working, t);
     // 답한 뒤 늦게 온 Notification(permission_prompt) hook(옛 agent가 띄운 세션, t-0333 m13 사건 16)은 답한 질문을 다시
-    // 열지 않는다: 참고 herdr 0.9.5처럼 상태 hook은 버린다(`herdr-agent-state.sh`는 `session` 말고는 exit 0). 그 hook 뒤에 낸
-    // 진행 보고가 오면 본다
+    // 열지 않는다: 참고 herdr 0.9.5처럼 상태 hook은 버린다(`herdr-agent-state.sh`는 `session` 말고는 exit 0). 그 hook 뒤에
+    // 찍은 글이 오면 본다
     w.h.ok(&["pane", "send-text", &pane, "\u{e}"]);
-    progress_seen(&mut ev, &id, "늦은 알림 뒤");
+    w.wait_screen(&pane, "late notice done");
     assert!(w.questions(false).is_empty(), "답한 질문이 다시 열렸다: {:?}", w.questions(false));
     assert_eq!(w.h.pane(&pane)["agent"]["activity"], "working");
     let t = lab::now_ms();
@@ -1792,7 +1776,7 @@ fn claude_thread_states_questions_and_messages() {
     assert_eq!(v["progress"], progress);
 
     // 답보다 늦게 온 같은 확인창의 짝 hook(PermissionRequest → 답 → Notification, ci-local에서 난 차례, plan §8.99)도 새
-    // 질문을 열지 않는다. 진행 보고가 같은 연결로 그 뒤에 오므로, 그것이 보이면 늦은 Notification을 처리한 뒤다
+    // 질문을 열지 않는다. 끝 글이 같은 연결로 그 뒤에 오므로, 그것이 보이면 늦은 Notification을 처리한 뒤다
     assert_eq!(w.message(&id, "late ask", false)["state"], "accepted");
     // 요약 뒤에 보낸 지시는 「반영 안 됨」으로 세고 그 첫 줄을 보인다
     let v = w.h.ok(&["thread", "summary", "demo", &id]);
@@ -1803,7 +1787,7 @@ fn claude_thread_states_questions_and_messages() {
     let pl = open_question(&mut ev, &id, "permission", &[&p1.id]);
     let t = lab::now_ms();
     w.h.ok(&["question", "answer", &pl.id, "no"]);
-    progress_seen(&mut ev, &id, "늦은 짝 뒤");
+    w.wait_screen(&pane, "late pair done");
     assert!(w.questions(false).is_empty(), "늦은 짝 hook이 질문을 다시 열었다: {:?}", w.questions(false));
     agent_became(&mut ev, &id, AgentActivity::Idle, t);
 
@@ -1895,10 +1879,10 @@ fn claude_thread_states_questions_and_messages() {
         [("trust", "yes"), ("permission", "yes"), ("permission", "no"), ("permission", "no"), ("permission", "no")]
     );
     // 질문마다 항목을 만들지 않는다: 30초 안에 답한 확인창은 확인 필요가 아니다(herdr-projects `BLOCKED_DEBOUNCE_SECS`,
-    // plan §8.85). 진행을 40%로 알린 채 쓴 보고는 중간 보고다(검토 대기 아님)
+    // plan §8.85). 쉬는 thread의 중간 보고는 한 번 알린다(plan §8.578)
     let items = w.h.ok(&["inbox", "list", "demo", "--all", "--peek"])["items"].as_array().unwrap().clone();
     assert!(items.iter().all(|i| i["item_kind"] != "question" && i["event"] != "blocked on a prompt"), "{items:?}");
-    assert!(!items.iter().any(|i| i["event"] == "new report"), "{items:?}");
+    assert_eq!(items.iter().filter(|i| i["event"] == "new report").count(), 1, "{items:?}");
     let kinds = w.kinds(0);
     let mut msg: Vec<&str> =
         kinds.iter().map(String::as_str).filter(|k| k.starts_with("message_") || k.starts_with("question_")).collect();
