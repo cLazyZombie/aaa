@@ -430,9 +430,19 @@ export function FileViewer({ path: asked, source: from, place, onClose, onOpen: 
       if (target.line === null) el.scrollTop = 0;
       return;
     }
+    // 맞추는 동안은 브라우저의 굴림 고정을 끈다: 그림 높이가 바뀔 때 브라우저가 옮긴 자리는 사람이 굴린 것과 가릴 수 없다
+    el.style.setProperty("overflow-anchor", "none");
     let last = -1;
+    const stop = (): void => {
+      observer.disconnect();
+      el.removeEventListener("scroll", watch);
+      el.style.removeProperty("overflow-anchor");
+    };
+    // 글이 짧아져 끝까지 밀린 자리는 사람이 굴린 것이 아니다
+    const moved = (): boolean => last >= 0 && Math.abs(el.scrollTop - Math.min(last, el.scrollHeight - el.clientHeight)) > 1;
+    const watch = (): void => { if (moved()) stop(); };
     const put = (): void => {
-      if (last >= 0 && el.scrollTop !== last) return observer.disconnect();
+      if (moved()) return stop();
       if (top > 0) el.scrollTop = top;
       else if (anchor !== undefined) scrollToHeading(el, anchor);
       last = el.scrollTop;
@@ -440,7 +450,8 @@ export function FileViewer({ path: asked, source: from, place, onClose, onOpen: 
     const observer = new ResizeObserver(put);
     put();
     if (el.firstElementChild) observer.observe(el.firstElementChild);
-    return () => observer.disconnect();
+    el.addEventListener("scroll", watch, { passive: true });
+    return stop;
   }, [loaded]);
 
   const body = (() => {

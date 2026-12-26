@@ -223,6 +223,8 @@ export default async function () {
       await viewer.getByRole("button", { name: "둘째 절" }).click();
       const top = () => page.evaluate(() => Math.round(document.querySelector(".file-viewer-body").scrollTop));
       const left = await until(`${s.tag} 둘째 절로`, async () => (await top()) || null);
+      const tall = () => page.evaluate(() => document.querySelector(".file-viewer-body").scrollHeight);
+      const height = await tall();
       // 문서를 넘기는 동안 창을 닫았다 다시 열지 않고 단추 자리도 그대로다: 그 사이 모든 DOM 변경에서 본다
       await viewer.evaluate((el) => {
         const at = () => { const r = el.querySelector(".mode-switch")?.getBoundingClientRect(); return r ? `${Math.round(r.left)},${Math.round(r.top)}` : "없음"; };
@@ -236,6 +238,8 @@ export default async function () {
       await shot(page, `md-app-next-${s.tag}`);
       await viewer.getByRole("button", { name: "design.md로 돌아가기" }).click();
       await domIs(page, `${s.tag} 돌아옴`, inViewer, "설계 문서");
+      // 그림의 임시 자리가 제 높이로 바뀐 뒤에도 그 자리여야 한다. 휴대폰 WebKit은 먼 그림(loading=lazy)을 읽지 않아 임시 자리 그대로다
+      if (s.tag !== "webkit-phone") await until(`${s.tag} 돌아온 글의 높이 ${height}`, async () => (await tall()) === height);
       await until(`${s.tag} 보던 자리 ${left}`, async () => Math.abs((await top()) - left) <= 1);
       assert.equal(await page.evaluate(() => window.__switchAt.size), 1, `${s.tag} 창과 단추가 움직였다: ${await page.evaluate(() => [...window.__switchAt].join(" → "))}`);
       assert.equal(await viewer.getByTestId("file-viewer-back").count(), 0, "첫 문서에는 돌아가기가 없다");
