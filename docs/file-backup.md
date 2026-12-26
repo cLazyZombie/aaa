@@ -2,6 +2,8 @@
 
 `aaa file-backup`은 프로젝트의 `PROJECT.md`와 `uploads/` 전체(할 일·대화 첨부)를 하나의 tar 복원 단위로 묶는다. 옛 아이디어 노트(`ideas/`)는 지웠고 묶지 않는다(t-1959). gzip 압축·age X25519 암호화·내구 쓰기·완성 후 회전·실패 알림은 [기존 DB 백업](host-db-backup.md)의 구현을 공유한다. 별도 백업 프로그램이나 OS 예약 작업은 필요 없다.
 
+사용자가 올린 영상(`uploads/`의 mp4·webm·mov)은 묶지 않는다(t-3539). 날마다 전체를 한 벌씩 담아 30벌이면 110MB 영상 하나가 3.3GB가 된다. `aaa-proto`의 `VIDEO_IN_BACKUP`을 켜면 다시 묶는다.
+
 ## 설정과 실행
 
 목적지 `directory`와 공개키 `recipient`는 기존 `[backup]` 설정에서 가져온다. 폴더는 미리 존재하는 절대 경로여야 한다. 개인키 생성과 별도 보관은 `aaa db-backup keygen`을 그대로 쓴다. 파일 백업만 켜도 DB 백업은 켜지지 않는다.

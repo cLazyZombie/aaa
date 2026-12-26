@@ -27,6 +27,8 @@ import { mergeQuestionDraft, questionDrafts, questionIdentity, type QuestionDraf
 import { AnswerField } from "./AnswerField";
 import { addAnswerImage, answerBody, answerImages, removeAnswerImage, withAnswerBody } from "./answerImages";
 import { uploadsBase } from "./tasksModel";
+import { isVideoPath } from "./reportMedia";
+import { VideoPoster } from "./VideoThumb";
 import { AssignmentProfileField } from "./AssignmentFields";
 export { withRecommended } from "./questionAnswer";
 
@@ -193,7 +195,7 @@ export function AsksView({
   onThread: (id: string) => void;
 }) {
   const lightbox = useLightbox();
-  const setZoom = (z: { src: string; alt: string }) => lightbox.open({ items: [z], at: 0 });
+  const setZoom = (z: { src: string; alt: string; video?: true }) => lightbox.open({ items: [z], at: 0 });
   const body = useRef<HTMLDivElement>(null);
   const key = selection.kind === "auto" ? `a:${selection.decision.id}` : selection.kind === "open" ? selection.ask.key : selection.kind === "done" ? `d:${selection.record.id}` : "";
   useEffect(() => {
@@ -337,7 +339,7 @@ export function AskMarkdown({ base, children, className }: { base: string | null
 }
 
 /** 선택지 위의 큰 그림(2B). 단추 안이라 그림을 눌러도 고르기다: 「크게」는 옆 단추다 */
-function ChoicePicture({ base, body, onZoom }: { base: string | null | undefined; body: string; onZoom: (z: { src: string; alt: string }) => void }) {
+function ChoicePicture({ base, body, onZoom }: { base: string | null | undefined; body: string; onZoom: (z: { src: string; alt: string; video?: true }) => void }) {
   const pic = choicePicture(body);
   const url = pic ? askFileUrl(base, pic.src) : null;
   if (!pic || url === null) return null;
@@ -398,7 +400,7 @@ function QuestionCard({
   active: boolean;
   canControl: boolean;
   onAnswer: (picks: (number | null)[], text: string | null, comments: (string | null)[], timing: AnswerTiming, model?: ImplementationModel) => Promise<void>;
-  onZoom: (z: { src: string; alt: string }) => void;
+  onZoom: (z: { src: string; alt: string; video?: true }) => void;
   onThread: (id: string) => void;
 }) {
   const owner = JSON.stringify(t ? ["question", t.project, t.id] : ["request", request!.id]);
@@ -653,7 +655,7 @@ function RequestCard({ questionId, title, body, at, canControl, onHandle, onRepl
 /** 답한 카드의 직접 쓴 답: 줄바꿈 그대로, 끝의 그림 줄은 썸네일(누르면 크게)로. 그림은 host가 답 사본 폴더에 둔 사본
  * (`<files_base>uploads/<이름>`)이다: 웹이 받는 사본 주소는 기기별 읽기 경로라 프로젝트를 알 수 없다.
  * `uploads`는 그 주소의 앞부분이다. 방금 답한 것(사본을 읽기 전)만 프로젝트 uploads/다 */
-function DoneAnswer({ text, uploads, testId, onZoom }: { text: string; uploads: string | null; testId: string; onZoom: (z: { src: string; alt: string }) => void }) {
+function DoneAnswer({ text, uploads, testId, onZoom }: { text: string; uploads: string | null; testId: string; onZoom: (z: { src: string; alt: string; video?: true }) => void }) {
   const body = answerBody(text).trim();
   const images = uploads ? answerImages(text) : [];
   const src = (target: string) => `${uploads}${encodeURIComponent(target.replace(/^uploads\//, ""))}`;
@@ -664,8 +666,9 @@ function DoneAnswer({ text, uploads, testId, onZoom }: { text: string; uploads: 
         <ul className="ask-answer-images is-done" aria-label="답에 붙인 그림" data-testid={`${testId}-images`}>
           {images.map((target, i) => (
             <li key={target} className="ask-answer-image" data-path={target}>
-              <button type="button" className="ask-answer-thumb" aria-label={`답 그림 ${i + 1} 크게 보기`} onClick={() => onZoom({ src: src(target), alt: `답 그림 ${i + 1}` })}>
-                <img src={src(target)} alt="" loading="lazy" decoding="async" />
+              <button type="button" className="ask-answer-thumb" aria-label={isVideoPath(target) ? `답 영상 ${i + 1} 재생` : `답 그림 ${i + 1} 크게 보기`}
+                onClick={() => onZoom(isVideoPath(target) ? { src: src(target), alt: `답 영상 ${i + 1}`, video: true } : { src: src(target), alt: `답 그림 ${i + 1}` })}>
+                {isVideoPath(target) ? <VideoPoster src={src(target)} /> : <img src={src(target)} alt="" loading="lazy" decoding="async" />}
               </button>
             </li>
           ))}
@@ -678,7 +681,7 @@ function DoneAnswer({ text, uploads, testId, onZoom }: { text: string; uploads: 
 function DoneCard({ r, canControl, uploads: uploadsNow, project, onForget, onCorrect, onZoom, onThread }: {
   r: AskRecord; canControl: boolean; uploads?: string | false; project: string | null; onForget: () => Promise<void>;
   onCorrect: (base: number, picks: (number | null)[], text: string | null, comments: (string | null)[], timing: AnswerTiming) => Promise<void>;
-  onZoom: (z: { src: string; alt: string }) => void; onThread: (id: string) => void;
+  onZoom: (z: { src: string; alt: string; video?: true }) => void; onThread: (id: string) => void;
 }) {
   const [report, setReport] = useState<string | null | "loading" | "missing">(null);
   const [confirm, setConfirm] = useState(false);

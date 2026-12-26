@@ -252,6 +252,9 @@ impl Host {
                 ),
             ));
         }
+        if a.attachments.iter().any(|f| aaa_common::util::is_video_name(&f.name)) {
+            self.video_ready(&mid)?;
+        }
         let profile = self.resolved_profile(Some(&a.project), &mid, &a.profile)?;
         let review =
             a.start_task.as_ref().and_then(|t| t.review.clone()).or_else(|| origin.and_then(|o| o.review.clone()));

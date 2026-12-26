@@ -14,11 +14,13 @@ import { ClipboardPaste, ExternalLink, FileCode, FileText, Globe, ImagePlus, Lin
 import type { LibraryFile, LibraryReport } from "./gen/proto";
 import { call } from "./api";
 import { Lightbox } from "./Lightbox";
+import { VideoPoster } from "./VideoThumb";
+import { VIDEO_ACCEPT, progressLabel, type VideoProgress, type VideoUpload } from "./videoUpload";
 import { normalizeComposerImageFile } from "./herdr/composerImageMime";
 import { ATTACH_TYPES, DOC_ACCEPT, attachmentsOf, linkFromText, reportDoc, reportUrlOf, taskImageUrl, type TaskAttachment } from "./tasksModel";
 
 /** 올리는 중인 파일 칸(그림은 이 기기의 object URL로 미리 본다) */
-export type PendingUpload = { id: number; preview: string | null; name: string };
+export type PendingUpload = { id: number; preview: string | null; name: string; upload?: VideoUpload; progress?: VideoProgress };
 
 /** 클립보드·끌어 놓기 자료의 파일들(이름 없는 붙여 넣은 그림에 형식을 붙인다) */
 export function filesOf(data: DataTransfer | null): File[] {
@@ -116,8 +118,8 @@ export function TaskAttachments({
   onCover?: (covered: boolean) => void;
 }) {
   const all = attachmentsOf(notes);
-  const images = all.filter((a) => a.kind === "image");
-  const docs = all.filter((a) => a.kind !== "image");
+  const images = all.filter((a) => a.kind === "image" || a.kind === "video");
+  const docs = all.filter((a) => a.kind !== "image" && a.kind !== "video");
   const stored = saved === undefined ? null : new Set(attachmentsOf(saved).map((a) => a.target));
   const [open, setOpen] = useState<number | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -159,19 +161,21 @@ export function TaskAttachments({
         <ul className="task-attach-grid" aria-label="첨부 그림">
           {images.map((a, i) => (
             <li key={a.target} className="task-attach-item" data-path={a.target} data-testid="task-attach-item">
-              <button type="button" className="task-attach-thumb" aria-label={`그림 ${i + 1} 크게 보기`} onClick={() => setOpen(i)}>
-                <img src={taskImageUrl(project, a.target)} alt={a.label} loading="lazy" decoding="async" />
+              <button type="button" className="task-attach-thumb" aria-label={a.kind === "video" ? `영상 ${i + 1} 재생` : `그림 ${i + 1} 크게 보기`} onClick={() => setOpen(i)}>
+                {a.kind === "video" ? <VideoPoster src={taskImageUrl(project, a.target)} /> : <img src={taskImageUrl(project, a.target)} alt={a.label} loading="lazy" decoding="async" />}
               </button>
               {unsaved(a) && <span className="task-attach-badge">저장 전</span>}
-              {remove(a, i, "그림")}
+              {remove(a, i, a.kind === "video" ? "영상" : "그림")}
             </li>
           ))}
           {pending?.map((p) => (
             <li key={`up-${p.id}`} className="task-attach-item is-pending" data-testid="task-attach-pending">
               <span className="task-attach-thumb">
-                {p.preview ? <img src={p.preview} alt="" /> : <FileText className="task-attach-file" aria-hidden="true" />}
-                <Loader2 className="task-attach-spin" aria-hidden="true" />
+                {p.upload && p.preview ? <VideoPoster src={p.preview} /> : p.preview ? <img src={p.preview} alt="" /> : <FileText className="task-attach-file" aria-hidden="true" />}
+                {p.upload ? <span className="video-progress-label">{progressLabel(p.progress)}</span> : <Loader2 className="task-attach-spin" aria-hidden="true" />}
+                {p.upload && <progress className="video-progress" data-phase={p.progress?.phase} max={100} value={p.progress?.percent ?? 0} aria-hidden="true" />}
               </span>
+              {p.upload && <button type="button" className="task-attach-remove" aria-label={`${p.name} 올리기 취소`} title="취소" data-testid="task-attach-cancel" onClick={() => p.upload?.cancel()}><X aria-hidden="true" /></button>}
               <span className="sr-only" role="status">
                 {p.name} 올리는 중
               </span>
@@ -235,7 +239,7 @@ export function TaskAttachments({
               onFiles(filesOf(e.dataTransfer));
             }}
           />
-          <button type="button" className="btn" disabled={busy} title="그림(PNG·JPEG·GIF·WebP)·md·html, 한 개 16MiB까지. 상세가 열린 동안 어디서든 붙여 넣거나 끌어다 놓아도 붙는다" data-testid="task-attach-pick" onClick={() => picker.current?.click()}>
+          <button type="button" className="btn" disabled={busy} title="그림(PNG·JPEG·GIF·WebP)·md·html 16MiB까지, 영상(MP4·MOV·WebM). 상세가 열린 동안 어디서든 붙여 넣거나 끌어다 놓아도 붙는다" data-testid="task-attach-pick" onClick={() => picker.current?.click()}>
             <ImagePlus aria-hidden="true" />
             사진·파일
           </button>
@@ -269,7 +273,7 @@ export function TaskAttachments({
           <input
             ref={picker}
             type="file"
-            accept={`${ATTACH_TYPES.join(",")},${DOC_ACCEPT}`}
+            accept={`${ATTACH_TYPES.join(",")},${VIDEO_ACCEPT},${DOC_ACCEPT}`}
             multiple
             hidden
             data-testid="task-attach-input"
@@ -298,7 +302,7 @@ export function TaskAttachments({
         </p>
       )}
       {open !== null && images[open] && (
-        <Lightbox items={images.map((a) => ({ src: taskImageUrl(project, a.target), alt: a.label }))} at={open} onAt={setOpen} onClose={() => setOpen(null)} />
+        <Lightbox items={images.map((a) => ({ src: taskImageUrl(project, a.target), alt: a.label, video: a.kind === "video" || undefined }))} at={open} onAt={setOpen} onClose={() => setOpen(null)} />
       )}
     </section>
   );

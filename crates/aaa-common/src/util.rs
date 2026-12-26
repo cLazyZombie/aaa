@@ -41,6 +41,51 @@ pub fn image_extension(b: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// MP4·MOV·WebM의 확장자를 파일 머리에서 정한다. 같은 상자 꼴인 그림(HEIC·AVIF)·소리(M4A)와 Matroska는 받지 않는다
+pub fn video_extension(b: &[u8]) -> Option<&'static str> {
+    if b.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
+        return b[..b.len().min(64)].windows(4).any(|w| w == b"webm").then_some("webm");
+    }
+    match b.get(4..8)? {
+        b"ftyp" => match b.get(8..12)? {
+            b"qt  " => Some("mov"),
+            b"heic" | b"heix" | b"heim" | b"heis" | b"hevc" | b"hevx" | b"mif1" | b"msf1" | b"avif" | b"avis"
+            | b"M4A " | b"M4B " => None,
+            _ => Some("mp4"),
+        },
+        // ftyp 없이 시작하는 옛 QuickTime
+        b"moov" | b"wide" | b"mdat" => Some("mov"),
+        _ => None,
+    }
+}
+
+/// 첨부 이름의 확장자가 영상인가(`video_extension`이 정한 것)
+pub fn is_video_name(name: &str) -> bool {
+    matches!(name.rsplit_once('.'), Some((_, "mp4" | "webm" | "mov")))
+}
+
+#[cfg(test)]
+#[test]
+fn video_kind_comes_from_the_bytes() {
+    let ftyp = |brand: &str| [b"\0\0\0\x18ftyp", brand.as_bytes(), b"\0\0\0\0"].concat();
+    for (bytes, kind) in [
+        (ftyp("qt  "), Some("mov")),
+        (ftyp("isom"), Some("mp4")),
+        (ftyp("mp42"), Some("mp4")),
+        (ftyp("heic"), None),
+        (ftyp("avif"), None),
+        (ftyp("M4A "), None),
+        (b"\0\0\0\x08wide\0\0\0\0mdat".to_vec(), Some("mov")),
+        (b"\x1a\x45\xdf\xa3\x9f\x42\x82\x84webm".to_vec(), Some("webm")),
+        (b"\x1a\x45\xdf\xa3\x9f\x42\x82\x88matroska".to_vec(), None),
+        (b"RIFF\0\0\0\0AVI ".to_vec(), None),
+        (b"\0\0".to_vec(), None),
+        (Vec::new(), None),
+    ] {
+        assert_eq!(video_extension(&bytes), kind, "{bytes:?}");
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn sha256_file_matches_vectors_chunks_and_fresh_bytes() {

@@ -156,6 +156,7 @@ mod dispatch;
 mod enroll;
 mod pairing;
 mod pane_ops;
+mod video_upload;
 mod views;
 mod workspaces;
 pub use pairing::*;
@@ -560,6 +561,8 @@ pub struct Host {
     library_reaper: std::sync::OnceLock<library_delete::Reaper>,
     /// 파일 보기 읽기 경로(`/f/<cap>/`, plan §8.125)
     file_caps: Mutex<HashMap<String, files::FileCap>>,
+    /// 받는 중인 영상(t-3539)
+    video_uploads: Mutex<HashMap<String, Arc<video_upload::Upload>>>,
     /// 기획: `<프로젝트>/<저장소>`마다 마지막으로 읽은 트리(머신이 꺼졌을 때 보인다, t-1894)
     design_trees: Mutex<HashMap<String, aaa_proto::DesignTree>>,
     /// Web Push 서명 키(설정이 켜져 있을 때)
@@ -838,6 +841,7 @@ impl Host {
             library_queries: Default::default(),
             library_reaper: std::sync::OnceLock::new(),
             file_caps: Mutex::new(HashMap::new()),
+            video_uploads: Mutex::new(HashMap::new()),
             design_trees: Mutex::new(HashMap::new()),
             vapid,
             usage: usage::UsageService::new(usage::UsageContext::system()),

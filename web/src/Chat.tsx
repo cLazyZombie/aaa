@@ -24,6 +24,8 @@ import { useChatMedia } from "./ChatMedia";
 import { OpenFileContext } from "./herdr/filePaths.ts";
 import { copyText } from "./herdr/clipboard.ts";
 import { imagePaths } from "./herdr/composerImages";
+import { unquoteVideoPaths, videoPaths } from "./composerVideos";
+import { ChatVideo } from "./VideoThumb";
 import { shouldFoldUserMessage } from "./herdr/userMessageFold.ts";
 import { ConversationRefresh } from "./herdr/conversationRefresh.ts";
 import { delivered, type PendingSend } from "./ChatComposer";
@@ -274,7 +276,7 @@ function UserMessage({ active, text, pending = false, sending = false }: { activ
   return (
     <div ref={card} className={`chat-msg user chat-bubble${capped ? " is-capped" : ""}${clipped ? " is-folded" : ""}${pending ? " is-pending" : ""}${sending ? " is-sending" : ""}`} data-role="user">
       <div ref={body} className="chat-bubble-body" data-chat-find-text="" data-chat-find-fold={capped ? "" : undefined}>
-        <Markdown>{text}</Markdown>
+        <Markdown>{unquoteVideoPaths(text)}</Markdown>
       </div>
       {(open || clipped) && (
         <div className="chat-bubble-foot">
@@ -404,7 +406,9 @@ function UserTurn({ active, text, pane, onOpenFile, pending, onQuoteReturn }: { 
 // URL은 같은 pane의 기존 파일 API가 준 capability만 쓴다(머신·file_roots·인증은 그대로).
 function UserImages({ pane, text, onOpenFile }: { pane: string; text: string; onOpenFile: (path: string) => void }) {
   const paths = useMemo(() => imagePaths(text), [text]);
-  return paths.length === 0 ? null : <div className="chat-user-images">
+  const videos = useMemo(() => videoPaths(text), [text]);
+  return paths.length + videos.length === 0 ? null : <div className="chat-user-images">
+    {videos.map((path) => <ChatVideo key={path} pane={pane} path={path} />)}
     {paths.map((path) => <ImageThumb key={path} pane={pane} path={path} onOpenFile={onOpenFile} />)}
   </div>;
 }

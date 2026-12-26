@@ -393,8 +393,20 @@ impl Host {
         let work_dir = rec.work_dir.clone().ok_or_else(|| err(ErrorCode::Internal, "작업 폴더 기록이 없다"))?;
         let uploads = self.project_dir(&rec.project)?.join("uploads");
         let conn = self.live_conn(&rec.machine_id)?;
+        if names.iter().any(|n| aaa_common::util::is_video_name(n)) {
+            self.video_ready(&rec.machine_id)?;
+        }
         for name in names {
             let path = uploads.join(name);
+            if aaa_common::util::is_video_name(name) {
+                crate::task_attach::work_attach_file(&conn, &work_dir, name, &path).await.map_err(|e| {
+                    err(
+                        e.code,
+                        format!("답 영상 uploads/{name}를 {machine}의 작업 폴더로 넘기지 못했다: {}", e.message),
+                    )
+                })?;
+                continue;
+            }
             let file = path
                 .symlink_metadata()
                 .map_err(|e| err(ErrorCode::NotFound, format!("답 그림 uploads/{name}를 읽지 못했다: {e}")))?;

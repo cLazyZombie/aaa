@@ -34,6 +34,7 @@ import { terminalComposition, type TerminalComposition } from "./terminalComposi
 import { adjustTerminalGlyphs } from "./herdr/terminalGlyphs.ts";
 import { keyboardHoldsGrid, keyboardUp } from "./herdr/keyboard.ts";
 import { attachTrace, trace } from "./inputTrace";
+import { VIDEO_ACCEPT, VideoCancelled, VideoUpload, isVideoFile, progressLabel, videoProblem } from "./videoUpload";
 import {
   clipboardKey,
   hasModifiers,
@@ -238,7 +239,7 @@ export function TermView({
   const [fontGen, setFontGen] = useState(0);
   const [me, setMe] = useState<string | null>(null);
   const [lease, setLease] = useState<LeaseView | null>(pane.lease);
-  const [attach, setAttach] = useState<{ text: string; ok: boolean } | null>(null);
+  const [attach, setAttach] = useState<{ text: string; ok: boolean; cancel?: () => void } | null>(null);
   // Claude·Codex pane은 터미널 대신 대화 기록으로도 본다(읽기 전용)
   const chatable = pane.agent?.harness === "claude" || pane.agent?.harness === "codex";
   // 처음 보기(herdr-web-ui App.tsx `storedView`, paneLens.ts): 손으로 고른 보기, 없으면 설정 「패널 기본 화면」. agent인지 모르는 동안
@@ -480,6 +481,26 @@ export function TermView({
     setDraft(() => EMPTY_DRAFT);
     setInputError(null);
   };
+  /** 올리는 중인 영상(t-3539). 화면을 떠나면 멈춘다 */
+  const videoRef = useRef<VideoUpload | null>(null);
+  useEffect(() => () => videoRef.current?.cancel(), []);
+  const attachVideo = async (f: File) => {
+    if (readonlyRef.current) {
+      setAttach({ text: "지금은 입력할 수 없어 영상을 보내지 않았다", ok: false });
+      return;
+    }
+    const upload = new VideoUpload({ pane: pane.id, insert: true }, f, (p) => setAttach({ text: `영상 보내는 중 · ${progressLabel(p)}`, ok: true, cancel: () => upload.cancel() }));
+    videoRef.current = upload;
+    setAttach({ text: "영상 보내는 중", ok: true, cancel: () => upload.cancel() });
+    try {
+      const done = await upload.run();
+      setAttach({ text: done.inserted ? `영상 경로를 넣었다: ${done.path}` : `영상을 저장했다: ${done.path}${done.note ? ` (${done.note})` : ""}`, ok: done.inserted });
+    } catch (e) {
+      setAttach(e instanceof VideoCancelled ? null : { text: `영상을 보내지 못했다: ${e instanceof Error ? e.message : String(e)}`, ok: false });
+    } finally {
+      videoRef.current = null;
+    }
+  };
   const attachRef = useRef(attachFile);
   attachRef.current = attachFile;
   // 여러 파일은 하나씩 놓은 순서대로 올린다. 겹친 붙여넣기·끌어 놓기도 그 순서다(PaneTerminal 1425~1448줄).
@@ -488,12 +509,19 @@ export function TermView({
   const uploadFiles = (files: File[]) => {
     if (files.length === 0) return;
     fileQueueRef.current = fileQueueRef.current.then(async () => {
-      const tooBig = files.find((f) => f.size === 0 || f.size > MAX_IMAGE);
+      for (const f of files.filter(isVideoFile)) {
+        const problem = videoProblem(f);
+        if (problem) {
+          setAttach({ text: `${f.name || "영상"}: ${problem}(이 묶음은 올리지 않았다)`, ok: false });
+          return;
+        }
+      }
+      const tooBig = files.find((f) => !isVideoFile(f) && (f.size === 0 || f.size > MAX_IMAGE));
       if (tooBig) {
         setAttach({ text: `${tooBig.name || "파일"}: 그림은 ${MAX_IMAGE >> 20}MiB까지 붙여 넣는다(이 묶음은 올리지 않았다)`, ok: false });
         return;
       }
-      for (const f of files) await attachRef.current(f);
+      for (const f of files) await (isVideoFile(f) ? attachVideo(f) : attachRef.current(f));
     });
   };
   const uploadRef = useRef(uploadFiles);
@@ -2324,7 +2352,7 @@ export function TermView({
       {attach && (
         <div className={`banner ${attach.ok ? "" : "warn"}`} role="status" data-testid={active ? "attach-banner" : undefined}>
           {attach.text}
-          <button type="button" className="ghost icon small" onClick={() => setAttach(null)} aria-label="닫기">
+          <button type="button" className="ghost icon small" onClick={() => { attach.cancel?.(); setAttach(null); }} aria-label={attach.cancel ? "영상 올리기 취소" : "닫기"}>
             <Icon name="close" />
           </button>
         </div>
@@ -2507,7 +2535,7 @@ export function TermView({
         <input
           ref={fileRef}
           type="file"
-          accept="image/png,image/jpeg,image/gif,image/webp"
+          accept={`image/png,image/jpeg,image/gif,image/webp,${VIDEO_ACCEPT}`}
           multiple
           hidden
           data-testid={active ? "attach-file" : undefined}

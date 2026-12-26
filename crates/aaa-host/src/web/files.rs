@@ -504,6 +504,10 @@ pub(super) async fn task_file_get(
     if device(&host, &headers).is_none() {
         return unauthorized();
     }
+    if aaa_common::util::is_video_name(&name) {
+        let path = host.task_file_path(&project, &name);
+        return video_response(path, &name, "private, max-age=31536000, immutable", &headers, &method).await;
+    }
     let file = host.task_file_read(&project, &name);
     if doc_page::wanted(&name, &method, &headers, &q)
         && let Ok(bytes) = &file
@@ -524,9 +528,35 @@ pub(super) async fn task_file_get(
     }
 }
 
+/// 영상 파일 하나. 통째로 메모리에 읽지 않는다
+async fn video_response(
+    path: Result<std::path::PathBuf, ErrorBody>,
+    name: &str,
+    cache: &'static str,
+    headers: &HeaderMap,
+    method: &Method,
+) -> Response {
+    let source = path.and_then(|p| {
+        crate::library::local_source(&p).map_err(|source_error| {
+            aaa_common::diagnostic::context(source_error, ErrorBody::new(ErrorCode::NotFound, "파일이 없다"))
+        })
+    });
+    let source = match source {
+        Ok(source) => source,
+        Err(e) => return error_response(e),
+    };
+    let base = Response::builder()
+        .header(header::CONTENT_TYPE, crate::library::content_type(name))
+        .header(header::CACHE_CONTROL, cache)
+        .header("x-content-type-options", "nosniff")
+        .header(header::CONTENT_SECURITY_POLICY, FILE_CSP)
+        .header(header::X_FRAME_OPTIONS, "SAMEORIGIN");
+    ranged(base, source, headers, method).await
+}
+
 /// 「답할 것」 질문 본문의 그림·링크(plan §8.345, 보기 권한도): 열린 질문은 그 보고의 host 사본, 답한 것은 보존한 사본에서 준다.
 /// HTML은 결과물처럼 sandbox(opaque origin)로 보내 앱 cookie·API에 닿지 못하게 한다
-pub(super) fn ask_file_response(
+pub(super) async fn ask_file_response(
     host: &Host,
     headers: &HeaderMap,
     path: Result<std::path::PathBuf, ErrorBody>,
@@ -536,6 +566,9 @@ pub(super) fn ask_file_response(
 ) -> Response {
     if device(host, headers).is_none() {
         return unauthorized();
+    }
+    if aaa_common::util::is_video_name(name) {
+        return video_response(path, name, "private, no-cache", headers, method).await;
     }
     let bytes = path.and_then(|p| {
         std::fs::read(p).map_err(|source_error| {
@@ -569,7 +602,7 @@ pub(super) async fn question_file_get(
     headers: HeaderMap,
 ) -> Response {
     let file = host.question_file(&project, &thread, &hash, &path);
-    ask_file_response(&host, &headers, file, &path, &method, &q)
+    ask_file_response(&host, &headers, file, &path, &method, &q).await
 }
 
 pub(super) async fn ask_file_get(
@@ -580,7 +613,7 @@ pub(super) async fn ask_file_get(
     headers: HeaderMap,
 ) -> Response {
     let file = host.ask_file(&project, &id, &path);
-    ask_file_response(&host, &headers, file, &path, &method, &q)
+    ask_file_response(&host, &headers, file, &path, &method, &q).await
 }
 
 pub(super) async fn request_file_get(
@@ -591,7 +624,7 @@ pub(super) async fn request_file_get(
     headers: HeaderMap,
 ) -> Response {
     let file = host.request_file(&project, &item, &hash, &path);
-    ask_file_response(&host, &headers, file, &path, &method, &q)
+    ask_file_response(&host, &headers, file, &path, &method, &q).await
 }
 
 /// coordinator 대화의 보고 판 첨부. pairing cookie가 있어야 하며 영상 탐색에 Range를 쓴다.
@@ -611,6 +644,20 @@ pub(super) async fn chat_media_get(
         Ok(found) => found,
         Err(e) => return error_response(e),
     };
+    let base = Response::builder()
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CONTENT_SECURITY_POLICY, FILE_CSP)
+        .header("cross-origin-resource-policy", "same-origin");
+    ranged(base, source, &headers, &method).await
+}
+
+/// 파일을 조각으로 흘려보낸다. 영상 재생·탐색이 쓰는 Range를 받는다
+async fn ranged(
+    base: axum::http::response::Builder,
+    source: crate::library::ViewSource,
+    headers: &HeaderMap,
+    method: &Method,
+) -> Response {
     let size = source.size();
     let range = match crate::files::parse_range(headers.get(header::RANGE).and_then(|v| v.to_str().ok()), size) {
         Ok(range) => range,
@@ -631,12 +678,7 @@ pub(super) async fn chat_media_get(
             Err(e) => return error_response(e),
         }
     };
-    let mut res = Response::builder()
-        .header(header::CONTENT_TYPE, mime)
-        .header(header::CONTENT_LENGTH, len)
-        .header(header::ACCEPT_RANGES, "bytes")
-        .header(header::CONTENT_SECURITY_POLICY, FILE_CSP)
-        .header("cross-origin-resource-policy", "same-origin");
+    let mut res = base.header(header::CONTENT_LENGTH, len).header(header::ACCEPT_RANGES, "bytes");
     if let Some((a, b)) = range {
         res = res.status(StatusCode::PARTIAL_CONTENT).header(header::CONTENT_RANGE, format!("bytes {a}-{b}/{size}"));
     }
@@ -742,5 +784,82 @@ pub(super) fn attachment_views(host: &Host, device: &str, response: &mut aaa_pro
             }
         }
         _ => {}
+    }
+}
+
+fn video_result(result: Result<crate::video_upload::View, ErrorBody>) -> Response {
+    match result {
+        Ok(view) => Json(Outcome::Ok(view)).into_response(),
+        Err(e) => error_response(e),
+    }
+}
+
+/// 사용자 영상 올리기(t-3539, `video_upload`): 시작 → 조각 → 마치기. 끊기면 받은 위치를 물어 잇는다
+pub(super) async fn video_create(
+    State(host): State<Arc<Host>>,
+    headers: HeaderMap,
+    Json(body): Json<crate::video_upload::Create>,
+) -> Response {
+    let Some((id, role)) = device(&host, &headers) else { return unauthorized() };
+    let upload = tokio::task::spawn_blocking(move || host.video_create(role, &id, body).map(|u| (host, id, u)))
+        .await
+        .map_err(crate::orch::internal)
+        .and_then(|r| r);
+    match upload {
+        Ok((host, device, upload)) => video_result(host.video_view(&device, upload.id()).await),
+        Err(e) => error_response(e),
+    }
+}
+
+pub(super) async fn video_get(State(host): State<Arc<Host>>, Path(id): Path<String>, headers: HeaderMap) -> Response {
+    let Some((device, _)) = device(&host, &headers) else { return unauthorized() };
+    video_result(host.video_view(&device, &id).await)
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct VideoChunkQuery {
+    pub(super) offset: u64,
+}
+
+pub(super) async fn video_put(
+    State(host): State<Arc<Host>>,
+    Path(id): Path<String>,
+    Query(q): Query<VideoChunkQuery>,
+    req: Request,
+) -> Response {
+    let Some((device, role)) = device(&host, req.headers()) else { return unauthorized() };
+    if !role.can_control() {
+        return error_response(ErrorBody::new(ErrorCode::Forbidden, "보기 권한으로는 올릴 수 없다"));
+    }
+    let Ok(bytes) = axum::body::to_bytes(req.into_body(), crate::video_upload::CHUNK)
+        .await
+        .inspect_err(|error| aaa_common::diagnostic::observe(error, "선택 자료 실패 뒤 기존 복구·거부를 따른다"))
+    else {
+        return error_response(ErrorBody::new(ErrorCode::BadRequest, "조각을 다 받지 못했다"));
+    };
+    video_result(host.video_put(&device, &id, q.offset, bytes).await)
+}
+
+pub(super) async fn video_finish(
+    State(host): State<Arc<Host>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let Some((device, role)) = device(&host, &headers) else { return unauthorized() };
+    if !role.can_control() {
+        return error_response(ErrorBody::new(ErrorCode::Forbidden, "보기 권한으로는 올릴 수 없다"));
+    }
+    video_result(host.video_finish(&device, &id).await)
+}
+
+pub(super) async fn video_delete(
+    State(host): State<Arc<Host>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let Some((device, _)) = device(&host, &headers) else { return unauthorized() };
+    match host.video_cancel(&device, &id).await {
+        Ok(()) => Json(Outcome::Ok(())).into_response(),
+        Err(e) => error_response(e),
     }
 }

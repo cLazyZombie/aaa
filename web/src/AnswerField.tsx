@@ -10,8 +10,11 @@ import { answerBody, answerImages, pickAnswerImages } from "./answerImages";
 import { normalizeComposerImageFile } from "./herdr/composerImageMime";
 import { filesOf } from "./TaskAttachments";
 import { ATTACH_TYPES, taskImageUrl } from "./tasksModel";
+import { isVideoPath } from "./reportMedia";
+import { VideoPoster } from "./VideoThumb";
+import { VIDEO_ACCEPT, VideoCancelled, VideoUpload, isVideoFile, progressLabel, type VideoProgress } from "./videoUpload";
 
-type Pending = { id: number; preview: string; name: string };
+type Pending = { id: number; preview: string; name: string; upload?: VideoUpload; progress?: VideoProgress };
 
 /** ⌘/Ctrl+Enter(조합 중이 아닐 때)인가 */
 export function isSubmitKey(e: { key: string; metaKey: boolean; ctrlKey: boolean; nativeEvent: { isComposing?: boolean; keyCode?: number } }): boolean {
@@ -54,9 +57,11 @@ export function AnswerField({
   onSubmit: () => void;
   /** 올리는 중인 파일 수가 바뀌었다(올리는 동안은 보내지 않는다) */
   onUploading: (count: number) => void;
-  onZoom: (z: { src: string; alt: string }) => void;
+  onZoom: (z: { src: string; alt: string; video?: true }) => void;
 }) {
   const [pending, setPending] = useState<Pending[]>([]);
+  const pendingRef = useRef(pending);
+  pendingRef.current = pending;
   const [note, setNote] = useState<string | null>(null);
   const picker = useRef<HTMLInputElement>(null);
   const seq = useRef(0);
@@ -65,6 +70,7 @@ export function AnswerField({
     mounted.current = true;
     return () => {
       mounted.current = false;
+      for (const p of pendingRef.current) p.upload?.cancel();
     };
   }, []);
   const reportUploading = useRef(onUploading);
@@ -77,13 +83,27 @@ export function AnswerField({
     const { ok, skipped } = pickAnswerImages(files);
     setNote(skipped.length > 0 ? `붙이지 않은 것: ${skipped.join(", ")}` : null);
     if (ok.length === 0) return;
-    const tiles = ok.map((f) => ({ id: ++seq.current, preview: URL.createObjectURL(f), name: f.name || "그림" }));
+    const tiles = ok.map((f): Pending => {
+      const id = ++seq.current;
+      const upload = isVideoFile(f) ? new VideoUpload({ project }, f, (progress) => {
+        if (mounted.current) setPending((p) => p.map((x) => x.id === id ? { ...x, progress } : x));
+      }) : undefined;
+      return { id, preview: URL.createObjectURL(f), name: f.name || (upload ? "영상" : "그림"), upload };
+    });
     setPending((p) => [...p, ...tiles]);
     const added: string[] = [];
     try {
-      for (const f of ok) added.push(await uploadTaskFile(project, f));
+      for (const [i, f] of ok.entries()) {
+        const { upload, id } = tiles[i]!;
+        try {
+          added.push(upload ? (await upload.run()).path : await uploadTaskFile(project, f));
+        } catch (e) {
+          if (!(e instanceof VideoCancelled)) throw e;
+        }
+        if (mounted.current) setPending((p) => p.filter((x) => x.id !== id));
+      }
     } catch (e) {
-      if (mounted.current) setNote(`그림을 올리지 못했다: ${e instanceof ApiError || e instanceof Error ? e.message : String(e)}`);
+      if (mounted.current) setNote(`파일을 올리지 못했다: ${e instanceof ApiError || e instanceof Error ? e.message : String(e)}`);
     } finally {
       for (const tile of tiles) URL.revokeObjectURL(tile.preview);
       if (mounted.current) setPending((p) => p.filter((x) => !tiles.some((t) => t.id === x.id)));
@@ -133,9 +153,9 @@ export function AnswerField({
         <ul className="ask-answer-images" aria-label="붙인 그림">
           {images.map((target, i) => (
             <li key={target} className="ask-answer-image" data-path={target} data-testid={`${testId}-image`}>
-              <button type="button" className="ask-answer-thumb" aria-label={`그림 ${i + 1} 크게 보기`}
-                onClick={() => project && onZoom({ src: taskImageUrl(project, target), alt: `그림 ${i + 1}` })}>
-                {project && <img src={taskImageUrl(project, target)} alt="" loading="lazy" decoding="async" />}
+              <button type="button" className="ask-answer-thumb" aria-label={isVideoPath(target) ? `영상 ${i + 1} 재생` : `그림 ${i + 1} 크게 보기`}
+                onClick={() => project && onZoom(isVideoPath(target) ? { src: taskImageUrl(project, target), alt: `영상 ${i + 1}`, video: true } : { src: taskImageUrl(project, target), alt: `그림 ${i + 1}` })}>
+                {project && (isVideoPath(target) ? <VideoPoster src={taskImageUrl(project, target)} /> : <img src={taskImageUrl(project, target)} alt="" loading="lazy" decoding="async" />)}
               </button>
               {!disabled && (
                 <button type="button" className="ask-answer-remove" aria-label={`그림 ${i + 1} 떼기`} title="떼기" data-testid={`${testId}-image-remove`}
@@ -148,9 +168,12 @@ export function AnswerField({
           {pending.map((p) => (
             <li key={`up-${p.id}`} className="ask-answer-image is-pending" data-testid={`${testId}-image-pending`}>
               <span className="ask-answer-thumb">
-                <img src={p.preview} alt="" />
-                <Loader2 className="ask-answer-spin" aria-hidden="true" />
+                {p.upload ? <VideoPoster src={p.preview} /> : <img src={p.preview} alt="" />}
+                {p.upload ? <span className="video-progress-label">{progressLabel(p.progress)}</span> : <Loader2 className="ask-answer-spin" aria-hidden="true" />}
+                {p.upload && <progress className="video-progress" data-phase={p.progress?.phase} max={100} value={p.progress?.percent ?? 0} aria-hidden="true" />}
               </span>
+              {p.upload && <button type="button" className="ask-answer-remove" aria-label={`${p.name} 올리기 취소`} title="취소" data-testid={`${testId}-image-cancel`}
+                onClick={() => p.upload?.cancel()}><X aria-hidden="true" /></button>}
               <span className="visually-hidden" role="status">{p.name} 올리는 중</span>
             </li>
           ))}
@@ -158,11 +181,11 @@ export function AnswerField({
       )}
       {project !== null && (
         <div className="ask-answer-tools">
-          <button type="button" className="btn btn-ghost" disabled={!canAttach} title="그림(PNG·JPEG·GIF·WebP), 한 개 16MiB까지. 칸에 붙여 넣거나 끌어 놓아도 붙는다"
+          <button type="button" className="btn btn-ghost" disabled={!canAttach} title="그림(PNG·JPEG·GIF·WebP) 16MiB까지, 영상(MP4·MOV·WebM). 칸에 붙여 넣거나 끌어 놓아도 붙는다"
             data-testid={`${testId}-pick`} onClick={() => picker.current?.click()}>
-            <ImagePlus aria-hidden="true" /> 그림
+            <ImagePlus aria-hidden="true" /> 그림·영상
           </button>
-          <input ref={picker} type="file" accept={ATTACH_TYPES.join(",")} multiple hidden data-testid={`${testId}-input`}
+          <input ref={picker} type="file" accept={`${ATTACH_TYPES.join(",")},${VIDEO_ACCEPT}`} multiple hidden data-testid={`${testId}-input`}
             onChange={(e) => {
               const files = Array.from(e.target.files ?? []).map(normalizeComposerImageFile);
               e.target.value = "";

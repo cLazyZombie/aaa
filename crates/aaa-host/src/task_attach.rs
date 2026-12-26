@@ -13,6 +13,7 @@
 
 use std::sync::Arc;
 
+use aaa_common::util::{is_video_name, sha256_file};
 use aaa_proto::{AgentRequest, AgentResponse, B64, DeviceRole, ErrorBody, ErrorCode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -37,12 +38,17 @@ pub(crate) struct TaskFile {
     pub sent: bool,
 }
 
-/// uploads·attachments 안 이름(`<16 hex>.<png|jpg|gif|webp|md|html>`)인가
+/// uploads·attachments 안 이름(`<16 hex>.<png|jpg|gif|webp|mp4|webm|mov|md|html>`)인가
 pub(crate) fn valid_name(name: &str) -> bool {
     let Some((stem, ext)) = name.split_once('.') else { return false };
     stem.len() == 16
         && stem.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-        && matches!(ext, "png" | "jpg" | "gif" | "webp" | "md" | "html")
+        && matches!(ext, "png" | "jpg" | "gif" | "webp" | "mp4" | "webm" | "mov" | "md" | "html")
+}
+
+/// 그 이름의 파일 한 개 상한
+pub(crate) fn max_bytes(name: &str) -> u64 {
+    if is_video_name(name) { aaa_proto::VIDEO_MAX_BYTES } else { MAX_BYTES }
 }
 
 /// 받는 문서 종류 → 확장자(htm·markdown은 같은 것으로)
@@ -162,6 +168,22 @@ impl Host {
         Ok(())
     }
 
+    /// 화면이 재생할 영상의 경로. 읽는 조건은 `task_file_read`와 같다
+    pub(crate) fn task_file_path(&self, project: &str, name: &str) -> Result<std::path::PathBuf, ErrorBody> {
+        if !valid_name(name) {
+            return Err(err(ErrorCode::BadRequest, "첨부 이름 꼴이 아니다"));
+        }
+        let path = self.project_dir(project)?.join("uploads").join(name);
+        match path.symlink_metadata() {
+            Ok(m) if m.is_file() => Ok(path),
+            Ok(_) => Err(err(ErrorCode::BadRequest, "일반 파일이 아니다")),
+            Err(source_error) => Err(aaa_common::diagnostic::context(
+                source_error,
+                err(ErrorCode::NotFound, format!("uploads/{name}가 없다")),
+            )),
+        }
+    }
+
     /// 화면이 그릴·열 파일(보기 권한도 읽는다). 이름 꼴만 받고 uploads 밖·symlink는 읽지 않는다
     pub(crate) fn task_file_read(&self, project: &str, name: &str) -> Result<Vec<u8>, ErrorBody> {
         if !valid_name(name) {
@@ -197,7 +219,7 @@ impl Host {
                     .join(name)
                     .symlink_metadata()
                     .inspect_err(|error| aaa_common::diagnostic::observe(error, "성공 여부만 쓰는 분기의 하위 오류"))
-                    .is_ok_and(|m| m.is_file() && m.len() <= MAX_BYTES)
+                    .is_ok_and(|m| m.is_file() && m.len() <= max_bytes(name))
                     .then(|| TaskFile { name: name.to_string(), src: target.clone(), sent: false })
             } else {
                 // 보고서 안 문서: 내용 hash로 이름을 붙인다(보고서마다 같은 이름 plan.md가 겹치지 않는다)
@@ -247,11 +269,24 @@ impl Host {
                 ),
             ));
         }
+        if rec.attachments.iter().any(|f| is_video_name(&f.name)) {
+            self.video_ready(&rec.machine_id)?;
+        }
         let work_dir = rec.work_dir.clone().ok_or_else(|| err(ErrorCode::Internal, "작업 폴더 기록이 없다"))?;
         let dir = self.project_dir(&rec.project)?;
         let conn = self.live_conn(&rec.machine_id)?;
         let mut sent = Vec::new();
         for f in &rec.attachments {
+            if is_video_name(&f.name) {
+                match work_attach_file(&conn, &work_dir, &f.name, &dir.join("uploads").join(&f.name)).await {
+                    Ok(()) => sent.push(f.name.clone()),
+                    Err(e) if f.sent && e.code == ErrorCode::NotFound => {
+                        tracing::warn!(thread = %rec.id, src = %f.src, "task 첨부를 다시 넘기지 않는다(앞 사본을 쓴다): {}", e.message);
+                    }
+                    Err(e) => return Err(err(e.code, format!("task 첨부 {}를 넘기지 못했다: {}", f.src, e.message))),
+                }
+                continue;
+            }
             let read = if let Some((report, path)) = library_ref(&f.src) {
                 self.report_doc_bytes(&rec.project, report, path, MAX_BYTES)
             } else if f.src.strip_prefix("uploads/").is_some_and(valid_name) {
@@ -303,6 +338,36 @@ impl Host {
         }
         Ok(())
     }
+}
+
+/// `uploads/`의 영상 하나를 그 머신 작업 폴더로 흘려보낸다. 이름(내용 hash)과 내용이 같은 일반 파일이어야 한다
+pub(crate) async fn work_attach_file(
+    conn: &crate::AgentConn,
+    work_dir: &str,
+    name: &str,
+    path: &std::path::Path,
+) -> Result<(), ErrorBody> {
+    let meta = path
+        .symlink_metadata()
+        .map_err(|e| aaa_common::diagnostic::context(e, err(ErrorCode::NotFound, "원본 파일이 없다")))?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > max_bytes(name) {
+        return Err(err(ErrorCode::BadRequest, format!("1바이트~{}MiB 일반 파일이 아니다", max_bytes(name) >> 20)));
+    }
+    let source = path.to_path_buf();
+    let sha = tokio::task::spawn_blocking(move || sha256_file(&source))
+        .await
+        .map_err(crate::orch::internal)?
+        .map_err(crate::orch::internal)?;
+    if !sha.starts_with(name.split('.').next().unwrap_or_default()) {
+        return Err(err(ErrorCode::BadRequest, "이름과 내용 해시가 다르다. 다시 붙인다"));
+    }
+    crate::video_upload::send_file(path, meta.len(), &sha, |offset, data, eof| {
+        let request = AgentRequest::WorkAttachWrite { work_dir: work_dir.into(), att: name.into(), offset, data, eof };
+        let conn = conn.clone();
+        async move { conn.request(request).await }
+    })
+    .await
+    .map(|_| ())
 }
 
 /// 파일 하나를 그 머신 작업 폴더 `attachments/<name>`에 조각으로 쓰고, agent가 돌려준 sha256이 보낸 내용과 같은지 본다

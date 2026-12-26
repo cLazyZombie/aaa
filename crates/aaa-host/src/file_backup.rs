@@ -128,7 +128,8 @@ fn append<W: Write>(tar: &mut tar::Builder<W>, relative: &Path, size: u64, reade
         .collect::<Result<Vec<_>>>()?
         .join("/");
     ensure!(safe_entry(&name), "백업에 허용하지 않는 경로: {}", relative.display());
-    ensure!(size <= MAX_FILE, "백업 파일이 32MiB를 넘는다: {}", relative.display());
+    let max = if aaa_common::util::is_video_name(&name) { aaa_proto::VIDEO_MAX_BYTES.max(MAX_FILE) } else { MAX_FILE };
+    ensure!(size <= max, "백업 파일이 {}MiB를 넘는다: {}", max >> 20, relative.display());
     let mut header = tar::Header::new_ustar();
     header.set_size(size);
     header.set_mode(0o600);
@@ -146,6 +147,10 @@ fn append_tree<W: Write>(tar: &mut tar::Builder<W>, source: &Path, relative: &Pa
             let name = entry.file_name();
             // 저장의 임시 파일은 복원 단위가 아니다.
             if name.to_string_lossy().starts_with('.') {
+                continue;
+            }
+            // 날마다 통째로 여러 벌이 쌓이므로 정책에 따라 뺀다(t-3539)
+            if !aaa_proto::VIDEO_IN_BACKUP && aaa_common::util::is_video_name(&name.to_string_lossy()) {
                 continue;
             }
             append_tree(tar, &entry.path(), &relative.join(name))?;
@@ -178,10 +183,12 @@ pub fn restore(backup_path: &Path, identity: &Path, output: &Path) -> Result<()>
     for entry in tar.entries()? {
         let mut entry = entry?;
         ensure!(entry.header().entry_type().is_file(), "복원 tar에 일반 파일 이외 항목이 있다");
-        ensure!(entry.size() <= MAX_FILE, "복원 파일이 32MiB를 넘는다");
         // Windows Path로 바꾸기 전에 tar의 원래 구분자와 경로를 검사한다.
         let path = String::from_utf8(entry.path_bytes().into_owned()).context("복원 경로 UTF-8")?;
         ensure!(safe_entry(&path), "허용하지 않는 복원 경로: {path}");
+        let max =
+            if aaa_common::util::is_video_name(&path) { aaa_proto::VIDEO_MAX_BYTES.max(MAX_FILE) } else { MAX_FILE };
+        ensure!(entry.size() <= max, "복원 파일이 {}MiB를 넘는다", max >> 20);
         // 옛 백업의 아이디어 노트·번호 원장은 복원하지 않는다(t-1959)
         if old_idea_entry(&path) {
             continue;

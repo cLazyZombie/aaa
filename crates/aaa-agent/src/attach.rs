@@ -1,6 +1,6 @@
 //! 붙여 넣은 그림(§8.20, M1-4). host가 조각으로 보낸 파일을 세션 폴더 `attachments/`에 쓴다.
 //!
-//! - 이름은 host가 정한다(`<hex>.<png|jpg|gif|webp>`, task 첨부 문서는 `md|html`). 다른 이름·경로는 받지 않는다.
+//! - 이름은 host가 정한다(`<hex>.<png|jpg|gif|webp|mp4|webm|mov>`, task 첨부 문서는 `md|html`). 다른 이름·경로는 받지 않는다.
 //! - `.part`에 이어 쓰고 마지막 조각에서 이름을 바꾼다. 폴더 0700, 파일 0600(unix).
 //! - 세션 기록을 지우면(`forget`) 폴더와 함께 사라진다.
 //! - task 첨부(plan §8.327)는 thread 작업 폴더 `attachments/`에 같은 꼴로 쓴다(`write_work`). 이름이 내용 hash라 다시 시작하면
@@ -10,10 +10,13 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
-use sha2::{Digest, Sha256};
 
-/// 첨부 한 개 상한
+/// 첨부 한 개 상한(영상은 `VIDEO_MAX_BYTES`)
 pub const MAX_BYTES: u64 = 16 << 20;
+/// 한 폴더에 남기는 첨부 합계 상한
+const MAX_TOTAL: u64 = 1 << 30;
+/// 끊긴 전송이 남긴 조각을 지우는 때
+const PART_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
 /// 세션 하나에 남기는 첨부 수 상한
 const MAX_FILES: usize = 64;
 
@@ -21,7 +24,7 @@ fn valid_att(att: &str) -> bool {
     let Some((stem, ext)) = att.split_once('.') else { return false };
     stem.len() == 16
         && stem.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-        && matches!(ext, "png" | "jpg" | "gif" | "webp" | "mp4" | "webm" | "md" | "html")
+        && matches!(ext, "png" | "jpg" | "gif" | "webp" | "mp4" | "webm" | "mov" | "md" | "html")
 }
 
 fn private_dir(dir: &Path) -> Result<()> {
@@ -63,8 +66,9 @@ fn write_in(
     if !valid_att(att) {
         bail!("첨부 이름 형식이 아니다");
     }
-    if offset + data.len() as u64 > MAX_BYTES {
-        bail!("첨부가 {}MiB를 넘는다", MAX_BYTES >> 20);
+    let max = if aaa_common::util::is_video_name(att) { aaa_proto::VIDEO_MAX_BYTES } else { MAX_BYTES };
+    if offset + data.len() as u64 > max {
+        bail!("첨부가 {}MiB를 넘는다", max >> 20);
     }
     let part = dir.join(format!("{att}.part"));
     let mut f = if offset == 0 {
@@ -76,13 +80,27 @@ fn write_in(
             // 끊긴 앞 전송의 조각은 버린다
             aaa_common::diagnostic::ignored(std::fs::remove_file(&part), "정리 실패가 본 작업의 결과를 덮지 않게 한다");
         }
-        let n = std::fs::read_dir(dir)?
-            .filter(|e| {
-                e.as_ref()
-                    .inspect_err(|error| aaa_common::diagnostic::observe(*error, "성공 여부만 쓰는 분기의 하위 오류"))
-                    .is_ok_and(|e| !e.file_name().to_string_lossy().ends_with(".part"))
-            })
-            .count();
+        let (mut n, mut total) = (0, 0);
+        for entry in std::fs::read_dir(dir)?.flatten() {
+            let Ok(meta) = entry
+                .metadata()
+                .inspect_err(|error| aaa_common::diagnostic::observe(error, "성공 여부만 쓰는 분기의 하위 오류"))
+            else {
+                continue;
+            };
+            if !entry.file_name().to_string_lossy().ends_with(".part") {
+                n += 1;
+                total += meta.len();
+            } else if meta.modified().is_ok_and(|m| m.elapsed().is_ok_and(|age| age > PART_AGE)) {
+                aaa_common::diagnostic::ignored(
+                    std::fs::remove_file(entry.path()),
+                    "정리 실패가 본 작업의 결과를 덮지 않게 한다",
+                );
+            }
+        }
+        if total >= MAX_TOTAL {
+            bail!("이 세션의 첨부가 합계 {}MiB를 넘었다(세션 기록을 지우면 함께 지워진다)", MAX_TOTAL >> 20);
+        }
         if n >= MAX_FILES {
             bail!("이 세션의 첨부가 {MAX_FILES}개를 넘었다(세션 기록을 지우면 함께 지워진다)");
         }
@@ -108,7 +126,7 @@ fn write_in(
     }
     f.sync_all()?;
     drop(f);
-    let sha = hex::encode(Sha256::digest(std::fs::read(&part)?));
+    let sha = aaa_common::util::sha256_file(&part)?;
     let done = dir.join(att);
     std::fs::rename(&part, &done)?;
     let abs: PathBuf = std::path::absolute(&done)?;
@@ -118,6 +136,7 @@ fn write_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
 
     #[test]
     fn chunks_and_names() {
@@ -143,6 +162,24 @@ mod tests {
             let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
             assert_eq!((mode(&s.join("attachments")), mode(Path::new(&path))), (0o700, 0o600));
         }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn videos_have_their_own_limit() {
+        let root = std::env::temp_dir().join(format!("aaa-attach-video-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let too_big = |name: &str, max: u64| {
+            write(&root, name, max, b"x", true).unwrap_err().to_string().contains("MiB를 넘는다")
+        };
+        assert!(too_big("0123456789abcdef.png", MAX_BYTES));
+        for name in ["0123456789abcdef.mp4", "0123456789abcdef.mov", "0123456789abcdef.webm"] {
+            assert!(!too_big(name, MAX_BYTES), "{name}");
+            assert!(too_big(name, aaa_proto::VIDEO_MAX_BYTES), "{name}");
+        }
+        let (path, sha) = write(&root, "0123456789abcdef.mov", 0, b"abcd", true).unwrap().unwrap();
+        assert!(path.ends_with(".mov"));
+        assert_eq!(sha, hex::encode(Sha256::digest(b"abcd")));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

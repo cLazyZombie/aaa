@@ -25,6 +25,7 @@ import type { TaskWaits } from "./waitsModel.ts";
 import { RowMenu, type RowMenuItem } from "./RowMenu";
 import { Markdown } from "./Markdown";
 import { call, onAccountsChanged, uploadTaskFile } from "./api";
+import { VideoCancelled, VideoUpload } from "./videoUpload";
 import { TaskAttachments, dragHasFiles, filesOf, resolveReportLink, type PendingUpload } from "./TaskAttachments";
 import { GROUP_WORD } from "./sidebarModel";
 import { StateDot, useThreadState } from "./ThreadState";
@@ -529,6 +530,11 @@ function TaskForm(props: DetailProps & { queue: Queue }) {
   useEffect(() => () => {
     mounted.current = false;
   }, []);
+  const pendingRef = useRef(pending);
+  pendingRef.current = pending;
+  useEffect(() => () => {
+    for (const p of pendingRef.current) p.upload?.cancel();
+  }, []);
   const uploadSeq = useRef(0);
   const canAttach = !!attachApi && !!onChangeNotes;
   /** 메모 고치기: 고치는 중인 폼은 초안에, 손대지 않은 폼은 바로 저장한다(폼은 새 판을 따라간다) */
@@ -546,13 +552,30 @@ function TaskForm(props: DetailProps & { queue: Queue }) {
     setError(skipped.length > 0 ? `첨부하지 않은 것: ${skipped.join(", ")}` : null);
     const picked = ok.map((i) => files[i]).filter((f): f is File => f !== undefined);
     if (picked.length === 0) return;
-    const tiles = picked.map((f) => ({ id: ++uploadSeq.current, preview: fileKind(f) === "image" ? URL.createObjectURL(f) : null, name: f.name || "그림" }));
+    const tiles = picked.map((f): PendingUpload => {
+      const id = ++uploadSeq.current;
+      const kind = fileKind(f);
+      const upload = kind === "video" ? new VideoUpload({ project: board.project }, f, (progress) => {
+        if (mounted.current) setPending((p) => p.map((x) => x.id === id ? { ...x, progress } : x));
+      }) : undefined;
+      return { id, preview: kind === "image" || upload ? URL.createObjectURL(f) : null, name: f.name || (upload ? "영상" : "그림"), upload };
+    });
     setPending((p) => [...p, ...tiles]);
     const added: TaskAttachment[] = [];
     try {
-      for (const f of picked) {
+      for (const [i, f] of picked.entries()) {
         const kind = fileKind(f);
-        const target = await uploadTaskFile(board.project, f, kind === "image" || kind === null ? undefined : kind);
+        const { upload, id } = tiles[i]!;
+        if (upload) {
+          try {
+            added.push({ kind: "video", target: (await upload.run()).path, label: "영상" });
+          } catch (e) {
+            if (!(e instanceof VideoCancelled)) throw e;
+          }
+          if (mounted.current) setPending((p) => p.filter((x) => x.id !== id));
+          continue;
+        }
+        const target = await uploadTaskFile(board.project, f, kind === "md" || kind === "html" ? kind : undefined);
         added.push(kind === "image" ? { kind: "image", target, label: "그림" } : { kind: "upload", target, label: f.name || target });
       }
     } catch (e) {

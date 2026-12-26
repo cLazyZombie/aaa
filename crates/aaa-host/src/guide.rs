@@ -412,6 +412,14 @@ const REPORTS: &str = r#"# 보고서 보내기와 앱 안 참조
 다른 머신의 thread도 자기 library에 파일을 넣고 보고한다. `aaa library show <t-ID>`로 복사된 파일과 r 번호를 확인한다.
 PNG·JPEG·GIF·WebP는 16 MiB, MP4·WebM은 64 MiB까지다. 휴대폰용 영상은 H.264 MP4를 우선한다.
 
+## 사용자가 올린 영상 보기
+사용자의 영상(MP4·MOV·WebM)은 이 머신의 파일 경로로 온다. 영상을 바로 열지 못하면 장면을 뽑아 그림으로 본다.
+- 길이와 형식: `ffprobe -hide_banner <영상>`
+- 1초에 한 장, 12장까지: `ffmpeg -i <영상> -vf "fps=1,scale=1280:-2" -frames:v 12 scratch/frame-%02d.png`
+- 떨림·깜박임처럼 짧은 일은 그 구간만 촘촘히: `ffmpeg -ss <시작초> -t 1 -i <영상> -vf "fps=15,scale=960:-2" scratch/part-%02d.png`
+- ffmpeg가 없는 맥은 첫 장면만: `qlmanage -t -s 1280 -o scratch <영상>`
+그래도 볼 수 없으면 프로그램을 새로 설치하지 말고, 영상을 보지 못했다고 밝히고 필요한 장면을 사진으로 청한다.
+
 ## 사용자에게 보고서 보내기
 사용자에게 웹 보고서(맨 위에 index.html이 있는 폴더)를 보여 줄 때는
 `aaa library publish <폴더> --name <이름> --to-user --title '<제목>'`로 보낸다. 웹 보고서 화면 「내 보고서」와

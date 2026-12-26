@@ -249,3 +249,19 @@ fn encrypted_archive_rejects_traversal_links_and_duplicates() {
         assert!(!safe_entry(path), "{path}");
     }
 }
+
+/// 영상은 날마다 여러 벌이 쌓이므로 정책(`VIDEO_IN_BACKUP`)에 따라 빼고, 32MiB가 넘는 영상이 있어도 백업이 된다(t-3539)
+#[test]
+fn large_uploaded_videos_follow_the_backup_policy() {
+    let lab = Lab::new();
+    let _host = lab.host();
+    let (name, _) = seed_upload(&lab);
+    let video = lab.root.join("projects/demo/uploads/a6d715956dab435f.mp4");
+    File::create(&video).unwrap().set_len(MAX_FILE + 1).unwrap();
+    let archive = run(&lab.state, &lab.cfg, 1).unwrap();
+    let out = lab.root.join("restored");
+    restore(&archive, &lab.key, &out).unwrap();
+    let uploads = out.join("projects/demo/uploads");
+    assert!(uploads.join(name).exists());
+    assert_eq!(uploads.join("a6d715956dab435f.mp4").exists(), aaa_proto::VIDEO_IN_BACKUP);
+}

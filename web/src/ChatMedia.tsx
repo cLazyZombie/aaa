@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { CirclePlay } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
 import { useLightbox } from "./Lightbox";
 import { reportMarkdownImage } from "./reportImages";
 import { isVideoPath } from "./reportMedia";
+import { VideoPoster } from "./VideoThumb";
 
 function chatMediaUrl(src: string): string | null {
   if (/[?#]/.test(src)) return null;
@@ -33,37 +33,10 @@ function ChatMediaThumb({ url, label, video, expanded, onOpen }: {
   url: string; label: string; video: boolean; expanded: boolean; onOpen: () => void;
 }) {
   const [failed, setFailed] = useState(false);
-  const [poster, setPoster] = useState<string | null>(null);
-  const preview = useRef<HTMLVideoElement>(null);
-  const releasePreview = (element: HTMLVideoElement) => {
-    element.removeAttribute("src");
-    element.load();
-  };
   return <button type="button" className="chat-attachment-thumb chat-reply-media" title={label}
-    data-video={video || undefined} aria-label={`${label} ${video ? "크게 재생" : "확대"}`} disabled={failed} onClick={() => {
-      if (preview.current) releasePreview(preview.current);
-      onOpen();
-    }}>
+    data-video={video || undefined} aria-label={`${label} ${video ? "크게 재생" : "확대"}`} disabled={failed} onClick={onOpen}>
     {failed ? <span role="status">{video ? "영상을 표시할 수 없음" : "이미지를 표시할 수 없음"}</span>
-      : video ? <>
-        {poster ? <img src={poster} alt="" /> : (
-          <video ref={preview} src={expanded ? undefined : `${url}#t=0.001`} preload="metadata" muted playsInline aria-hidden="true"
-            onError={() => setFailed(true)} onLoadedData={(event) => {
-              const frame = event.currentTarget;
-              if (!frame.videoWidth || !frame.videoHeight) return;
-              const scale = Math.min(1, 320 / Math.max(frame.videoWidth, frame.videoHeight));
-              const canvas = document.createElement("canvas");
-              canvas.width = Math.max(1, Math.round(frame.videoWidth * scale));
-              canvas.height = Math.max(1, Math.round(frame.videoHeight * scale));
-              const context = canvas.getContext("2d");
-              if (!context) return;
-              // 실제 재생기와 같은 영상이 미리보기에서 계속 열려 있으면 WebKit이 탐색을 끝내지 못할 수 있다.
-              context.drawImage(frame, 0, 0, canvas.width, canvas.height);
-              setPoster(canvas.toDataURL("image/jpeg"));
-              releasePreview(frame);
-            }} />
-        )}
-        <CirclePlay aria-hidden="true" />
-      </> : <img src={url} alt={label} loading="lazy" onError={() => setFailed(true)} />}
+      : video ? <VideoPoster src={url} held={expanded} onFail={() => setFailed(true)} />
+      : <img src={url} alt={label} loading="lazy" onError={() => setFailed(true)} />}
   </button>;
 }

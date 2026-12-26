@@ -125,8 +125,12 @@ fn file_type(path: &str, local: Option<&Path>) -> (String, FileKind) {
 fn open_local_file(dir: &Path, id: &str, path: &str) -> Result<ViewSource, ErrorBody> {
     let (local, _) = local_file(dir, id, path)?;
     let missing = |error| aaa_common::diagnostic::context(error, err(ErrorCode::NotFound, "host 사본이 없다"));
-    let file = std::fs::File::open(local).map_err(missing)?;
-    let size = file.metadata().map_err(missing)?.len();
+    local_source(&local).map_err(missing)
+}
+
+pub(crate) fn local_source(path: &Path) -> std::io::Result<ViewSource> {
+    let file = std::fs::File::open(path)?;
+    let size = file.metadata()?.len();
     Ok(ViewSource::Local(file, size))
 }
 
@@ -149,6 +153,7 @@ pub(crate) fn content_type(path: &str) -> &'static str {
         "flac" => "audio/flac",
         "mp4" => "video/mp4",
         "webm" => "video/webm",
+        "mov" => "video/quicktime",
         "wav" => "audio/wav",
         "mp3" => "audio/mpeg",
         "m4a" => "audio/mp4",

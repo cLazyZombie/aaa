@@ -55,7 +55,7 @@ const OUTPUT_STALLED_REASON: &str = "terminal output consumer stalled";
 pub const DEVICE_REVOKED_CLOSE_CODE: u16 = 4401;
 const DEVICE_REVOKED_REASON: &str = "device revoked";
 
-const CSP: &str = "default-src 'self'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \
+const CSP: &str = "default-src 'self'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; \
                    connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
 pub async fn start(host: &Arc<Host>) -> Result<()> {
@@ -189,6 +189,9 @@ pub fn router(host: Arc<Host>) -> Router {
         .route("/api/v1/panes/{id}/image", post(chat_image))
         .route("/api/v1/chat-media/{report}/{*path}", get(chat_media_get))
         .route("/api/v1/projects/{project}/uploads", post(task_file))
+        .route("/api/v1/videos", post(video_create))
+        .route("/api/v1/videos/{id}", get(video_get).put(video_put).delete(video_delete))
+        .route("/api/v1/videos/{id}/finish", post(video_finish))
         .route("/api/v1/projects/{project}/library-uploads/{upload}", post(library_upload))
         .route("/api/v1/projects/{project}/uploads/{name}", get(task_file_get))
         .route("/api/v1/projects/{project}/design/{repo}/{*path}", get(design_file_get))

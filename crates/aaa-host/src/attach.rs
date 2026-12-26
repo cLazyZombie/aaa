@@ -202,7 +202,7 @@ impl Host {
     }
 
     /// pane에 경로를 넣을지 다시 확인하고 넣는다. 넣지 않으면 그 이유를 돌려준다.
-    async fn attach_insert(self: &Arc<Self>, id: &str, mid: &str, path: &str) -> (bool, Option<String>) {
+    pub(crate) async fn attach_insert(self: &Arc<Self>, id: &str, mid: &str, path: &str) -> (bool, Option<String>) {
         let no = |s: &str| (false, Some(s.to_string()));
         if self
             .check_running(id)

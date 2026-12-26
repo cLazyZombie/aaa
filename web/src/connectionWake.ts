@@ -1,4 +1,4 @@
-import { pageClosing } from "./apiRequest";
+import { pageClosing } from "./apiRequest.ts";
 
 // 상태 연결에서 쓰던 복귀 기준. OS가 close 없이 버린 소켓은 readyState가 여전히 OPEN일 수 있다.
 const RECONNECT_AFTER_HIDDEN_MS = 10_000;

@@ -915,8 +915,10 @@ fs.mkdirSync(`${root}/work`, { recursive: true });
 fs.mkdirSync(`${root}/projects`, { recursive: true });
 fs.writeFileSync(
   `${root}/c/agent.toml`,
-  `schema = 1\n[health]\nmin_free_gb = 0\n[agent]\nwork_root = "${root}/work"\nfile_roots = ["${root}/files", "${root}/work", "${root}/projects"]\n`,
+  `schema = 1\n[health]\nmin_free_gb = 0\n[agent]\nwork_root = "${root}/work"\nfile_roots = ["${root}/files", "${root}/work", "${root}/projects", "${root}/s/agent/sessions"]\n`,
 );
+// 세션 첨부(그림·영상)는 기본 설정(홈 폴더 허용)에서 열린다. 좁힌 실험실에서도 같게 한다. 없는 폴더는 허용 목록에서 빠지므로 먼저 만든다
+fs.mkdirSync(`${root}/s/agent/sessions`, { recursive: true, mode: 0o700 });
 fs.appendFileSync(`${root}/c/host.toml`, `\n[profiles.fake]\nagent = "custom"\ncommand = ["/bin/sh", "${root}/fake.sh"]\n`);
 // bracketed paste를 켜는 입력창: 받은 조각을 JSON으로 그대로 보인다(composer 여러 줄·Enter 시험)
 fs.writeFileSync(

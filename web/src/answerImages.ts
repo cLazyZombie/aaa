@@ -1,16 +1,19 @@
 // 답 카드의 그림(t-1635, 사용자 11-08 「이미지도 붙일수 있게」): 직접 쓴 답 글 끝의 `![그림](uploads/<16 hex>.<ext>)` 줄 하나가
 // 그림 하나다. task 첨부 줄(tasksModel `attachmentOfLine`)과 같은 꼴·같은 프로젝트 uploads/라 host가 thread 머신으로 넘길 때
 // task 첨부와 같은 길(`task_attach::refs`)을 쓴다. 입력칸은 그림 줄을 뺀 글만 보이고, 그림은 그 아래 썸네일로 보인다.
+import { isVideoPath } from "./reportMedia.ts";
+import { isVideoFile, videoProblem } from "./videoUpload.ts";
 import { ATTACH_MAX_BYTES, ATTACH_TYPES, attachmentOfLine } from "./tasksModel.ts";
 
-const isImageLine = (line: string) => attachmentOfLine(line)?.kind === "image";
+const isMedia = (kind: string | undefined) => kind === "image" || kind === "video";
+const isImageLine = (line: string) => isMedia(attachmentOfLine(line)?.kind);
 
 /** 답 글의 그림 대상들(`uploads/<이름>`, 줄 차례, 같은 것은 한 번) */
 export function answerImages(text: string): string[] {
   const out: string[] = [];
   for (const line of text.split("\n")) {
     const a = attachmentOfLine(line);
-    if (a?.kind === "image" && !out.includes(a.target)) out.push(a.target);
+    if (a && isMedia(a.kind) && !out.includes(a.target)) out.push(a.target);
   }
   return out;
 }
@@ -30,7 +33,7 @@ export function withAnswerBody(text: string, body: string): string {
 /** 그림 줄 하나를 답 끝에 더한다. 이미 있으면 그대로 */
 export function addAnswerImage(text: string, target: string): string {
   if (answerImages(text).includes(target)) return text;
-  const line = `![그림](${target})`;
+  const line = `![${isVideoPath(target) ? "영상" : "그림"}](${target})`;
   return text === "" ? line : `${text}\n${line}`;
 }
 
@@ -44,7 +47,11 @@ export function pickAnswerImages<T extends { name: string; type: string; size: n
   const ok: T[] = [];
   const skipped: string[] = [];
   for (const f of files) {
-    if (!(ATTACH_TYPES as readonly string[]).includes(f.type)) skipped.push(`${f.name || "이름 없음"}: 그림(PNG·JPEG·GIF·WebP)만`);
+    if (isVideoFile(f)) {
+      const problem = videoProblem(f);
+      if (problem) skipped.push(`${f.name || "이름 없음"}: ${problem}`);
+      else ok.push(f);
+    } else if (!(ATTACH_TYPES as readonly string[]).includes(f.type)) skipped.push(`${f.name || "이름 없음"}: 그림(PNG·JPEG·GIF·WebP)·영상만`);
     else if (f.size === 0 || f.size > ATTACH_MAX_BYTES) skipped.push(`${f.name || "이름 없음"}: 1바이트부터 16MiB까지`);
     else ok.push(f);
   }

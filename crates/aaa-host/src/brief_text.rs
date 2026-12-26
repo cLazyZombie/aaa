@@ -358,6 +358,9 @@ pub(crate) fn compose_brief(input: &BriefInput) -> String {
             "- task 첨부 {}개(할 일의 `attachments/…`): `{work}/attachments` (네 머신에 복사해 두었다)\n",
             input.attachments
         ));
+        if [".mp4)", ".mov)", ".webm)"].iter().any(|ext| input.task.contains(ext)) {
+            brief.push_str("- 첨부 영상은 장면을 뽑아서 본다: `aaa guide reports`의 「사용자가 올린 영상 보기」\n");
+        }
     }
     brief
 }
@@ -518,6 +521,8 @@ mod tests {
         assert!(with.ends_with(&format!(
             "- task 첨부 2개(할 일의 `attachments/…`): `{BRIEF_WORK_DIR}/attachments` (네 머신에 복사해 두었다)\n"
         )));
+        let clip = "떨림\n![영상](attachments/0123456789abcdef.mov)";
+        assert!(compose_brief(&BriefInput { attachments: 1, task: clip, ..input }).contains("사용자가 올린 영상 보기"));
     }
 
     /// memory 머리 표시(plan §8.535): coordinator 전용은 thread에 넣지 않고, 저장소를 적은 것은 그 저장소 thread에만 넣는다.

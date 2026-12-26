@@ -1,3 +1,4 @@
+import { isVideoFile, videoProblem } from "./videoUpload.ts";
 import { logIgnoredFailure } from "./errorDiagnostic.ts";
 // 할 일 화면의 순수 규칙(할 일 보기 T1, plan §8.306): 행 상태, 거르기·검색, 활동 막대 배지, 하위 task 깊이. 편집(T2, §8.311)은
 // 화면 동작 → host 동작(TaskOp). thread 연결(T3, §8.316)은 확인 필요 상태, coordinator에게 맡기는
@@ -645,12 +646,13 @@ export function lastLogId(log: readonly TaskLogEntry[]): number {
 // 보고서 안 문서 `[제목](library/<보고서>/<경로>.md|html)`, 바깥 주소 `[제목](https://…)`. 올린 파일은 프로젝트 uploads/에 있고(host가
 // 내용 hash로 이름을 정한다) 메모 줄을 고쳐 붙이고 뗀다. 줄 가운데 섞인 참조는 메모 글로 둔다(Markdown이 그린다).
 const IMAGE_LINE = /^\s*!\[([^\]\n]*)\]\((uploads\/[0-9a-f]{16}\.(?:png|jpg|gif|webp))\)\s*$/;
+const VIDEO_LINE = /^\s*!\[([^\]\n]*)\]\((uploads\/[0-9a-f]{16}\.(?:mp4|webm|mov))\)\s*$/;
 const LINK_LINE = /^\s*\[([^\]\n]+)\]\(([^()\s]+)\)\s*$/;
 const UPLOAD_DOC = /^uploads\/[0-9a-f]{16}\.(?:md|html)$/;
 const REPORT_DOC = /^library\/([a-z0-9_-][a-z0-9_.-]*)\/((?:[^/.][^/]*\/)*[^/.][^/]*\.(?:md|html|htm))$/i;
 const URL_TARGET = /^https?:\/\/[^\s<>]+$/i;
-/** image: 올린 그림, upload: 올린 문서, report: 보고서(library) 안 문서, url: 바깥 주소 */
-export type TaskAttachmentKind = "image" | "upload" | "report" | "url";
+/** image: 올린 그림, video: 올린 영상, upload: 올린 문서, report: 보고서(library) 안 문서, url: 바깥 주소 */
+export type TaskAttachmentKind = "image" | "video" | "upload" | "report" | "url";
 export type TaskAttachment = { kind: TaskAttachmentKind; target: string; label: string };
 /** 받는 그림 형식과 한 개 상한(host와 같다) */
 export const ATTACH_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const;
@@ -661,6 +663,8 @@ export const ATTACH_MAX_BYTES = 16 * 1024 * 1024;
 export function attachmentOfLine(line: string): TaskAttachment | null {
   const img = IMAGE_LINE.exec(line);
   if (img) return { kind: "image", target: img[2] ?? "", label: img[1] ?? "" };
+  const video = VIDEO_LINE.exec(line);
+  if (video) return { kind: "video", target: video[2] ?? "", label: video[1] ?? "" };
   const link = LINK_LINE.exec(line);
   if (!link) return null;
   const [, label = "", target = ""] = link;
@@ -686,6 +690,7 @@ export function withoutAttachments(notes: string): string {
 /** 메모에 적을 첨부 줄. 제목의 `[`·`]`·줄바꿈은 줄 꼴을 깨므로 바꾼다 */
 export function attachmentLine(a: TaskAttachment): string {
   if (a.kind === "image") return `![그림](${a.target})`;
+  if (a.kind === "video") return `![영상](${a.target})`;
   const label = a.label.replace(/[[\]\s]+/g, " ").trim() || a.target;
   return `[${label}](${a.target})`;
 }
@@ -788,8 +793,9 @@ export function docTaskTitle(link: TaskAttachment): string {
 }
 
 /** 파일 종류: 그림·md·html, 받지 않는 것은 null(브라우저가 md 형식을 비워 보내는 일이 흔해 이름도 본다) */
-export function fileKind(f: { name: string; type: string }): "image" | "md" | "html" | null {
+export function fileKind(f: { name: string; type: string }): "image" | "video" | "md" | "html" | null {
   if ((ATTACH_TYPES as readonly string[]).includes(f.type)) return "image";
+  if (isVideoFile(f)) return "video";
   const ext = /\.([a-z0-9]+)$/i.exec(f.name)?.[1]?.toLowerCase() ?? "";
   if (f.type === "text/markdown" || ext === "md" || ext === "markdown") return "md";
   if (f.type === "text/html" || ext === "html" || ext === "htm") return "html";
@@ -801,7 +807,11 @@ export function pickAttachable(files: readonly { name: string; type: string; siz
   const ok: number[] = [];
   const skipped: string[] = [];
   files.forEach((f, i) => {
-    if (fileKind(f) === null) skipped.push(`${f.name || "이름 없음"}: 그림(PNG·JPEG·GIF·WebP)·md·html만`);
+    const kind = fileKind(f);
+    const problem = kind === "video" ? videoProblem(f) : null;
+    if (problem) skipped.push(`${f.name || "이름 없음"}: ${problem}`);
+    else if (kind === "video") ok.push(i);
+    else if (kind === null) skipped.push(`${f.name || "이름 없음"}: 그림(PNG·JPEG·GIF·WebP)·영상·md·html만`);
     else if (f.size === 0 || f.size > ATTACH_MAX_BYTES) skipped.push(`${f.name || "이름 없음"}: 1바이트부터 16MiB까지`);
     else ok.push(i);
   });

@@ -68,6 +68,15 @@ pub use version::{
 /// Agent link heartbeat: 양쪽이 이 간격으로 ping하고, 이만큼 아무것도 못 받으면 끊는다.
 /// 붙여 넣은 그림 한 조각 상한(Agent link frame 1MiB 안에 base64로 들어간다). 웹·CLI 첨부가 같이 쓴다.
 pub const ATTACH_CHUNK: usize = 512 * 1024;
+/// 사용자가 올리는 영상의 정책은 이 세 줄에서만 바꾼다(t-3539). 웹은 host의 답을 그대로 보인다.
+/// 한 개 상한. 아이폰 1분은 1080p 30fps HEVC 약 60MB, 4K 30fps 약 170MB다
+pub const VIDEO_MAX_BYTES: u64 = 256 << 20;
+/// 프로젝트 uploads/의 영상을 지우는 때(끝나지 않은 할 일이 가리키면 남긴다)
+pub const VIDEO_KEEP_DAYS: u64 = 30;
+/// 날마다 통째로 여러 벌을 두는 파일 백업에 영상을 넣는가
+pub const VIDEO_IN_BACKUP: bool = false;
+/// agent 기능: 세션·작업 폴더 첨부로 영상(mp4·webm·mov, `VIDEO_MAX_BYTES`까지)을 받는다
+pub const ATTACH_VIDEO_FEATURE: &str = "attach_video.v1";
 
 pub const LINK_PING_EVERY: std::time::Duration = std::time::Duration::from_secs(15);
 pub const LINK_DEAD_AFTER: std::time::Duration = std::time::Duration::from_secs(45);
