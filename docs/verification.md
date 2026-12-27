@@ -10,6 +10,8 @@ Unix에서는 [Linux musl 링크](#linux-musl-링크)도 도구가 준비된 대
 실행 자원과 시험 축소의 근거는 [t-1310 측정 기록](testing-ci-budget-t-1310.md)에 있다. 남긴 시험의 시한·단언은 유지한다.
 착지 목표는 같은 worktree에서 캐시를 데운 뒤 소스가 바뀌었을 때 병합부터 gate 끝까지 180초다(push·원격 확인 제외, [t-2449 측정](testing-warm-landing-t-2449.md)).
 초기 준비와 배포 시간은 따로 기록한다. Cargo unit별 시간은 `target/cargo-timings/`에 남긴다.
+로컬 macOS의 `ci-local.sh`는 `CARGO_PROFILE_VERIFY_INCREMENTAL`과 `KACHE_PRESERVE_INCREMENTAL`의 기본값을 true로 둔다.
+이미 지정한 값은 유지한다. GitHub Actions에서는 두 기본값을 설정하지 않는다([측정과 디스크 비용](testing-warm-landing-t-3568.md)).
 `scripts/verify.py`는 변경 범위와 시험 목록을 기록하고 같은 단계 명령을 호출한다. Python 3.11 이상을 사용한다.
 
 ## 개발

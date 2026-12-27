@@ -10,6 +10,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from scripts.ci_failure_excerpt import excerpt
@@ -55,6 +56,9 @@ if tool == "python3":
         if "EXPECT_RUST_LANDING" in os.environ:
             assert os.environ.get("AAA_RUST_TEST_LANDING") == os.environ["EXPECT_RUST_LANDING"]
 elif tool == "cargo":
+    if "EXPECT_INCREMENTAL" in os.environ:
+        assert os.environ.get("CARGO_PROFILE_VERIFY_INCREMENTAL", "") == os.environ["EXPECT_INCREMENTAL"]
+        assert os.environ.get("KACHE_PRESERVE_INCREMENTAL", "") == os.environ["EXPECT_INCREMENTAL"]
     if args[:2] == ["xwin", "clippy"]:
         args = args[1:]
     stage = "build" if "--no-run" in args else args[0]
@@ -535,6 +539,16 @@ class CiLocal(unittest.TestCase):
         self.assertNotIn("build|", summary, "관련 웹 검사에 workspace unit 사전 컴파일을 붙이지 않는다")
         rejected = self.run_ci("--spec", "23")
         self.assertEqual(rejected.returncode, 2, rejected.stdout)
+
+    def test_local_mac_reuses_verify_builds_and_respects_explicit_setting(self):
+        self.fake_os("Darwin")
+        self.env.pop("CARGO_PROFILE_VERIFY_INCREMENTAL", None)
+        self.env.pop("KACHE_PRESERVE_INCREMENTAL", None)
+        for settings, expected in (({}, "true"), ({"GITHUB_ACTIONS": "true"}, ""),
+                                   ({"CARGO_PROFILE_VERIFY_INCREMENTAL": "false", "KACHE_PRESERVE_INCREMENTAL": "false"}, "false")):
+            with self.subTest(settings=settings), patch.dict(self.env, settings, EXPECT_INCREMENTAL=expected):
+                result = self.run_ci("--only", "build,musl-x86_64,musl-aarch64")
+                self.assertEqual(result.returncode, 0, result.stdout)
 
     def test_landing_scope_reaches_both_runners_and_full_ci_keeps_its_scope(self):
         self.fake_os("Darwin")

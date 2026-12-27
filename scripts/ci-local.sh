@@ -111,6 +111,12 @@ case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*) OS=windows ;;
   *) OS=other ;;
 esac
+# 같은 작업 폴더에서 후보와 통합판을 연달아 짓는다. 로컬 Mac은 host와 두 musl 대상의 중간 결과를 재사용한다.
+if [ "$OS" = macos ] && [ "${GITHUB_ACTIONS:-}" != true ]; then
+  export CARGO_PROFILE_VERIFY_INCREMENTAL=${CARGO_PROFILE_VERIFY_INCREMENTAL:-true}
+  # kache가 소스 변경을 본 뒤에야 증분 상태를 만들면 첫 통합에는 쓸 수 없다.
+  export KACHE_PRESERVE_INCREMENTAL=${KACHE_PRESERVE_INCREMENTAL:-true}
+fi
 if [ "$CLI_PROFILE" = verify ] && { [ "$ONLY" != build ] || [ -n "$SKIP" ] || [ "$OS" = windows ]; }; then
   echo '--verify-cli는 Unix의 --only build에서만 쓴다' >&2
   exit 2
