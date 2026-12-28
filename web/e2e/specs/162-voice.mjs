@@ -95,7 +95,9 @@ export default async function ({ page }) {
     assert.deepEqual([start.status, start.reset, start.now.projects[0].unseen_reports], [200, true, 1]);
     const list = await ask("GET", "/projects/demo/reports?view=unseen");
     const id = list.items[0].report_id;
-    assert.equal((await ask("GET", `/projects/demo/reports/${id}/files/index.html?as=text`)).text, "<title>주간 정리</title><p>보낸 사람 (이메일 가림)</p>");
+    assert.equal((await ask("GET", `/projects/demo/reports/${id}/files/index.html?as=text`)).text, "보낸 사람 (이메일 가림)");
+    const page = await ask("GET", `/projects/demo/reports/${id}`);
+    assert.deepEqual([page.say, page.text_from], ["보낸 사람 (이메일 가림)", "index.html"]);
     assert.equal((await ask("GET", "/projects/demo/reports?view=unseen")).items.length, 1, "음성으로 읽어도 안 봄이다");
     assert.deepEqual((await ask("GET", "/projects/demo/tasks")).items.map((t) => [t.title, t.start, t.state]), [["색인 살펴보기", "manual", "not_started"]]);
     const quiet = await ask("GET", `/changes?after=${start.next}`);

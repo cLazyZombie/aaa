@@ -36,7 +36,7 @@ say를 먼저 말하고, 더 물으면 나머지를 본다. 같은 명령에 주
 - /projects/이름/reports: 내게 온 보고. ?view=unseen은 안 본 것, ?view=all은 전부다
 - /projects/이름/reports/r-0001: 보고 하나의 say, 절 목록, 첨부 목록. t-0001을 쓰면 그 thread의 최신 보고다
 - /projects/이름/reports/r-0001/text: 글 전체. ?section=1은 그 절만
-- /projects/이름/reports/r-0001/files/경로: 첨부. ?as=text면 글로 준다. 20 MB가 넘으면 받기 전에 나에게 묻는다
+- /projects/이름/reports/r-0001/files/경로: 첨부. ?as=text면 글로 준다(웹 화면도 읽을 글만 뽑는다). 20 MB가 넘으면 받기 전에 나에게 묻는다
 - /projects/이름/threads (?group=waiting_on_you, ?q=낱말), /projects/이름/threads/t-0001
 - /projects/이름/tasks (?start=reserved는 예약), /projects/이름/tasks/d-0001, 끝난 것은 /projects/이름/tasks/archive
 - /projects/이름/questions, /projects/이름/questions/q-0001

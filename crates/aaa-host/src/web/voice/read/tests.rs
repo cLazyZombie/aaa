@@ -22,7 +22,7 @@ const REPORT: &str = concat!(
     "/Users/",
     "janeleak/work/a.rs를 고쳤다.\n\n## Questions\n### 1. 색인을 켤까\n본문 ",
     "/Users/",
-    "janeleak/x\n- A 켠다 (추천)\n- B 끈다\n\n## Next\n없음\n",
+    "janeleak/x\n- A 켠다 (추천)\n- B 끈다\n\n## Next\n- jane.leak@leak.example.com에게 묻는다\n",
 );
 
 fn item(project: &str, id: &str, kind: &str, subject: &str, event: &str, summary: &str) -> InboxItem {
@@ -190,7 +190,7 @@ async fn got(l: &Lab, path: &str, headers: &[(&str, &str)]) -> (u16, HeaderMap, 
     }
     let res = router.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
     let (parts, body) = res.into_parts();
-    (parts.status.as_u16(), parts.headers, axum::body::to_bytes(body, 1 << 20).await.unwrap().to_vec())
+    (parts.status.as_u16(), parts.headers, axum::body::to_bytes(body, 1 << 24).await.unwrap().to_vec())
 }
 
 async fn ok(l: &Lab, path: &str) -> Value {
@@ -219,8 +219,6 @@ async fn every(l: &Lab) -> Vec<(&'static str, String)> {
         .iter()
         .map(|(_, route)| {
             let id = match *route {
-                // 웹 화면으로만 낸 보고에는 글이 없다
-                r if r.ends_with("/reports/{id}/text") => "t-0001",
                 r if r.contains("/reports/{id}") => report.as_str(),
                 r if r.contains("/uploads/") => "0123456789abcdef.md",
                 r if r.contains("/threads/") => "t-0001",
@@ -413,6 +411,43 @@ fn texts(v: &Value) -> Vec<(String, bool)> {
         .collect()
 }
 
+/// 웹 화면으로만 낸 보고도 글 보고처럼 읽는다: 결론, 절, 본문. 태그·스타일·스크립트와 품은 그림은 글에 없다
+#[tokio::test]
+async fn a_web_only_report_reads_like_a_written_one() {
+    let l = filled();
+    let source = l.1.join("source");
+    let picture = "A".repeat(6 << 20);
+    let rows: String =
+        (0..800).map(|n| format!("<tr><td>{n}번</td><td>jane.<b>leak</b>@leak.example.com</td></tr>")).collect();
+    let html = format!(
+        "<!doctype html><title>속도</title><style>.x{{color:red}}</style><h1>속도 조사</h1>\
+         <p>색인이 없어 느리다.</p><script>let hidden = '<h2>아님</h2>';</script>\
+         <h2>잰 값</h2><img alt=\"전후\" src=\"data:image/png;base64,{picture}\"><table>{rows}</table><h2>다음</h2><p>색인을 넣는다.</p>"
+    );
+    std::fs::write(source.join("index.html"), &html).unwrap();
+    l.0.library_publish("demo", "speed", source.to_str().unwrap(), false, None, None, "test").unwrap();
+    let report = ok(&l, "/projects/demo/reports/speed").await;
+    assert_eq!((&report["say"], &report["title"]), (&json!("색인이 없어 느리다."), &json!("속도")));
+    let titles: Vec<_> = report["sections"].as_array().unwrap().iter().map(|s| s["title"].clone()).collect();
+    assert_eq!(titles, ["결론", "잰 값", "다음"]);
+    let id = report["report_id"].as_str().unwrap();
+    let last = ok(&l, &format!("/projects/demo/reports/{id}/text?section=2")).await;
+    assert_eq!(last["text"], "## 다음\n\n색인을 넣는다.");
+    let (mut at, mut text) = (String::new(), String::new());
+    loop {
+        let part = ok(&l, &format!("/projects/demo/reports/{id}/text?{at}")).await;
+        text += part["text"].as_str().unwrap();
+        let Some(next) = part["next"].as_str() else { break };
+        at = format!("after={next}");
+    }
+    assert!(text.contains("| 799번 | (이메일 가림) |") && text.contains("[그림: 전후]"));
+    for gone in ["leak", "<", "color", "hidden", "AAAA"] {
+        assert!(!text.contains(gone), "{gone}");
+    }
+    let (_, _, raw) = got(&l, &format!("/projects/demo/reports/{id}/files/index.html"), &[]).await;
+    assert!(raw == html.as_bytes(), "파일로 받으면 원본이다");
+}
+
 /// 처음에는 지금 할 일을, 그 뒤에는 새 소식만. 두 프로젝트를 한 번에 듣고, 바뀐 것이 없으면 짧다
 #[tokio::test]
 async fn changes_give_the_current_state_first_then_only_news() {
@@ -542,31 +577,88 @@ async fn many_changes_come_in_pages_without_loss() {
     assert_eq!((texts(&got), &got["more"]), (vec![("마지막".to_string(), true)], &json!(false)));
 }
 
-/// 착지: 창이 닫힌 것만으로 성공이라고 하지 않는다. 후보를 바꾼 것은 소식이 아니다
+/// 착지: 창이 닫힌 것만으로 성공이라고 하지 않는다. main에 들어간 것을 아는 소식이 오면 그것이 중요하다
 #[tokio::test]
-async fn a_closed_window_is_a_landing_only_when_main_has_it() {
+async fn landing_on_main_is_said_once_and_only_when_known() {
     let l = filled();
     let h = &l.0;
     let now = aaa_common::util::now_ms();
-    let since = now - 3_600_000;
     let open = ok(&l, "/projects/demo/landings").await;
     assert_eq!((&open["open"][0]["thread"], open["recent"].as_array().unwrap().len()), (&json!("t-0001"), 0));
     let landed = async || {
-        let got = ok(&l, &format!("/changes?since_ms={since}")).await;
-        texts(
-            &json!({ "items": got["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "landing").collect::<Vec<_>>() }),
-        )
+        let mut got = ok(&l, &format!("/changes?since_ms={}", now - 3_600_000)).await;
+        got["items"].as_array_mut().unwrap().retain(|i| i["kind"] == "landing");
+        texts(&got)
     };
-    h.db.run(&format!("UPDATE landing_windows SET closed_ms={}", now - 60_000));
-    assert_eq!(landed().await, [("색인 더하기: 착지 창이 닫혔다. 결과는 보고에 있다".to_string(), true)]);
-    h.update_rec("demo", "t-0001", |r| r.task_clean.merged_main = Some("0123456789".into())).unwrap();
-    assert_eq!(landed().await, [("색인 더하기: main에 들어갔다".to_string(), true)]);
+    let closed = |important| ("색인 더하기: 착지 창이 닫혔다. 결과는 보고에 있다".to_string(), important);
+    h.db.run(&format!("UPDATE landing_windows SET issued_ms={}, closed_ms={}", now - 90_000, now - 60_000));
+    assert_eq!(landed().await, [closed(true)]);
+    // 표준 순서: 병합하고 창을 닫은 뒤 thread를 끝낸다. 끝낼 때 비로소 main에 들어간 것이 적힌다
+    let clean = |r: &mut ThreadRec, status| {
+        r.task_clean.merged_main = Some("0123456789".into());
+        r.status = status;
+    };
+    h.update_rec("demo", "t-0001", |r| clean(r, ThreadStatus::Resolved)).unwrap();
+    h.db.inbox_put(&item("demo", "end", "thread-state", "t-0001", "resolved", "t-0001: 끝냈다")).unwrap();
+    assert_eq!(landed().await, [closed(false), ("색인 더하기: main에 들어갔고 thread를 끝냈다".to_string(), true)]);
+    // 저장소를 지켜보면 올라온 커밋이 먼저 말한다. 끝낸 소식은 되풀이하지 않는다
+    let push =
+        json!({"branch": "main", "owners": ["t-0001"], "change": {"commits": [{"subject": "색인"}]}}).to_string();
+    h.db.flow_insert(&flow("demo", "git_pushed", None, &push)).unwrap();
+    assert_eq!(landed().await, [closed(false), ("app main: 새 커밋이 올라왔다 (색인)".to_string(), true)]);
+    // 후보를 바꾼 것은 소식이 아니다
     h.db.run(&format!(
         "INSERT INTO landing_windows(id,project,thread,repo,candidate,base,issued_by,issued_ms)
          VALUES('w2','demo','t-0001','app','c2','b1','x',{})",
         now - 60_000
     ));
-    assert!(landed().await.is_empty(), "같은 thread의 새 후보로 바뀌었다");
+    assert_eq!(landed().await.len(), 1);
+}
+
+/// 있던 알림을 고쳐 새 번호가 생기지 않는 오류, 멈춘 사이의 소식, 묶은 뒤의 수
+#[tokio::test]
+async fn news_that_ledgers_hide_still_comes() {
+    let l = filled();
+    let h = &l.0;
+    h.db.inbox_put(&item("demo", "w", "thread-state", "t-0001", "message waiting", "t-0001: m1 · 메시지 전달 대기"))
+        .unwrap();
+    let start = ok(&l, "/changes").await["next"].as_str().unwrap().to_string();
+    let mut unknown = flow("demo", "message_unknown", Some("t-0001"), "m1 답이 없다");
+    unknown.evidence = Some("m1".into());
+    h.inbox_from_flow(&unknown);
+    h.db.flow_insert(&unknown).unwrap();
+    for project in ["demo", "other"] {
+        h.db.inbox_put(&item(project, &format!("m-{project}"), "outage", "mac-b", "down", "mac-b 끊김")).unwrap();
+    }
+    h.db.inbox_put(&item("demo", "g", "agy-login", "mid-1", "로그인 필요", "Gemini 로그인 필요")).unwrap();
+    let got = ok(&l, &format!("/changes?after={start}")).await;
+    assert_eq!((&got["important"], texts(&got).len()), (&json!(3), 3), "{got}");
+    assert!(texts(&got).contains(&("색인 더하기: 보낸 말이 전달됐는지 확인하지 못했다".to_string(), true)));
+
+    // 다른 프로젝트가 멈춘 동안 불러도, 다시 켜면 멈추기 전의 소식이 온다
+    h.db.set_meta("project_status:other", "paused").unwrap();
+    assert_eq!(h.active_projects().len(), 1);
+    let place = ok(&l, &format!("/changes?after={start}")).await["next"].as_str().unwrap().to_string();
+    assert_eq!(ok(&l, &format!("/changes?after={place}")).await["changed"], false);
+    h.db.set_meta("project_status:other", "active").unwrap();
+    assert_eq!(texts(&ok(&l, &format!("/changes?after={place}")).await), [("mac-b 끊김".to_string(), true)]);
+}
+
+/// 알림이 아무리 많고 길어도 가장 새것이 목록과 제 주소에 있다
+#[tokio::test]
+async fn a_crowded_inbox_still_shows_the_newest() {
+    let l = filled();
+    for n in 0..4 {
+        let mut big = item("demo", &format!("b{n}"), "ci", "app", "failed", "CI가 실패했다");
+        big.body = "로그 ".repeat(40_000);
+        l.0.db.inbox_put(&big).unwrap();
+    }
+    let mut last = item("demo", "last", "task", "t-0001", "task needs check", "마지막");
+    last.created_at_ms += 1_000;
+    l.0.db.inbox_put(&last).unwrap();
+    let row = &ok(&l, "/projects/demo/inbox").await["items"][0];
+    assert_eq!(row["summary"], "마지막");
+    ok(&l, &format!("/projects/demo/inbox/{}", row["id"].as_str().unwrap())).await;
 }
 
 /// 지운 보고서는 목록에서 사라지고, 읽던 쪽은 처음부터 읽으라고 한다

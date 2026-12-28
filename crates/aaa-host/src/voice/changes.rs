@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
-use aaa_proto::{FlowEvent, InboxItem};
+use aaa_proto::{FlowEvent, InboxItem, ThreadStatus};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
@@ -90,15 +90,9 @@ fn sort_inbox(kind: &str, event: &str) -> (&'static str, Option<&'static str>) {
         ("thread-state", "report needs user") => ("report", Some("답하거나 볼 보고")),
         ("thread-state", "new report") => ("report", Some("새 보고")),
         ("thread-state", "waiting on you" | "blocked on a prompt") => ("thread", Some("사람을 기다린다")),
-        (
-            "thread-state",
-            "pane closed"
-            | "agent gone"
-            | "thread stalled"
-            | "not launched"
-            | "brief not delivered"
-            | "message not delivered",
-        ) => ("thread", Some("멈췄거나 오류")),
+        ("thread-state", "pane closed" | "agent gone" | "thread stalled" | "not launched" | "brief not delivered") => {
+            ("thread", Some("멈췄거나 오류"))
+        }
         ("thread-state", "thread resumed") => ("thread", Some("다시 움직인다")),
         ("thread-state", "question corrected") => ("question", None),
         ("thread-state", _) => ("thread", None),
@@ -108,6 +102,7 @@ fn sort_inbox(kind: &str, event: &str) -> (&'static str, Option<&'static str>) {
         ("report-copy-failed" | "question-report-rejected", _) => ("report", Some("보고를 받지 못했다")),
         ("task" | "task-followup", "task needs check") => ("task", Some("사람이 확인할 할 일")),
         ("task-start", _) => ("task", Some("시작하지 못했다")),
+        ("session", "restore failed") => ("thread", Some("멈췄거나 오류")),
         ("session", _) => ("machine", Some("작업 세션이 끝났다")),
         ("outage", "recovered") | ("health", "ok") | ("host-health", "recovered") => ("machine", Some("회복")),
         ("outage", "failing") => ("machine", Some("조회가 계속 실패한다")),
@@ -116,7 +111,7 @@ fn sort_inbox(kind: &str, event: &str) -> (&'static str, Option<&'static str>) {
         ("rollout", _) => ("deploy", Some("배포 결과")),
         ("deploy_proposal", _) => ("deploy", None),
         ("account", "회복") => ("account", Some("회복")),
-        ("account", _) => ("account", Some("계정 인증 이상")),
+        ("account" | "agy-login", _) => ("account", Some("계정 인증 이상")),
         ("usage", "usage reset") => ("account", Some("사용량이 다시 찼다")),
         ("usage", _) => ("account", None),
         ("routine-approval", _) | ("automation", "needs approval") => ("automation", Some("사람의 승인이 필요하다")),
@@ -150,8 +145,8 @@ impl Host {
     }
 
     fn news_inbox(&self, i: &InboxItem) -> Option<News> {
-        // 이 둘은 같은 항목에 덧붙어 새 번호가 생기지 않는다. 흐름 사건에서 읽는다
-        if matches!(i.item_kind.as_str(), "ci" | "git") {
+        // 이것들은 있던 항목을 고쳐 새 번호가 생기지 않을 수 있다. 흐름 사건에서 읽는다
+        if matches!(i.item_kind.as_str(), "ci" | "git") || i.event == "message not delivered" {
             return None;
         }
         let (mut kind, mut why) = sort_inbox(&i.item_kind, &i.event);
@@ -178,8 +173,8 @@ impl Host {
             if i.event == "resolved"
                 && let Ok(rec) = self.load(&i.project, t)
                 && rec.task_clean.merged_main.is_some()
-                // 착지 창을 받은 thread는 창이 닫힌 소식이 말한다
-                && !self.db.landing_granted(&i.project, t).unwrap_or(false)
+                // main에 올라온 커밋 소식이 이미 말했다
+                && !self.db.main_pushed(&i.project, t, 0).unwrap_or(false)
             {
                 (kind, why) = ("landing", Some("main에 들어갔다"));
                 text = format!("{}: main에 들어갔고 thread를 끝냈다", rec.title);
@@ -225,6 +220,13 @@ impl Host {
                 let text = format!("{}: 새 thread가 시작했다", title.as_deref().unwrap_or(t));
                 ("thread", None, text, format!("/projects/{p}/threads/{t}"))
             }
+            "message_unknown" => {
+                let t = e.thread.as_deref()?;
+                let title = self.news_title(p, t);
+                extra.insert("title".into(), json!(title));
+                let text = format!("{}: 보낸 말이 전달됐는지 확인하지 못했다", title.as_deref().unwrap_or(t));
+                ("thread", Some("멈췄거나 오류"), text, format!("/projects/{p}/threads/{t}"))
+            }
             "deployment_finished" => {
                 let id = e.evidence.as_deref().filter(|v| !v.is_empty()).unwrap_or(&e.detail);
                 let text = format!("배포 작업이 끝났다: {}", id.get(..8).unwrap_or(id));
@@ -252,14 +254,12 @@ impl Host {
                 let commits = v["change"]["commits"].as_array().map_or(&[][..], Vec::as_slice);
                 let owners: Vec<&str> =
                     v["owners"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-                // 착지 창을 받은 thread의 병합은 창이 닫힌 소식이 말한다
-                let told = !owners.is_empty() && owners.iter().all(|t| self.db.landing_granted(p, t).unwrap_or(false));
                 let main = matches!(branch, "main" | "master");
                 extra.insert("branch".into(), json!(branch));
                 extra.insert("commits".into(), commits.len().into());
                 extra.insert("threads".into(), json!(owners));
                 let (why, what) = match kind {
-                    "git_pushed" => ((main && !told).then_some("main에 들어갔다"), "새 커밋이 올라왔다"),
+                    "git_pushed" => (main.then_some("main에 들어갔다"), "새 커밋이 올라왔다"),
                     "git_forced" => (main.then_some("main을 덮어썼다"), "커밋을 덮어썼다"),
                     "git_deleted" => (main.then_some("main이 지워졌다"), "branch가 지워졌다"),
                     "git_query_recovered" => (Some("회복"), "저장소 조회가 다시 된다"),
@@ -278,22 +278,21 @@ impl Host {
         Some(News { at_ms: e.at_ms, project: p.clone(), kind, why, text, thread: e.thread.clone(), extra, same: None })
     }
 
-    /// 착지 창이 닫힌 것만으로 성공이라고 하지 않는다
+    /// 창이 닫힌 것만으로 성공이라고 하지 않는다. main에 들어간 것은 올라온 커밋이나 끝난 thread의 소식이 말하고,
+    /// 그 소식이 있으면 창이 닫힌 일은 중요하지 않다
     fn news_landing(&self, w: &LandingRow) -> News {
         let rec = self.load(&w.project, &w.thread).ok();
         let title = rec.as_ref().map(|r| r.title.clone());
         let merged = rec.as_ref().and_then(|r| r.task_clean.merged_main.clone());
-        let name = title.as_deref().unwrap_or(&w.thread);
-        let (why, text) = match &merged {
-            Some(_) => ("main에 들어갔다", format!("{name}: main에 들어갔다")),
-            None => ("착지 창이 닫혔다", format!("{name}: 착지 창이 닫혔다. 결과는 보고에 있다")),
-        };
+        let ended = rec.as_ref().is_some_and(|r| r.status == ThreadStatus::Resolved);
+        let told =
+            (merged.is_some() && ended) || self.db.main_pushed(&w.project, &w.thread, w.issued_ms).unwrap_or(false);
         News {
             at_ms: w.closed_ms.unwrap_or_default(),
             project: w.project.clone(),
             kind: "landing",
-            why: Some(why),
-            text,
+            why: (!told).then_some("착지 창이 닫혔다"),
+            text: format!("{}: 착지 창이 닫혔다. 결과는 보고에 있다", title.as_deref().unwrap_or(&w.thread)),
             thread: Some(w.thread.clone()),
             extra: Map::from_iter([
                 ("title".to_string(), json!(title)),
@@ -369,7 +368,9 @@ impl Host {
                 }));
             }
         };
-        cursor.p.retain(|name, _| names.contains(name));
+        // 잠깐 멈춘 프로젝트의 자리는 둔다. 다시 켜면 그 앞의 소식부터 잇는다
+        let kept: HashSet<String> = self.project_directories().into_iter().map(|(name, _)| name).collect();
+        cursor.p.retain(|name, _| kept.contains(name));
         for name in &names {
             let heads = self.db.news_heads(name).map_err(broken)?;
             // 처음 보는 프로젝트, 또는 되돌린 DB라 번호가 줄었으면 시각으로 찾는다
@@ -393,11 +394,11 @@ impl Host {
             return Ok(json!({ "changed": false, "next": cursor.pack() }));
         }
         items.sort_by_key(|n| n.at_ms);
-        let count = items.iter().filter(|n| n.why.is_some()).count();
+        let items = grouped(items);
         Ok(json!({
             "changed": true,
-            "important": count,
-            "items": grouped(items),
+            "important": items.iter().filter(|n| n["important"] == true).count(),
+            "items": items,
             "more": more,
             "next": cursor.pack(),
         }))

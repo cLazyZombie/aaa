@@ -526,11 +526,16 @@ impl Host {
         }
     }
 
-    pub(crate) fn inbox(&self, project: &str, all: bool, peek: bool) -> Result<InboxPage, ErrorBody> {
+    /// 크기로 자르지 않은 항목. 아무것도 봤다고 적지 않는다
+    pub(crate) fn inbox_items(&self, project: &str, all: bool) -> Result<Vec<InboxItem>, ErrorBody> {
         self.project_dir(project)?;
         let mut items = self.db.inbox_list(Some(project), all).map_err(internal)?;
         self.db.inbox_display_ids(&mut items).map_err(internal)?;
-        let mut page = fit_inbox(items, INBOX_REPLY_BYTES);
+        Ok(items)
+    }
+
+    pub(crate) fn inbox(&self, project: &str, all: bool, peek: bool) -> Result<InboxPage, ErrorBody> {
+        let mut page = fit_inbox(self.inbox_items(project, all)?, INBOX_REPLY_BYTES);
         if !peek {
             for i in page.items.iter_mut().filter(|i| !i.done && !i.seen) {
                 i.seen = true;

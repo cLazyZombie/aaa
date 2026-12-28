@@ -78,7 +78,7 @@ async fn served(host: &Arc<Host>, mut parts: Parts) -> Response {
             value["revision"] = revision.into();
             ([(header::ETAG, etag)], Json(value)).into_response()
         }
-        Ok(Answer::File { source, name }) => file(source, &name, &parts).await,
+        Ok(Answer::File { source, name }) => file(*source, &name, &parts).await,
     }
 }
 

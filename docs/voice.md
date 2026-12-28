@@ -67,11 +67,11 @@
 | `/changes` | [새 소식](#새-소식) | `after`·`since_ms`·`important=1`·`limit` |
 | `P/reports` | 보고 목록 | `view=to_user`(기본)·`unseen`·`all`, `thread`, `since_ms` |
 | `P/reports/{r-…·t-…·이름}` | 보고 하나: `say`, 절 목록, 첨부 목록, 판, 답할 질문 수 | |
-| `P/reports/{…}/text` | 보고 글(Markdown) | `section`(절 번호) |
-| `P/reports/{r-…·이름}/files/{경로}` | 첨부 원본. Range를 받는다 | `as=text`면 글을 나눠 준다(4 MiB까지) |
+| `P/reports/{…}/text` | 보고 글(Markdown). 웹 화면으로만 낸 보고는 [읽을 글](#웹-보고의-글)을 뽑는다 | `section`(절 번호) |
+| `P/reports/{r-…·이름}/files/{경로}` | 첨부 원본. Range를 받는다 | `as=text`면 글을 나눠 준다(4 MiB, HTML은 32 MiB까지). `section`도 된다 |
 | `P/uploads/{이름}` | 할 일·질문에 붙인 파일 | `as=text` |
 | `P/threads` | 끝나지 않은 thread. 끝난 것은 `group=resolved` | `group`·`q` |
-| `P/threads/{t-…}` | 목표, 정한 것, 한 것, 단계, 지금 하는 일, 오류, branch | |
+| `P/threads/{t-…}` | 목표, 정한 것, 한 것, 단계, 지금 하는 일, 다음 할 일(`next_steps`), 오류, branch | |
 | `P/tasks` | 할 일과 예약. `start`는 `manual`·`reserved`, `order`는 기다리는 차례, `reason`은 멈춘 까닭 | `start`·`state`·`list`·`q` |
 | `P/tasks/{d-…}`, `P/tasks/{d-…}/log` | 메모와 첨부, 고친 기록 | |
 | `P/tasks/archive` | 끝난 할 일 | `q`·`since_ms` |
@@ -92,6 +92,15 @@
 - 모르는 인자는 400이다. 그 밖의 오류는 404 `not_found`, 409 `ambiguous`·`not_copied`(첨부의 사본이 host에 없다), 416 `bad_range`,
   503 `unavailable`(머신이 끊겼거나 파일을 읽지 못했다)이다.
 
+### 웹 보고의 글
+
+많은 보고는 내용이 `index.html`에만 있다. 이런 보고도 글 보고처럼 읽는다. `say`·`sections`·`/text`에 본문이 나오고 `text_from`이 어느
+첨부에서 뽑았는지 말한다(글 보고면 null). 태그·스타일·스크립트·차례(`nav`)·단추는 빼고 제목은 `##`, 목록은 `-`, 표는 `| 칸 | 칸 |`,
+그림은 설명(`alt`)만 `[그림: …]`으로 남긴다. HTML 첨부의 `as=text`도 같다. 원본은 `files`로 받는다.
+
+- 스크립트가 그리는 표와 그래프, 다른 HTML에 있는 내용은 나오지 않는다.
+- `index.html`이 없으면 하나뿐인 HTML이나 Markdown 첨부를 읽는다. 여럿이면 `/text`는 404이고 첨부를 골라 읽는다.
+
 ### 가리는 것
 
 답은 음성 비서를 거쳐 밖의 서비스로 간다. 모든 글에서 등록한 비밀값, 이메일, 홈 폴더 경로(`~`로 줄인다), 계정 별칭을 가린다. 계정 이름,
@@ -104,6 +113,7 @@
 통화 중에 2분마다 부른다. 답의 `next`를 다음 부름의 `after`에 넣는다. `next` 하나로 모든 프로젝트의 소식을 받는다.
 
 - 바뀐 것이 없으면 `{"changed":false,"next":"…"}`다. `next`는 이때도 새 값으로 바꾼다.
+- 답의 `important`는 이번에 준 중요한 소식의 수다.
 - 소식은 `at_ms`·`projects`·`kind`·`important`·`why`(중요한 까닭)·`text`·`read`(더 읽을 주소)다. 머신·계정의 일이 프로젝트마다
   남은 것은 한 줄로 묶는다. `important=1`이면 중요한 것만 준다.
 - 한 번에 다 담지 못하면 `more`가 true다. 바로 이어 부른다.
@@ -119,7 +129,8 @@ branch의 push.
 - 할 일 글을 고친 것, 예약 순서, 머신 자리 수, 모델과 설정 변경, 자동화의 켜고 끔.
 - CI와 push는 그것을 감시하는 자동화가 켜져 있을 때만 있다.
 - 머신 이상은 그 머신에 끝나지 않은 thread가 있을 때만 남는다. 나머지는 `/overview`의 `trouble`과 `/machines`에 있다.
-- 착지 창이 닫힌 소식은 main에 들어간 것이 확인됐을 때만 그렇게 말한다. 아니면 「착지 창이 닫혔다. 결과는 보고에 있다」다.
+- 착지 창이 닫힌 소식은 「착지 창이 닫혔다. 결과는 보고에 있다」까지만 말한다. main에 들어갔다는 소식은 main에 커밋이 올라온 것을
+  감시 자동화가 봤을 때, 아니면 thread를 끝내며 확인했을 때 온다. 그 소식이 있으면 창이 닫힌 소식은 중요하지 않다.
 - 착지와 coordinator 확인창의 소식은 5초 늦게 나온다.
 
 ## coordinator가 하는 일

@@ -58,16 +58,23 @@ const LIMIT: usize = 20;
 const LIMIT_MAX: usize = 50;
 /// 글로 읽어 주는 첨부의 상한. 더 큰 것은 파일로 받는다
 const TEXT_FILE_MAX: u64 = 4 << 20;
+/// 웹 보고서는 그림을 글자로 품어 클 수 있다. 읽을 글은 그 일부다
+const PAGE_FILE_MAX: u64 = 32 << 20;
 
 pub(crate) enum Answer {
     Json(Value),
     /// 자리 값이 부를 때마다 다른 답(`/changes`): 판 값을 붙이지 않는다
     News(Value),
     File {
-        source: ViewSource,
+        source: Box<ViewSource>,
         name: String,
     },
 }
+
+/// 목록의 (자리로 쓰는 번호, 줄)
+type Rows = Vec<(String, Map<String, Value>)>;
+/// (제공자, 기간)마다 가장 여유 있는 계정의 값
+type Best = BTreeMap<(String, u32), (u32, f64, Option<u64>, u64)>;
 
 /// 부른 주소의 이름 칸과 인자
 #[derive(Debug, Default, Clone)]
@@ -115,6 +122,10 @@ pub(super) fn bad(message: impl Into<String>) -> VoiceError {
 
 fn missing(message: impl Into<String>) -> VoiceError {
     fail(404, "not_found", message)
+}
+
+fn not_copied() -> VoiceError {
+    fail(409, "not_copied", "이 첨부는 host에 사본이 없다(작업한 머신에만 있다)")
 }
 
 fn moved() -> VoiceError {
@@ -178,6 +189,44 @@ fn text_page(ask: &Ask, masked: &str) -> Result<Map<String, Value>, VoiceError> 
     map.insert("bytes".into(), masked.len().into());
     map.insert("next".into(), next.map(|n| format!("{revision}.{n}")).into());
     Ok(map)
+}
+
+/// 가린 글 전체에서 물은 절과 쪽을 준다. 절 목록은 절을 고르기 전 첫 쪽에만 싣는다
+fn read_text(ask: &Ask, masked: &str) -> Result<Map<String, Value>, VoiceError> {
+    let all = sections(masked);
+    let mut out = Map::new();
+    let part = match ask.number("section")? {
+        None => {
+            if ask.get("after").is_none() {
+                out.insert("sections".into(), section_list(&all));
+            }
+            masked
+        }
+        Some(n) => {
+            let s = usize::try_from(n).ok().and_then(|n| all.get(n)).ok_or_else(|| missing("그 절이 없다"))?;
+            out.insert("section".into(), n.into());
+            out.insert("title".into(), json!(s.title));
+            &masked[s.start..s.end]
+        }
+    };
+    out.extend(text_page(ask, part)?);
+    Ok(out)
+}
+
+fn section_list(all: &[super::mask::Section]) -> Value {
+    all.iter().enumerate().map(|(n, s)| json!({ "n": n, "title": s.title, "bytes": s.end - s.start })).collect()
+}
+
+fn is_page(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    path.ends_with(".html") || path.ends_with(".htm")
+}
+
+/// 보고의 읽을 글(가린 것)과 그것이 든 첨부. 글이 따로 있으면 첨부가 아니다
+struct Body {
+    title: Option<String>,
+    text: String,
+    file: Option<String>,
 }
 
 /// 답할 것 하나
@@ -313,6 +362,8 @@ impl Host {
         let id = ask.name("id").to_string();
         let rest = route.strip_prefix("/projects/{project}").unwrap_or(route);
         match rest {
+            "/reports/{id}" => return self.voice_report(&project, &id, &ask).await.map(Answer::Json),
+            "/reports/{id}/text" => return self.voice_report_text(&project, &id, &ask).await.map(Answer::Json),
             "/reports/{id}/files/{*path}" => return self.voice_file(&project, &id, ask).await,
             "/uploads/{id}" => return self.voice_upload(&project, &id, ask).await,
             "/models" => return self.voice_models(&project, &ask).await.map(Answer::Json),
@@ -328,8 +379,6 @@ impl Host {
                 "/overview" => h.voice_overview(&ask)?,
                 "/machines" => h.voice_machines(&ask)?,
                 "/reports" => h.voice_reports(p, &ask)?,
-                "/reports/{id}" => h.voice_report(p, &id, &ask)?,
-                "/reports/{id}/text" => h.voice_report_text(p, &id, &ask)?,
                 "/threads" => h.voice_threads(p, &ask)?,
                 "/threads/{id}" => h.voice_thread(p, &id, &ask)?,
                 "/tasks" => h.voice_tasks(p, &ask)?,
@@ -497,31 +546,91 @@ impl Host {
         Ok((view, name))
     }
 
-    fn voice_report(&self, project: &str, id: &str, ask: &Ask) -> Result<Value, VoiceError> {
+    async fn voice_library_of(
+        self: &Arc<Self>,
+        project: &str,
+        id: &str,
+    ) -> Result<(aaa_proto::LibraryView, String), VoiceError> {
+        let (host, project, id) = (self.clone(), project.to_string(), id.to_string());
+        tokio::task::spawn_blocking(move || host.voice_library(&project, &id)).await.map_err(broken)?
+    }
+
+    /// 보고의 글. Markdown 보고가 없으면 웹 화면(`index.html`, 없으면 하나뿐인 HTML·Markdown)에서 글을 뽑는다
+    async fn voice_body(
+        self: &Arc<Self>,
+        project: &str,
+        view: &aaa_proto::LibraryView,
+        name: &str,
+    ) -> Result<Option<Body>, VoiceError> {
+        if let Some(text) = &view.report {
+            return Ok(Some(Body { title: None, text: self.voice_mask()?.text(text), file: None }));
+        }
+        let readable = |path: &str| is_page(path) || path.to_ascii_lowercase().ends_with(".md");
+        let mut found = view.files.iter().filter(|f| readable(&f.path));
+        let file = match view.files.iter().find(|f| f.path == "index.html") {
+            Some(file) => file,
+            None => match (found.next(), found.next()) {
+                (Some(file), None) => file,
+                _ => return Ok(None),
+            },
+        };
+        if file.on_agent {
+            return Err(not_copied());
+        }
+        // 최신 판을 이름으로 물었어도 방금 본 그 판을 읽는다
+        let id = view.report_id.as_deref().unwrap_or(name);
+        let source = self.library_source(project, id, &file.path).await.map_err(told)?;
+        let (title, text) = self.voice_read_file(source, &file.path).await?;
+        Ok(Some(Body { title, text, file: Some(file.path.clone()) }))
+    }
+
+    async fn voice_report(self: &Arc<Self>, project: &str, id: &str, ask: &Ask) -> Result<Value, VoiceError> {
         ask.only(&[])?;
-        let (view, name) = self.voice_library(project, id)?;
+        let (view, name) = self.voice_library_of(project, id).await?;
         if view.report.is_none() && view.files.is_empty() {
             return Err(missing("아직 회수한 보고가 없다"));
         }
+        let (body, unread) = match self.voice_body(project, &view, &name).await {
+            Ok(body) => (body, "읽을 글이 없다. 내용은 첨부에 있다"),
+            Err(e) if e.code == "not_copied" => (None, "본문의 사본이 host에 없다. 작업한 머신에만 있다"),
+            // 읽을 수 없을 만큼 크거나 글이 아니어도 첨부 목록은 준다
+            Err(e) if e.code == "bad_request" => (None, "본문을 글로 읽지 못했다. 내용은 첨부에 있다"),
+            Err(e) => return Err(e),
+        };
+        let body = body.unwrap_or(Body { title: None, text: String::new(), file: None });
+        let (host, project) = (self.clone(), project.to_string());
+        tokio::task::spawn_blocking(move || host.voice_report_view(&project, view, name, body, unread))
+            .await
+            .map_err(broken)?
+    }
+
+    fn voice_report_view(
+        &self,
+        project: &str,
+        view: aaa_proto::LibraryView,
+        name: String,
+        body: Body,
+        unread: &str,
+    ) -> Result<Value, VoiceError> {
         let latest = view.report_id.is_none() || view.versions.first() == view.report_id.as_ref();
         let listed = self.library_reports(Some(project), false).map_err(told)?;
         let row = listed
             .iter()
             .find(|r| r.name == name || (latest && r.report_id.is_some() && r.report_id == view.report_id))
             .or_else(|| listed.iter().find(|r| view.report_id.as_ref().is_some_and(|id| r.versions.contains(id))));
-        let text = self.voice_mask()?.text(view.report.as_deref().unwrap_or_default());
         let questions = match (&view.from_thread, latest) {
             (Some(t), true) => self.load(project, t).map(|r| open_count(&self.thread_view(&r))).unwrap_or(0),
             _ => 0,
         };
         let named = row.map(|r| r.name.clone()).unwrap_or(name);
-        let title = row.and_then(|r| r.title.clone());
-        let lead = match super::mask::lead(&text) {
-            lead if lead.is_empty() => {
-                format!("「{}」은 웹 화면으로 된 보고다. 내용은 첨부에 있다.", title.as_deref().unwrap_or(&named))
-            }
+        let title = row.and_then(|r| r.title.clone()).or(body.title);
+        let mut say = match super::mask::lead(&body.text) {
+            lead if lead.is_empty() => format!("「{}」 보고다. {unread}.", title.as_deref().unwrap_or(&named)),
             lead => lead,
         };
+        if questions > 0 {
+            say += &format!(" 답할 질문이 {questions}개 있다.");
+        }
         Ok(json!({
             "report_id": view.report_id,
             "name": named,
@@ -532,14 +641,10 @@ impl Host {
             "updated_at_ms": row.filter(|_| latest).map(|r| r.updated_at_ms),
             "to_user": row.is_some_and(|r| r.to_user),
             "unseen": latest && row.is_some_and(|r| r.unseen),
-            "marker": crate::report_mark::marker(&text),
-            "say": match questions {
-                0 => lead,
-                n => format!("{lead} 답할 질문이 {n}개 있다."),
-            },
-            "sections": sections(&text).iter().enumerate().map(|(n, s)| json!({
-                "n": n, "title": s.title, "bytes": s.end - s.start,
-            })).collect::<Vec<_>>(),
+            "marker": crate::report_mark::marker(&body.text),
+            "say": say,
+            "text_from": body.file,
+            "sections": section_list(&sections(&body.text)),
             "questions": questions,
             "files": view.files.iter().map(|f| {
                 let mut row = pick(f, &["path", "kind", "mime", "size"]);
@@ -549,34 +654,21 @@ impl Host {
         }))
     }
 
-    fn voice_report_text(&self, project: &str, id: &str, ask: &Ask) -> Result<Value, VoiceError> {
+    async fn voice_report_text(self: &Arc<Self>, project: &str, id: &str, ask: &Ask) -> Result<Value, VoiceError> {
         ask.only(&["section", "after"])?;
-        let (view, _) = self.voice_library(project, id)?;
-        let text = view
-            .report
-            .ok_or_else(|| missing("이 보고서에는 글이 없다. 첨부(보통 `index.html`)를 `as=text`로 읽는다"))?;
-        let text = self.voice_mask()?.text(&text);
-        let mut out = Map::from_iter([("report_id".to_string(), json!(view.report_id))]);
-        let part = match ask.number("section")? {
-            None => text.as_str(),
-            Some(n) => {
-                let all = sections(&text);
-                let s = usize::try_from(n).ok().and_then(|n| all.get(n)).ok_or_else(|| missing("그 절이 없다"))?;
-                out.insert("section".into(), n.into());
-                out.insert("title".into(), json!(s.title));
-                &text[s.start..s.end]
-            }
-        };
-        out.extend(text_page(ask, part)?);
+        let (view, name) = self.voice_library_of(project, id).await?;
+        let body = self.voice_body(project, &view, &name).await?;
+        let body = body.ok_or_else(|| missing("이 보고서에는 글이 없다. 첨부 목록을 본다"))?;
+        let mut out = read_text(ask, &body.text)?;
+        out.insert("report_id".into(), json!(view.report_id));
+        out.insert("text_from".into(), json!(body.file));
         Ok(Value::Object(out))
     }
 
     async fn voice_file(self: &Arc<Self>, project: &str, id: &str, ask: Ask) -> Result<Answer, VoiceError> {
-        ask.only(&["as", "after"])?;
+        ask.only(&["as", "section", "after"])?;
         let path = ask.name("path").to_string();
-        let (host, p, asked) = (self.clone(), project.to_string(), id.to_string());
-        let (view, name) =
-            tokio::task::spawn_blocking(move || host.voice_library(&p, &asked)).await.map_err(broken)??;
+        let (view, name) = self.voice_library_of(project, id).await?;
         if name.starts_with("t-") {
             // 최신 판은 읽는 동안 바뀔 수 있다
             return Err(bad(format!(
@@ -586,30 +678,42 @@ impl Host {
         }
         let file = view.files.iter().find(|f| f.path == path).ok_or_else(|| missing("첨부 목록에 없는 경로다"))?;
         if file.on_agent {
-            return Err(fail(409, "not_copied", "이 첨부는 host에 사본이 없다(작업한 머신에만 있다)"));
+            return Err(not_copied());
         }
         let source = self.library_source(project, &name, &path).await.map_err(told)?;
         self.voice_bytes(source, path, &ask).await
     }
 
     async fn voice_upload(self: &Arc<Self>, project: &str, id: &str, ask: Ask) -> Result<Answer, VoiceError> {
-        ask.only(&["as", "after"])?;
+        ask.only(&["as", "section", "after"])?;
         let path = self.task_file_path(project, id).map_err(told)?;
         let source = crate::library::local_source(&path).map_err(|_| missing("첨부가 없다"))?;
         self.voice_bytes(source, id.to_string(), &ask).await
     }
 
     /// 파일을 그대로 주거나(`as` 없음), 글로 나눠 준다(`as=text`). 글은 가리고, 그대로 주는 bytes는 원본이다
-    async fn voice_bytes(&self, source: ViewSource, name: String, ask: &Ask) -> Result<Answer, VoiceError> {
-        use futures_util::StreamExt;
+    async fn voice_bytes(self: &Arc<Self>, source: ViewSource, name: String, ask: &Ask) -> Result<Answer, VoiceError> {
         if ask.one_of("as", &["text"])?.is_none() {
-            if ask.get("after").is_some() {
-                return Err(bad("`after`는 `as=text`와 함께 쓴다. 파일은 Range 머리로 나눠 받는다"));
+            if ask.get("after").or(ask.get("section")).is_some() {
+                return Err(bad("`after`와 `section`은 `as=text`와 함께 쓴다. 파일은 Range 머리로 나눠 받는다"));
             }
-            return Ok(Answer::File { source, name });
+            return Ok(Answer::File { source: Box::new(source), name });
         }
-        let size = source.size();
-        if size > TEXT_FILE_MAX {
+        let (_, text) = self.voice_read_file(source, &name).await?;
+        let mut out = read_text(ask, &text)?;
+        out.insert("path".into(), json!(name));
+        Ok(Answer::Json(Value::Object(out)))
+    }
+
+    /// (HTML의 제목, 가린 글). HTML은 태그·스타일·스크립트를 뺀다. 태그로 끊긴 이메일도 이어진 뒤에 가린다
+    async fn voice_read_file(
+        self: &Arc<Self>,
+        source: ViewSource,
+        name: &str,
+    ) -> Result<(Option<String>, String), VoiceError> {
+        use futures_util::StreamExt;
+        let (size, page) = (source.size(), is_page(name));
+        if size > if page { PAGE_FILE_MAX } else { TEXT_FILE_MAX } {
             return Err(bad(format!("글로 읽어 주기에는 크다({size}바이트). `as=text` 없이 파일로 받는다")));
         }
         let mut stream = source.open(0, size).await.map_err(told)?;
@@ -617,10 +721,15 @@ impl Host {
         while let Some(chunk) = stream.next().await {
             data.extend(chunk.map_err(|e| fail(503, "unavailable", format!("파일을 읽지 못했다: {e}")))?);
         }
-        let text = String::from_utf8(data).map_err(|_| bad("글 파일이 아니다. `as=text` 없이 파일로 받는다"))?;
-        let mut out = Map::from_iter([("path".to_string(), json!(name))]);
-        out.extend(text_page(ask, &self.voice_mask()?.text(&text))?);
-        Ok(Answer::Json(Value::Object(out)))
+        let host = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let text = String::from_utf8(data).map_err(|_| bad("글 파일이 아니다. `as=text` 없이 파일로 받는다"))?;
+            let mask = host.voice_mask()?;
+            let (title, text) = if page { super::page::read(&text) } else { (None, text) };
+            Ok((title.map(|t| mask.text(&t)), mask.text(&text)))
+        })
+        .await
+        .map_err(broken)?
     }
 
     // ───────────── thread ─────────────
@@ -673,7 +782,9 @@ impl Host {
         let s = self.thread_summary(project, &id).map_err(told)?;
         let mut out = thread_row(&t);
         out.extend(pick(&t, &["branch", "work_dir", "thread_kind", "brief", "report_attention", "auto_mode", "holds"]));
-        out.extend(pick(&t, &["next", "error", "warnings", "speed"]));
+        out.extend(pick(&t, &["error", "warnings", "speed"]));
+        // `next`는 어느 답에서나 이어 읽을 자리다
+        out.insert("next_steps".into(), json!(t.next));
         if let Some(repo) = &t.repo {
             out.insert("repo_path".into(), json!(repo));
         }
@@ -710,7 +821,7 @@ impl Host {
             say += " 사용량 한도를 기다린다.";
         }
         if let Some(e) = &t.error {
-            say += &format!(" 오류: {}", super::mask::lead(e));
+            say += &format!(" 오류: {}", super::mask::lead(&self.voice_mask()?.text(e)));
         }
         out.insert("say".into(), say.into());
         Ok(Value::Object(out))
@@ -719,7 +830,7 @@ impl Host {
     // ───────────── 할 일 ─────────────
 
     /// 끝나지 않은 할 일의 (번호, 줄)과 묶음별 수. 예약이 앞에 순서대로 온다
-    fn voice_task_rows(&self, project: &str) -> Result<(Vec<(String, Map<String, Value>)>, Value), VoiceError> {
+    fn voice_task_rows(&self, project: &str) -> Result<(Rows, Value), VoiceError> {
         let board = self.task_board_read(project).map_err(told)?;
         let live: HashMap<&str, &aaa_proto::TaskReservation> = board
             .queue
@@ -983,7 +1094,7 @@ impl Host {
 
     /// 제공자·기간마다 가장 여유 있는 계정의 남은 비율. 계정 이름은 싣지 않는다
     fn voice_quota(&self) -> Result<Vec<Value>, VoiceError> {
-        let mut best: BTreeMap<(String, u32), (u32, f64, Option<u64>, u64)> = BTreeMap::new();
+        let mut best = Best::new();
         for account in self.quota_saved().map_err(told)? {
             for w in account.windows.iter().filter(|w| w.window.scope.is_none() && w.problem.is_none()) {
                 let Some(mins) = w.window.duration_mins else { continue };
@@ -1140,12 +1251,13 @@ impl Host {
                 limit: Some(ask.limit()? as u32),
             })
             .map_err(told)?;
+        let mask = self.voice_mask()?;
         let items: Vec<Value> = found
             .hits
             .iter()
             .map(|h| {
                 let mut row = pick(h, &["key", "kind", "id", "title", "at_ms", "report_id"]);
-                row.insert("excerpt".into(), whole_words(&h.excerpt).into());
+                row.insert("excerpt".into(), whole_words(&mask.text(&h.excerpt)).into());
                 Value::Object(row)
             })
             .collect();
@@ -1288,7 +1400,7 @@ impl Host {
     fn voice_inbox(&self, project: &str, ask: &Ask) -> Result<Value, VoiceError> {
         ask.only(&["all", "limit", "after"])?;
         let all = ask.one_of("all", &["1"])?.is_some();
-        let mut items = self.inbox(project, all, true).map_err(told)?.items;
+        let mut items = self.inbox_items(project, all).map_err(told)?;
         items.sort_by_key(|i| std::cmp::Reverse(i.created_at_ms));
         let items = items.iter().map(|i| (i.display_id().to_string(), Value::Object(inbox_row(i)))).collect();
         Ok(Value::Object(page(ask, items)?))
@@ -1296,7 +1408,7 @@ impl Host {
 
     fn voice_inbox_item(&self, project: &str, id: &str, ask: &Ask) -> Result<Value, VoiceError> {
         ask.only(&["after"])?;
-        let items = self.inbox(project, true, true).map_err(told)?.items;
+        let items = self.inbox_items(project, true).map_err(told)?;
         let item =
             items.iter().find(|i| i.display_id() == id).ok_or_else(|| missing(format!("그 알림이 없다: {id}")))?;
         let mut out = inbox_row(item);
@@ -1338,12 +1450,12 @@ impl Host {
     }
 }
 
-/// 알림 한 줄. 계정 알림의 대상은 별칭이라 싣지 않는다
+/// 알림 한 줄. 대상이 계정 별칭이나 안에서 쓰는 머신 번호인 것은 싣지 않는다
 fn inbox_row(i: &aaa_proto::InboxItem) -> Map<String, Value> {
     let mut row = pick(i, &["event", "summary", "seen", "done", "created_at_ms", "done_at_ms"]);
     row.insert("id".into(), json!(i.display_id()));
     row.insert("kind".into(), json!(i.item_kind));
-    if i.item_kind != "account" {
+    if !matches!(i.item_kind.as_str(), "account" | "agy-login") {
         row.insert("subject".into(), json!(i.subject));
     }
     row

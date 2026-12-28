@@ -2,7 +2,7 @@
 use super::*;
 
 /// 흐름 사건에서 소식이 되는 것. 나머지는 알림함 항목이 같은 일을 이미 말한다
-const FLOW_NEWS: &str = "(kind IN ('thread_started','deployment_finished')
+const FLOW_NEWS: &str = "(kind IN ('thread_started','deployment_finished','message_unknown')
       OR (thread IS NULL AND (kind LIKE 'ci\\_%' ESCAPE '\\' OR kind LIKE 'git\\_%' ESCAPE '\\')
           AND kind NOT LIKE '%\\_query\\_failing' ESCAPE '\\'))";
 
@@ -29,17 +29,20 @@ impl Db {
         Ok((flow as u64, inbox as u64))
     }
 
-    /// 그 시각까지의 끝 번호. 자리 값에 없던 프로젝트를 처음 볼 때 쓴다
+    /// 그 시각 뒤 첫 기록의 바로 앞 번호. 자리 값에 없던 프로젝트를 처음 볼 때 쓴다. 늦게 저장된 이른 시각의 기록이
+    /// 뒤 번호를 받을 수 있어 「그 시각까지의 끝 번호」로는 빠뜨린다
     pub(crate) fn news_marks_at(&self, project: &str, at_ms: u64) -> Result<(u64, u64)> {
         let c = self.conn.lock().unwrap();
         let flow: i64 = c.query_row(
-            "SELECT COALESCE(MAX(seq),0) FROM flow_events WHERE project=?1 AND at_ms<=?2",
+            "SELECT COALESCE((SELECT MIN(seq)-1 FROM flow_events WHERE project=?1 AND at_ms>?2),
+                             (SELECT MAX(seq) FROM flow_events WHERE project=?1), 0)",
             params![project, at_ms as i64],
             |r| r.get(0),
         )?;
         let inbox: i64 = c.query_row(
-            "SELECT COALESCE(MAX(n.number),0) FROM inbox_ids n JOIN inbox i ON i.id=n.item_id
-             WHERE n.project=?1 AND i.created_at<=?2",
+            "SELECT COALESCE((SELECT MIN(n.number)-1 FROM inbox_ids n JOIN inbox i ON i.id=n.item_id
+                              WHERE n.project=?1 AND i.created_at>?2),
+                             (SELECT MAX(number) FROM inbox_ids WHERE project=?1), 0)",
             params![project, at_ms as i64],
             |r| r.get(0),
         )?;
@@ -133,10 +136,15 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    pub(crate) fn landing_granted(&self, project: &str, thread: &str) -> Result<bool> {
+    /// `since`부터 그 thread의 커밋이 main에 올라온 소식이 있나
+    pub(crate) fn main_pushed(&self, project: &str, thread: &str, since: u64) -> Result<bool> {
         let c = self.conn.lock().unwrap();
-        let mut st = c.prepare("SELECT 1 FROM landing_windows WHERE project=?1 AND thread=?2 LIMIT 1")?;
-        Ok(st.exists([project, thread])?)
+        let mut st = c.prepare(
+            "SELECT 1 FROM flow_events WHERE project=?1 AND at_ms>=?2 AND kind='git_pushed' AND thread IS NULL
+               AND (instr(detail,'\"branch\":\"main\"')>0 OR instr(detail,'\"branch\":\"master\"')>0)
+               AND instr(detail,?3)>0 LIMIT 1",
+        )?;
+        Ok(st.exists(params![project, since as i64, format!("\"{thread}\"")])?)
     }
 }
 

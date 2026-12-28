@@ -13,6 +13,9 @@ static EMAIL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"([A-Za-z0-9._%+-]+)@(?:[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}|[A-Za-z][A-Za-z0-9.-]*…?\s*$)")
         .unwrap()
 });
+/// 이름 끝에 `@2x` 같은 배율이 붙은 그림 파일은 메일이 아니다
+static SCALED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)@[1-9]x(\.[a-z0-9-]+)*\.(png|jpe?g|webp|gif|avif|svg)$").unwrap());
 /// macOS·Linux·Windows의 홈 폴더. JSON 글 안의 `\\`와 harness 기록 폴더의 `-Users-이름-` 꼴도 본다
 static HOME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -33,7 +36,13 @@ impl Mask {
         names.sort_by_key(|n| std::cmp::Reverse(n.len()));
         let names = names.iter().map(|n| regex::escape(n)).collect::<Vec<_>>().join("|");
         let accounts = (!names.is_empty())
-            .then(|| Regex::new(&format!(r"(계정|account(?: [a-z]+)?)(?: |: )(?:{names})([^A-Za-z0-9_-]|$)")).ok())
+            .then(|| {
+                // 뒤엣것은 배정하지 못한 까닭 「계정 배정 대기 · 별칭: 까닭; 별칭: 까닭」이다
+                Regex::new(&format!(
+                    r"(계정|account(?: [a-z]+)?)(?: |: )(?:{names})([^A-Za-z0-9_-]|$)|([·;] )(?:{names})(: )"
+                ))
+                .ok()
+            })
             .flatten();
         Self { accounts }
     }
@@ -58,17 +67,23 @@ impl Mask {
         });
         let value = EMAIL.replace_all(&value, |c: &Captures| {
             // 저장소 주소의 `git@`은 사람의 메일이 아니다
-            if &c[1] == "git" { c[0].to_string() } else { "(이메일 가림)".to_string() }
+            let kept = &c[1] == "git" || SCALED.is_match(&c[0]);
+            if kept { c[0].to_string() } else { "(이메일 가림)".to_string() }
         });
         match &self.accounts {
-            Some(names) => names.replace_all(&value, "$1$2").into_owned(),
+            Some(names) => names
+                .replace_all(&value, |c: &Captures| match c.get(3) {
+                    Some(before) => format!("{}계정: ", before.as_str()),
+                    None => format!("{}{}", &c[1], &c[2]),
+                })
+                .into_owned(),
             None => value.into_owned(),
         }
     }
 
-    /// 나가는 답. `next`는 그대로 되돌려 받을 자리 값이라 건드리지 않는다
+    /// 나가는 답. 글 하나인 `next`는 그대로 되돌려 받을 자리 값이라 건드리지 않는다
     pub(crate) fn answer(&self, value: &mut Value) {
-        let next = value.get_mut("next").map(Value::take);
+        let next = value.get_mut("next").filter(|v| v.is_string()).map(Value::take);
         self.all(value);
         if let Some(next) = next {
             value["next"] = next;
@@ -144,19 +159,22 @@ pub(super) fn sections(text: &str) -> Vec<Section> {
     out
 }
 
-/// 소리로 읽을 첫 단락. 표지·제목·강조·링크 주소를 뗀다
+/// 소리로 읽을 첫 단락. 표지·강조·링크 주소를 뗀다. 제목과 표는 건너뛰고, 단락이 없으면 첫 제목이다
 pub(super) fn lead(text: &str) -> String {
     static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!?\[([^\]]*)\]\([^)]*\)").unwrap());
-    let mut out = String::new();
-    for line in text.trim_start_matches('\u{feff}').trim_start().lines() {
+    let (mut out, mut heading) = (String::new(), String::new());
+    for line in text.trim_start_matches('\u{feff}').lines() {
         let line = line.trim();
-        if line.is_empty() || (line.starts_with('#') && !out.is_empty()) {
-            if out.is_empty() {
-                continue;
+        if line.is_empty() || line.starts_with(['#', '|']) || line.starts_with("```") {
+            if !out.is_empty() {
+                break;
             }
-            break;
+            if heading.is_empty() && line.starts_with('#') {
+                heading = line.trim_start_matches(['#', ' ']).into();
+            }
+            continue;
         }
-        let line = line.trim_start_matches('#').trim_start_matches(['-', '*', '>', ' ']);
+        let line = line.trim_start_matches(['-', '*', '>', ' ']);
         let line = if out.is_empty() && line.starts_with('[') {
             line.split_once(']').filter(|(_, rest)| !rest.starts_with('(')).map_or(line, |(_, rest)| rest.trim())
         } else {
@@ -169,6 +187,9 @@ pub(super) fn lead(text: &str) -> String {
             out.push(' ');
         }
         out.push_str(&LINK.replace_all(line, "$1").replace(['`', '*'], ""));
+    }
+    if out.is_empty() {
+        out = heading;
     }
     if out.chars().count() > 400 {
         out = out.chars().take(400).collect::<String>() + "…";
@@ -187,6 +208,8 @@ mod tests {
             ("보낸 사람 jane.doe+x@mail.example.com으로", "보낸 사람 (이메일 가림)으로"),
             ("git@github.com:o/r.git", "git@github.com:o/r.git"),
             ("npm i playwright@1.64.1", "npm i playwright@1.64.1"),
+            (concat!("img/icon@", "2x.png"), concat!("img/icon@", "2x.png")),
+            ("a@2x.png.example.com", "(이메일 가림)"),
             ("/Users/me/work/a.rs:10", "~/work/a.rs:10"),
             ("(/home/me/x) `/Users/u/`", "(~/x) `~/`"),
             ("/data/Users/me/y", "/data~/y"),
@@ -210,6 +233,10 @@ mod tests {
             "계정(claude) 끊김. `aaa account login --harness claude`. work는 일이다"
         );
         assert_eq!(mask.text("계정 workspace"), "계정 workspace");
+        assert_eq!(
+            mask.text("계정 배정 대기 · work: 사용 한도 도달; work-2: 인증 끊김"),
+            "계정 배정 대기 · 계정: 사용 한도 도달; 계정: 인증 끊김"
+        );
     }
 
     #[test]
@@ -235,6 +262,7 @@ mod tests {
         let titles: Vec<_> = sections(report).into_iter().map(|s| s.title).collect();
         assert_eq!(titles, ["결론", "Report", "Next"]);
         assert_eq!(lead(report), "색인을 더했다. 표를 본다. 둘째 줄.");
-        assert_eq!(lead("# 제목\n\n본문"), "제목");
+        assert_eq!(lead("# 제목\n\n| 표 |\n\n본문"), "본문");
+        assert_eq!(lead("# 제목\n"), "제목");
     }
 }
