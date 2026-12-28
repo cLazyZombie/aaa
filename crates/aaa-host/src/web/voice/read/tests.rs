@@ -96,7 +96,8 @@ fn filled() -> Lab {
     rec.questions = aaa_proto::report_questions(REPORT);
     h.save(&mut rec);
     thread(h, "t-0002", "끝난 일", ThreadStatus::Resolved);
-    let target = LandingTarget { project: "demo", thread: "t-0001", repo: HOME, candidate: "c1", base: "b1" };
+    let repo = format!("{HOME}/app");
+    let target = LandingTarget { project: "demo", thread: "t-0001", repo: &repo, candidate: "c1", base: "b1" };
     h.db.grant_landing_window(&target, "device:leak").unwrap();
 
     let source = l.1.join("source");
@@ -601,9 +602,18 @@ async fn landing_on_main_is_said_once_and_only_when_known() {
     h.update_rec("demo", "t-0001", |r| clean(r, ThreadStatus::Resolved)).unwrap();
     h.db.inbox_put(&item("demo", "end", "thread-state", "t-0001", "resolved", "t-0001: 끝냈다")).unwrap();
     assert_eq!(landed().await, [closed(false), ("색인 더하기: main에 들어갔고 thread를 끝냈다".to_string(), true)]);
-    // 저장소를 지켜보면 올라온 커밋이 먼저 말한다. 끝낸 소식은 되풀이하지 않는다
+    // 이 창보다 앞선 push와 다른 저장소의 push는 이 착지를 말한 것이 아니다
     let push =
         json!({"branch": "main", "owners": ["t-0001"], "change": {"commits": [{"subject": "색인"}]}}).to_string();
+    let mut other = flow("demo", "git_pushed", None, &push);
+    other.at_ms = now - 3_700_000;
+    h.db.flow_insert(&other).unwrap();
+    (other.at_ms, other.repo) = (now, Some("o/elsewhere".into()));
+    h.db.flow_insert(&other).unwrap();
+    let ended = ("색인 더하기: main에 들어갔고 thread를 끝냈다".to_string(), true);
+    assert!(landed().await.contains(&ended));
+    h.db.run("DELETE FROM flow_events WHERE kind='git_pushed'");
+    // 저장소를 지켜보면 올라온 커밋이 먼저 말한다. 끝낸 소식은 되풀이하지 않는다
     h.db.flow_insert(&flow("demo", "git_pushed", None, &push)).unwrap();
     assert_eq!(landed().await, [closed(false), ("app main: 새 커밋이 올라왔다 (색인)".to_string(), true)]);
     // 후보를 바꾼 것은 소식이 아니다
@@ -634,6 +644,17 @@ async fn news_that_ledgers_hide_still_comes() {
     let got = ok(&l, &format!("/changes?after={start}")).await;
     assert_eq!((&got["important"], texts(&got).len()), (&json!(3), 3), "{got}");
     assert!(texts(&got).contains(&("색인 더하기: 보낸 말이 전달됐는지 확인하지 못했다".to_string(), true)));
+
+    // 뒤늦게 전달이 확인되면 오류로 말하지 않고 고쳐 말한다
+    h.db.run(
+        "INSERT INTO messages(id,project,thread,state,data,created_at) VALUES('m1','demo','t-0001','accepted','{}',1)",
+    );
+    let mut late = unknown.clone();
+    late.kind = "message_accepted_late".into();
+    h.db.flow_insert(&late).unwrap();
+    let got = texts(&ok(&l, &format!("/changes?after={start}")).await);
+    assert!(got.contains(&("색인 더하기: 보낸 말이 늦게 전달됐다".to_string(), true)), "{got:?}");
+    assert!(got.contains(&("색인 더하기: 보낸 말이 전달됐는지 바로는 확인하지 못했다".to_string(), false)), "{got:?}");
 
     // 다른 프로젝트가 멈춘 동안 불러도, 다시 켜면 멈추기 전의 소식이 온다
     h.db.set_meta("project_status:other", "paused").unwrap();

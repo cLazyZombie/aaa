@@ -33,7 +33,19 @@ const BLOCK: &[&str] = &[
     "tbody",
     "tfoot",
     "thead",
+    "caption",
+    "dialog",
+    "hgroup",
+    "legend",
+    "menu",
+    "optgroup",
+    "search",
 ];
+
+/// 이 안의 글은 태그가 아니다. 제 닫는 태그만 끝이고 `/>`로 닫히지 않는다
+const RAW: &[&str] = &["script", "style", "textarea", "title"];
+/// 들여쓰기로 보이는 목록 깊이. 닫지 않은 목록이 이어지면 깊이만큼 글이 불어난다
+const DEEP: usize = 8;
 
 struct Tag<'a> {
     name: String,
@@ -42,29 +54,100 @@ struct Tag<'a> {
     end: usize,
 }
 
-/// `at`의 `<`에서 시작하는 태그. 글 속의 부등호면 None. 따옴표 안의 `>`는 끝이 아니다
-fn tag(html: &str, at: usize) -> Option<Tag<'_>> {
-    let rest = &html[at + 1..];
-    let close = rest.starts_with('/');
-    let body = &rest[usize::from(close)..];
-    let len = body.find(|c: char| !c.is_ascii_alphanumeric() && c != '-').unwrap_or(body.len());
-    if !body.starts_with(|c: char| c.is_ascii_alphabetic()) {
-        return None;
+impl Tag<'_> {
+    fn raw(&self) -> bool {
+        RAW.contains(&self.name.as_str())
     }
-    let mut quote = None;
-    for (i, c) in body[len..].char_indices() {
-        match (quote, c) {
-            (None, '>') => {
-                let start = at + 1 + usize::from(close);
-                let attrs = &body[len..len + i];
-                return Some(Tag { name: body[..len].to_ascii_lowercase(), close, attrs, end: start + len + i + 1 });
-            }
-            (None, '"' | '\'') => quote = Some(c),
-            (Some(q), c) if q == c => quote = None,
-            _ => {}
+
+    /// 여는 태그이고 그 안에 내용이 있다
+    fn opens(&self) -> bool {
+        !self.close && (self.raw() || !self.attrs.ends_with('/'))
+    }
+}
+
+struct Page<'a> {
+    html: &'a str,
+    /// 끝까지 훑고도 태그의 끝을 못 찾은 수. 많으면 따옴표를 보지 않는다: 깨진 태그가 많아도 훑는 양이 글 크기에 비례한다
+    misses: u32,
+    /// 마지막 `>`. 이 뒤에는 태그가 없다
+    last: usize,
+}
+
+impl<'a> Page<'a> {
+    fn new(html: &'a str) -> Self {
+        Page { html, misses: 0, last: html.rfind('>').unwrap_or(0) }
+    }
+
+    /// `at`의 `<`에서 시작하는 태그. 글 속의 부등호면 None. 따옴표로 싼 값 속의 `>`는 끝이 아니다
+    fn tag(&mut self, at: usize) -> Option<Tag<'a>> {
+        let rest = &self.html[at + 1..];
+        let close = rest.starts_with('/');
+        let start = at + 1 + usize::from(close);
+        let body = &self.html[start..];
+        if at > self.last || !body.starts_with(|c: char| c.is_ascii_alphabetic()) {
+            return None;
         }
+        let len = body.find(|c: char| !c.is_ascii_alphanumeric() && c != '-')?;
+        let mut end = None;
+        if self.misses < 32 {
+            // 따옴표는 `=` 바로 뒤에서만 값을 연다
+            let (mut quote, mut value) = (None, false);
+            for (i, c) in body.bytes().enumerate().skip(len) {
+                match (quote, c) {
+                    (Some(q), c) => {
+                        if q == c {
+                            quote = None;
+                        }
+                    }
+                    (None, b'>') => {
+                        end = Some(i);
+                        break;
+                    }
+                    (None, b'"' | b'\'') if value => (quote, value) = (Some(c), false),
+                    (None, b'=') => value = true,
+                    (None, c) => value &= c.is_ascii_whitespace(),
+                }
+            }
+            self.misses += u32::from(end.is_none());
+        }
+        let end = end.or_else(|| body.find('>'))?;
+        let name = body[..len].to_ascii_lowercase();
+        Some(Tag { name, close, attrs: body.get(len..end).unwrap_or_default(), end: start + end + 1 })
     }
-    None
+
+    /// 여는 태그 뒤 `from`에서 짝이 되는 닫는 태그의 (시작, 끝)
+    fn close(&mut self, name: &str, from: usize) -> Option<(usize, usize)> {
+        let raw = RAW.contains(&name);
+        let (mut at, mut depth) = (from, 1);
+        while let Some(i) = self.html[at..].find(if raw { "</" } else { "<" }) {
+            at += i;
+            if raw {
+                let after = &self.html.as_bytes()[at + 2..];
+                let same = after.get(..name.len()).is_some_and(|n| n.eq_ignore_ascii_case(name.as_bytes()));
+                if same && after.get(name.len()).is_some_and(|c| matches!(c, b'>' | b'/') || c.is_ascii_whitespace()) {
+                    return Some((at, at + self.html[at..].find('>')? + 1));
+                }
+                at += 2;
+                continue;
+            }
+            let Some(t) = self.tag(at) else {
+                at += 1;
+                continue;
+            };
+            at = t.end;
+            if t.name == name && t.close {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((self.html[..at].rfind('<')?, at));
+                }
+            } else if t.raw() && t.opens() {
+                at = self.close(&t.name, at)?.1;
+            } else if t.name == name && t.opens() {
+                depth += 1;
+            }
+        }
+        None
+    }
 }
 
 fn attr(tag: &Tag, name: &str) -> Option<String> {
@@ -81,84 +164,86 @@ fn attr(tag: &Tag, name: &str) -> Option<String> {
     Some(decode(value)).filter(|v| !v.trim().is_empty())
 }
 
-/// 여는 태그 뒤 `from`에서 짝이 되는 닫는 태그의 (시작, 끝)
-fn close(html: &str, name: &str, from: usize) -> Option<(usize, usize)> {
-    let raw = matches!(name, "script" | "style" | "textarea" | "title");
-    let (mut at, mut depth) = (from, 1);
-    while let Some(i) = html[at..].find('<') {
-        at += i;
-        match tag(html, at) {
-            Some(t) if t.name == name && t.close => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some((at, t.end));
-                }
-                at = t.end;
-            }
-            // 스크립트 글 속의 `<`는 태그가 아니다
-            Some(t) if !raw => {
-                depth += usize::from(t.name == name && !t.attrs.ends_with('/'));
-                at = t.end;
-            }
-            _ => at += 1,
-        }
-    }
-    None
-}
-
+/// 문자 참조를 풀고 폭 없는 글자를 뺀다. 남겨 두면 그것으로 끊긴 이메일과 경로가 가림을 지나친다
 fn decode(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(i) = rest.find('&') {
         out.push_str(&rest[..i]);
-        rest = &rest[i..];
-        let end = rest.bytes().take(12).position(|b| b == b';');
-        let found = end.and_then(|end| {
-            let name = &rest[1..end];
-            let code = match name.strip_prefix('#') {
-                Some(n) => match n.strip_prefix(['x', 'X']) {
-                    Some(hex) => u32::from_str_radix(hex, 16).ok()?,
-                    None => n.parse().ok()?,
-                },
-                None => u32::from(match name {
-                    "amp" => '&',
-                    "lt" => '<',
-                    "gt" => '>',
-                    "quot" => '"',
-                    "apos" => '\'',
-                    "nbsp" | "ensp" | "emsp" | "thinsp" => ' ',
-                    "middot" => '·',
-                    "bull" => '•',
-                    "hellip" => '…',
-                    "ndash" => '–',
-                    "mdash" => '—',
-                    "lsquo" => '‘',
-                    "rsquo" => '’',
-                    "ldquo" => '“',
-                    "rdquo" => '”',
-                    "laquo" => '«',
-                    "raquo" => '»',
-                    "larr" => '←',
-                    "rarr" => '→',
-                    "uarr" => '↑',
-                    "darr" => '↓',
-                    "times" => '×',
-                    "deg" => '°',
-                    "plusmn" => '±',
-                    "le" => '≤',
-                    "ge" => '≥',
-                    "ne" => '≠',
-                    "copy" => '©',
-                    _ => return None,
-                }),
-            };
-            Some((char::from_u32(if code == 0xa0 { 0x20 } else { code })?, end + 1))
-        });
-        let (c, len) = found.unwrap_or(('&', 1));
-        out.push(c);
-        rest = &rest[len..];
+        rest = &rest[i + 1..];
+        match entity(rest) {
+            Some((c, len)) => {
+                out.push(c);
+                rest = &rest[len..];
+            }
+            None => out.push('&'),
+        }
     }
-    out + rest
+    out.push_str(rest);
+    out.retain(
+        |c| !matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}' | '\u{feff}'),
+    );
+    out
+}
+
+/// `&` 뒤의 (글자, 길이)
+fn entity(rest: &str) -> Option<(char, usize)> {
+    if let Some(number) = rest.strip_prefix('#') {
+        let hex = number.starts_with(['x', 'X']);
+        let digits = &number[usize::from(hex)..];
+        let radix = if hex { 16 } else { 10 };
+        let len = digits.find(|c: char| !c.is_digit(radix)).unwrap_or(digits.len());
+        let code = u32::from_str_radix(&digits[..len], radix).ok()?;
+        // 번호 참조는 `;`가 없어도 참조다
+        let end = 1 + usize::from(hex) + len;
+        return Some((
+            char::from_u32(if code == 0xa0 { 0x20 } else { code })?,
+            end + usize::from(rest[end..].starts_with(';')),
+        ));
+    }
+    let len = rest.bytes().take(12).position(|b| b == b';')?;
+    let c = match &rest[..len] {
+        "amp" => '&',
+        "lt" => '<',
+        "gt" => '>',
+        "quot" => '"',
+        "apos" => '\'',
+        "nbsp" | "ensp" | "emsp" | "thinsp" | "Tab" | "NewLine" => ' ',
+        "shy" | "zwj" | "zwnj" => '\u{200b}',
+        "commat" => '@',
+        "sol" => '/',
+        "bsol" => '\\',
+        "colon" => ':',
+        "period" => '.',
+        "lowbar" => '_',
+        "plus" => '+',
+        "percnt" => '%',
+        "num" => '#',
+        "middot" => '·',
+        "bull" => '•',
+        "hellip" => '…',
+        "ndash" => '–',
+        "mdash" => '—',
+        "lsquo" => '‘',
+        "rsquo" => '’',
+        "ldquo" => '“',
+        "rdquo" => '”',
+        "laquo" => '«',
+        "raquo" => '»',
+        "larr" => '←',
+        "rarr" => '→',
+        "uarr" => '↑',
+        "darr" => '↓',
+        "times" => '×',
+        "deg" => '°',
+        "plusmn" => '±',
+        "le" => '≤',
+        "ge" => '≥',
+        "ne" => '≠',
+        "copy" => '©',
+        _ => return None,
+    };
+    Some((c, len + 1))
 }
 
 #[derive(Default)]
@@ -170,7 +255,8 @@ struct Writer {
     /// 제목·표 칸 안: 줄을 바꾸지 않는다
     line: bool,
     row: bool,
-    pre: bool,
+    /// 열린 코드 글이 시작한 자리(fence 앞)
+    pre: Option<usize>,
     /// 방금 목록 표시를 썼다. 그 안의 첫 문단은 같은 줄에 쓴다
     mark: bool,
     /// 제목 안의 숫자 배지(`<span>8</span>1단계`)가 끝났다. 화면에는 떨어져 보인다
@@ -204,7 +290,7 @@ impl Writer {
 
     fn text(&mut self, text: &str) {
         let text = decode(text);
-        if self.pre {
+        if self.pre.is_some() {
             if !text.is_empty() {
                 self.word(&text);
             }
@@ -269,7 +355,7 @@ impl Writer {
             }
             ("li", false) => {
                 self.lines(1);
-                let depth = self.lists.len().saturating_sub(1);
+                let depth = self.lists.len().saturating_sub(1).min(DEEP);
                 let mark = match self.lists.last_mut() {
                     Some(Some(n)) => {
                         *n = n.saturating_add(1);
@@ -280,17 +366,27 @@ impl Writer {
                 self.word(&format!("{}{mark} ", if self.line { String::new() } else { "  ".repeat(depth) }));
                 self.mark = !self.line;
             }
-            ("pre", false) if !self.line => {
+            // 표 칸 안의 제목은 줄을 바꾸지 않고 띄운다
+            _ if heading => self.lines(1),
+            ("pre", false) if !self.line && self.pre.is_none() => {
                 self.lines(2);
-                self.word("```\n");
-                self.pre = true;
+                self.word("```");
+                self.pre = Some(self.out.len());
+                self.word("\n");
             }
-            ("pre", true) if self.pre => {
-                self.pre = false;
-                self.word(if self.out.ends_with('\n') { "```" } else { "\n```" });
+            ("pre", true) if self.pre.is_some() => {
+                let start = self.pre.take().unwrap();
+                // 안의 글에 fence가 있으면 더 긴 것으로 싼다
+                let inside = self.out[start..].split(|c| c != '`').map(str::len).max().unwrap_or(0);
+                let more = (inside + 1).saturating_sub(3);
+                self.out.insert_str(start, &"`".repeat(more));
+                if !self.out.ends_with('\n') {
+                    self.word("\n");
+                }
+                self.word(&"`".repeat(3 + more));
                 self.lines(2);
             }
-            ("br", _) if self.pre => self.word("\n"),
+            ("br", _) if self.pre.is_some() => self.word("\n"),
             ("br", _) | ("li", true) => self.lines(1),
             ("p" | "blockquote", _) => self.lines(2),
             ("span", true) if self.line && !self.row => {
@@ -309,7 +405,7 @@ impl Writer {
 
 /// (제목, 글)
 pub(super) fn read(html: &str) -> (Option<String>, String) {
-    let mut w = Writer::default();
+    let (mut w, mut page) = (Writer::default(), Page::new(html));
     let mut title = None;
     let mut open: HashSet<String> = HashSet::new();
     let mut at = 0;
@@ -325,9 +421,9 @@ pub(super) fn read(html: &str) -> (Option<String>, String) {
             at = rest.find("-->").map_or(html.len(), |n| at + n + 3);
         } else if rest.starts_with("<!") || rest.starts_with("<?") {
             at = rest.find('>').map_or(html.len(), |n| at + n + 1);
-        } else if let Some(t) = tag(html, at) {
+        } else if let Some(t) = page.tag(at) {
             at = t.end;
-            let whole = !t.close && !t.attrs.ends_with('/') && (t.name == "title" || SKIP.contains(&t.name.as_str()));
+            let whole = t.opens() && (t.name == "title" || SKIP.contains(&t.name.as_str()));
             if !whole {
                 w.tag(&t);
             } else if !open.contains(&t.name) {
@@ -336,7 +432,7 @@ pub(super) fn read(html: &str) -> (Option<String>, String) {
                 {
                     w.text(&format!(" [그림: {}] ", label.trim()));
                 }
-                match close(html, &t.name, at) {
+                match page.close(&t.name, at) {
                     Some((end, next)) => {
                         if t.name == "title" && title.is_none() {
                             title = Some(decode(&html[at..end]).split_whitespace().collect::<Vec<_>>().join(" "));
@@ -387,8 +483,59 @@ mod tests {
         assert_eq!(read("앞 <b 끝없는").1, "앞 <b 끝없는");
         assert_eq!(read("a<script>b").1, "a");
         assert_eq!(read("</ul></table></pre>글&unknown; &#xffffffff; &").1, "글&unknown; &#xffffffff; &");
+        assert_eq!(read("<script src=https://a.example/b/>let x=1</script><style/>p{}</style>글").1, "글");
+        assert_eq!(read("<nav><script>'</nav>'</script>차례</nav>글").1, "글");
+        assert_eq!(
+            read("<img alt=It's src=x><p>결론</p><p>it's</p><a href=\"x\"\">끝</a>").1,
+            "[그림: It's]\n\n결론\n\nit's\n\n끝"
+        );
+        assert_eq!(
+            read("<table><tr><td><h3>속도</h3>빠름</table><legend>제목</legend>본문").1,
+            "| 속도 빠름 |\n\n제목\n본문"
+        );
         let many = "<nav>글 ".repeat(200_000);
         assert_eq!(read(&many).1.matches('글').count(), 200_000);
         assert!(read(&"<".repeat(300_000)).1.len() >= 300_000);
+    }
+
+    /// 훑는 양과 나오는 글이 원문 크기에 비례한다. 제곱이면 이 크기에서 몇 분이 걸리거나 수십 GB가 된다
+    #[test]
+    fn hostile_pages_cost_only_their_size() {
+        const N: usize = 300_000;
+        for html in [
+            "<ul><li>가".repeat(N),
+            "<b ".repeat(N),
+            "<b a=\"".repeat(N) + ">\"",
+            "<b a='\">".repeat(N),
+            format!("<script>{}</script>", "<a".repeat(N)),
+            format!("<nav>{}", "<script>".repeat(N)),
+            "<pre>```".repeat(N),
+            "<title><textarea><svg>".repeat(N),
+        ] {
+            assert!(read(&html).1.len() <= html.len() * 10 + 100);
+        }
+    }
+
+    /// 화면에 이어 보이는 이메일과 경로는 글에서도 이어진다: 그래야 가림이 알아본다
+    #[test]
+    fn references_cannot_hide_text_from_the_mask() {
+        for html in [
+            "jane&commat;leak.example.com",
+            "jane&#64leak.example.com",
+            "jane&#x0000000040;leak.example.com",
+            "jane&#8203;@leak&shy;.example.com",
+            "ja\u{200b}ne@<b>leak</b>.example.com",
+        ] {
+            assert_eq!(read(html).1, "jane@leak.example.com", "{html}");
+        }
+        assert_eq!(read("&sol;Users&sol;me").1, concat!("/Users", "/me"));
+    }
+
+    #[test]
+    fn a_fence_inside_code_does_not_hide_later_sections() {
+        let text = read("<pre>```\ncode</pre><h2>다음</h2><p>글</p>").1;
+        assert_eq!(text, "````\n```\ncode\n````\n\n## 다음\n\n글");
+        let titles: Vec<_> = super::super::mask::sections(&text).into_iter().map(|s| s.title).collect();
+        assert_eq!(titles, ["결론", "다음"]);
     }
 }

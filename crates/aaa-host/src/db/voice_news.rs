@@ -2,7 +2,7 @@
 use super::*;
 
 /// 흐름 사건에서 소식이 되는 것. 나머지는 알림함 항목이 같은 일을 이미 말한다
-const FLOW_NEWS: &str = "(kind IN ('thread_started','deployment_finished','message_unknown')
+const FLOW_NEWS: &str = "(kind IN ('thread_started','deployment_finished','message_unknown','message_accepted_late')
       OR (thread IS NULL AND (kind LIKE 'ci\\_%' ESCAPE '\\' OR kind LIKE 'git\\_%' ESCAPE '\\')
           AND kind NOT LIKE '%\\_query\\_failing' ESCAPE '\\'))";
 
@@ -136,15 +136,36 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    /// `since`부터 그 thread의 커밋이 main에 올라온 소식이 있나
-    pub(crate) fn main_pushed(&self, project: &str, thread: &str, since: u64) -> Result<bool> {
+    /// `since`부터 그 thread의 커밋이 그 저장소(끝 이름)의 main에 올라온 소식이 있나
+    pub(crate) fn main_pushed(&self, project: &str, thread: &str, repo: &str, since: u64) -> Result<bool> {
         let c = self.conn.lock().unwrap();
         let mut st = c.prepare(
-            "SELECT 1 FROM flow_events WHERE project=?1 AND at_ms>=?2 AND kind='git_pushed' AND thread IS NULL
+            "SELECT repo FROM flow_events WHERE project=?1 AND at_ms>=?2 AND kind='git_pushed' AND thread IS NULL
                AND (instr(detail,'\"branch\":\"main\"')>0 OR instr(detail,'\"branch\":\"master\"')>0)
-               AND instr(detail,?3)>0 LIMIT 1",
+               AND instr(detail,?3)>0",
         )?;
-        Ok(st.exists(params![project, since as i64, format!("\"{thread}\"")])?)
+        let rows = st
+            .query_map(params![project, since as i64, format!("\"{thread}\"")], |r| r.get::<_, Option<String>>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows.iter().flatten().any(|r| crate::brief_text::repo_leaf(r) == repo))
+    }
+
+    /// 그 thread가 마지막으로 받은 착지 창
+    pub(crate) fn landing_last(&self, project: &str, thread: &str) -> Result<Option<LandingRow>> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.query_row(
+            "SELECT project,thread,repo,candidate,base,issued_ms,closed_ms FROM landing_windows
+             WHERE project=?1 AND thread=?2 ORDER BY issued_ms DESC LIMIT 1",
+            [project, thread],
+            Self::landing_from,
+        )
+        .optional()?)
+    }
+
+    pub(crate) fn message_accepted(&self, project: &str, message: &str) -> Result<bool> {
+        let c = self.conn.lock().unwrap();
+        let mut st = c.prepare("SELECT 1 FROM messages WHERE project=?1 AND id=?2 AND state='accepted'")?;
+        Ok(st.exists([project, message])?)
     }
 }
 

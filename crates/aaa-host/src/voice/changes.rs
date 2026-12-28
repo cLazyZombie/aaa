@@ -144,6 +144,23 @@ impl Host {
         self.load(project, thread).ok().map(|r| r.title)
     }
 
+    fn pushed_since(&self, w: &LandingRow) -> bool {
+        let repo = crate::brief_text::repo_leaf(&w.repo);
+        self.db.main_pushed(&w.project, &w.thread, repo, w.issued_ms).unwrap_or(false)
+    }
+
+    /// 마지막 착지(창이 없던 thread면 그 저장소의 push)를 올라온 커밋의 소식이 이미 말했나
+    fn landing_told(&self, rec: &crate::orch::ThreadRec, project: &str, thread: &str) -> bool {
+        match (self.db.landing_last(project, thread), rec.repo.as_deref()) {
+            (Ok(Some(w)), _) => self.pushed_since(&w),
+            (_, Some(repo)) => {
+                let repo = crate::brief_text::repo_leaf(repo);
+                self.db.main_pushed(project, thread, repo, 0).unwrap_or(false)
+            }
+            _ => false,
+        }
+    }
+
     fn news_inbox(&self, i: &InboxItem) -> Option<News> {
         // 이것들은 있던 항목을 고쳐 새 번호가 생기지 않을 수 있다. 흐름 사건에서 읽는다
         if matches!(i.item_kind.as_str(), "ci" | "git") || i.event == "message not delivered" {
@@ -174,7 +191,7 @@ impl Host {
                 && let Ok(rec) = self.load(&i.project, t)
                 && rec.task_clean.merged_main.is_some()
                 // main에 올라온 커밋 소식이 이미 말했다
-                && !self.db.main_pushed(&i.project, t, 0).unwrap_or(false)
+                && !self.landing_told(&rec, &i.project, t)
             {
                 (kind, why) = ("landing", Some("main에 들어갔다"));
                 text = format!("{}: main에 들어갔고 thread를 끝냈다", rec.title);
@@ -220,12 +237,20 @@ impl Host {
                 let text = format!("{}: 새 thread가 시작했다", title.as_deref().unwrap_or(t));
                 ("thread", None, text, format!("/projects/{p}/threads/{t}"))
             }
-            "message_unknown" => {
+            "message_unknown" | "message_accepted_late" => {
                 let t = e.thread.as_deref()?;
+                let late = e.kind == "message_accepted_late";
+                // 나중에 전달이 확인된 것은 오류가 아니다. 확인된 소식이 뒤따른다
+                let settled = e.evidence.as_deref().is_some_and(|id| self.db.message_accepted(p, id).unwrap_or(false));
+                let (why, what) = match (late, settled) {
+                    (true, _) => (Some("회복"), "보낸 말이 늦게 전달됐다"),
+                    (_, true) => (None, "보낸 말이 전달됐는지 바로는 확인하지 못했다"),
+                    _ => (Some("멈췄거나 오류"), "보낸 말이 전달됐는지 확인하지 못했다"),
+                };
                 let title = self.news_title(p, t);
                 extra.insert("title".into(), json!(title));
-                let text = format!("{}: 보낸 말이 전달됐는지 확인하지 못했다", title.as_deref().unwrap_or(t));
-                ("thread", Some("멈췄거나 오류"), text, format!("/projects/{p}/threads/{t}"))
+                let text = format!("{}: {what}", title.as_deref().unwrap_or(t));
+                ("thread", why, text, format!("/projects/{p}/threads/{t}"))
             }
             "deployment_finished" => {
                 let id = e.evidence.as_deref().filter(|v| !v.is_empty()).unwrap_or(&e.detail);
@@ -285,8 +310,7 @@ impl Host {
         let title = rec.as_ref().map(|r| r.title.clone());
         let merged = rec.as_ref().and_then(|r| r.task_clean.merged_main.clone());
         let ended = rec.as_ref().is_some_and(|r| r.status == ThreadStatus::Resolved);
-        let told =
-            (merged.is_some() && ended) || self.db.main_pushed(&w.project, &w.thread, w.issued_ms).unwrap_or(false);
+        let told = (merged.is_some() && ended) || self.pushed_since(w);
         News {
             at_ms: w.closed_ms.unwrap_or_default(),
             project: w.project.clone(),

@@ -39,7 +39,7 @@ impl Mask {
             .then(|| {
                 // 뒤엣것은 배정하지 못한 까닭 「계정 배정 대기 · 별칭: 까닭; 별칭: 까닭」이다
                 Regex::new(&format!(
-                    r"(계정|account(?: [a-z]+)?)(?: |: )(?:{names})([^A-Za-z0-9_-]|$)|([·;] )(?:{names})(: )"
+                    r"(계정|account(?: [a-z]+)?)(?: |: | \| |\n{{1,2}})(?:{names})([^A-Za-z0-9_-]|$)|([·;] )(?:{names})(: )"
                 ))
                 .ok()
             })
@@ -141,10 +141,14 @@ pub(super) fn sections(text: &str) -> Vec<Section> {
     let (mut at, mut fence) = (0, None);
     for line in text.split_inclusive('\n') {
         let trimmed = line.trim_start();
-        let mark = ["```", "~~~"].into_iter().find(|m| trimmed.starts_with(m));
+        let mark = ['`', '~'].into_iter().find_map(|c| {
+            let len = trimmed.len() - trimmed.trim_start_matches(c).len();
+            (len >= 3).then_some((c, len))
+        });
         match (fence, mark) {
             (None, Some(m)) => fence = Some(m),
-            (Some(open), Some(m)) if open == m => fence = None,
+            // 여는 것보다 짧은 fence는 안의 글이다
+            (Some((open, long)), Some((c, len))) if open == c && len >= long => fence = None,
             _ => {}
         }
         if fence.is_none()
@@ -233,6 +237,7 @@ mod tests {
             "계정(claude) 끊김. `aaa account login --harness claude`. work는 일이다"
         );
         assert_eq!(mask.text("계정 workspace"), "계정 workspace");
+        assert_eq!(mask.text("| 계정 | work |\n계정\n\nwork-2"), "| 계정 |\n계정");
         assert_eq!(
             mask.text("계정 배정 대기 · work: 사용 한도 도달; work-2: 인증 끊김"),
             "계정 배정 대기 · 계정: 사용 한도 도달; 계정: 인증 끊김"
