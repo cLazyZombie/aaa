@@ -126,6 +126,19 @@ fn sort_inbox(kind: &str, event: &str) -> (&'static str, Option<&'static str>) {
     }
 }
 
+/// post 알림 「보낸 이 종류: 「번호 제목 aaa:question/…」」에서 읽을 제목과 앞에 붙은 번호
+fn post_title(summary: &str) -> Option<(Vec<String>, String)> {
+    let title = summary.split_once('「')?.1.trim_end_matches('」');
+    let mut ids = Vec::new();
+    let words = title.split_whitespace().filter(|w| !w.starts_with("aaa:question/")).skip_while(|w| {
+        let id = ['r', 'q', 't', 'd'].into_iter().find_map(|p| aaa_proto::canonical_short_id(w, p));
+        ids.extend(id.clone());
+        id.is_some()
+    });
+    let title = words.collect::<Vec<_>>().join(" ");
+    Some((ids, title)).filter(|(_, title)| !title.is_empty())
+}
+
 /// 알림 요약 머리의 `r-0001 q-0002 …`에서 보고 번호를 읽는다
 fn report_of(summary: &str) -> Option<String> {
     summary.split(' ').next().and_then(|w| aaa_proto::canonical_short_id(w, 'r'))
@@ -172,6 +185,17 @@ impl Host {
                 text = format!("{}: main에 들어갔고 thread를 끝냈다", rec.title);
             }
             extra.insert("title".into(), json!(title));
+        } else if i.item_kind == "post"
+            && let Some((ids, title)) = post_title(&i.summary)
+        {
+            text = if kind == "question" { format!("coordinator가 묻는다: {title}") } else { title };
+            if let Some(q) = ids.iter().find(|id| id.starts_with("q-")) {
+                read = format!("/projects/{}/questions/{q}", i.project);
+                extra.insert("question_id".into(), json!(q));
+            } else if let Some(r) = ids.iter().find(|id| id.starts_with("r-")) {
+                read = format!("/projects/{}/reports/{r}", i.project);
+                extra.insert("report_id".into(), json!(r));
+            }
         }
         extra.insert("read".into(), read.into());
         extra.insert("event".into(), json!(i.event));

@@ -2,7 +2,9 @@
 //! 사람 이름·계정·기기 이름이 새는지 보려고 fixture의 비밀은 모두 `leak`을 넣어 짓는다.
 use std::collections::BTreeMap;
 
-use aaa_proto::{BriefState, FlowEvent, InboxItem, LibraryRef, QuestionState, QuestionView, Role, ThreadKind, ThreadStatus};
+use aaa_proto::{
+    BriefState, FlowEvent, InboxItem, LibraryRef, QuestionState, QuestionView, Role, ThreadKind, ThreadStatus,
+};
 use serde_json::{Value, json};
 use sha2::Digest;
 use tower::ServiceExt;
@@ -114,14 +116,18 @@ fn filled() -> Lab {
     std::fs::create_dir_all(dir.join("automations")).unwrap();
     std::fs::write(dir.join("automations/nightly.toml"), "깨진 규칙 = [").unwrap();
 
-    h.db.inbox_put(&item("demo", "i1", "thread-state", "t-0001", "report needs user", &format!("r-0001 {MAIL}"))).unwrap();
+    h.db.inbox_put(&item("demo", "i1", "thread-state", "t-0001", "report needs user", &format!("r-0001 {MAIL}")))
+        .unwrap();
     let account = format!("확인 필요: 계정 {ACCOUNT}(codex) 인증 만료 시각이 지났다");
     h.db.inbox_put(&item("demo", "i2", "account", ACCOUNT, "끊김", &account)).unwrap();
-    h.db.inbox_put(&item("demo", "i3", "post", "coordinator", "post request for user", "coordinator 결정: 「고르기」")).unwrap();
+    h.db.inbox_put(&item("demo", "i3", "post", "coordinator", "post request for user", "coordinator 결정: 「고르기」"))
+        .unwrap();
     h.db.flow_insert(&flow("demo", "ci_failed", None, "0123456789 failed")).unwrap();
     h.save_question(&prompt("q1", &format!("계속할까? {HOME}")));
     std::fs::create_dir_all(dir.join("routines")).unwrap();
-    let rule = format!("+++\non = \"ci\"\nrepo = \"{HOME}/app\"\nbranches = [\"main\"]\nevents = [\"failed\"]\nenabled = true\n+++\n본다\n");
+    let rule = format!(
+        "+++\non = \"ci\"\nrepo = \"{HOME}/app\"\nbranches = [\"main\"]\nevents = [\"failed\"]\nenabled = true\n+++\n본다\n"
+    );
     std::fs::write(dir.join("routines/ci-main.md"), &rule).unwrap();
     let rule = crate::routine::parse("ci-main", &rule).unwrap();
     let crate::routine::Trigger::Ci(c) = &rule.trigger else { panic!("CI 규칙") };
@@ -206,7 +212,8 @@ async fn every(l: &Lab) -> Vec<(&'static str, String)> {
     let task = ok(l, "/projects/demo/tasks").await["items"][0]["short_id"].as_str().unwrap().to_string();
     let question = ok(l, "/projects/demo/questions").await["items"][0]["id"].as_str().unwrap().to_string();
     let inbox = ok(l, "/projects/demo/inbox").await["items"][0]["id"].as_str().unwrap().to_string();
-    let found = ok(l, "/projects/demo/search?q=%EC%83%89%EC%9D%B8").await["items"][0]["key"].as_str().unwrap().to_string();
+    let found =
+        ok(l, "/projects/demo/search?q=%EC%83%89%EC%9D%B8").await["items"][0]["key"].as_str().unwrap().to_string();
     let found: String = found.bytes().map(|b| format!("%{b:02X}")).collect();
     READS
         .iter()
@@ -324,7 +331,9 @@ async fn reads_change_nothing_and_leak_nothing() {
     }
     assert_eq!(before.1, after.1, "프로젝트 파일이 바뀌었다");
     assert!(l.0.view_caps.lock().unwrap().is_empty(), "임시 주소가 남았다");
-    for key in ["account", "args", "link", "base", "files_base", "pane", "cwd", "by", "actor", "issued_by", "user_request"] {
+    for key in
+        ["account", "args", "link", "base", "files_base", "pane", "cwd", "by", "actor", "issued_by", "user_request"]
+    {
         assert!(!seen.contains(key), "내보내지 않는 칸: {key}");
     }
     let row = &ok(&l, "/projects/demo/reports?view=unseen").await["items"][0];
@@ -416,7 +425,10 @@ async fn changes_give_the_current_state_first_then_only_news() {
     assert!(now["open_questions"].as_u64().unwrap() >= 2, "{now}");
     assert!(first["now"]["trouble"].to_string().contains("app main CI 실패"), "{}", first["now"]["trouble"]);
     let ci = ok(&l, "/projects/demo/ci").await;
-    assert_eq!((ci["items"].as_array().unwrap().len(), &ci["items"][0]["runs"][0]["conclusion"]), (1, &json!("failure")));
+    assert_eq!(
+        (ci["items"].as_array().unwrap().len(), &ci["items"][0]["runs"][0]["conclusion"]),
+        (1, &json!("failure"))
+    );
     let next = first["next"].as_str().unwrap().to_string();
     let audits = h.db.audit_actions().len();
     let quiet = ok(&l, &format!("/changes?after={next}")).await;
@@ -449,6 +461,26 @@ async fn changes_give_the_current_state_first_then_only_news() {
     assert_eq!(ok(&l, &format!("/changes?after={next}")).await["changed"], false);
     let important = ok(&l, &format!("/changes?important=1&after={}", first["next"].as_str().unwrap())).await;
     assert_eq!(texts(&important).len(), 2);
+}
+
+/// 소식마다 준 주소가 실제로 열리고, 글에는 기계 표기가 없다
+#[tokio::test]
+async fn every_news_says_where_to_read_more() {
+    let l = filled();
+    let since = aaa_common::util::now_ms() - 3_600_000;
+    let report = "coordinator notice: 「r-0001 새 보고서: 주간」";
+    l.0.db.inbox_put(&item("demo", "p1", "post", "coordinator", "post completed", report)).unwrap();
+    let news = ok(&l, &format!("/changes?since_ms={since}")).await;
+    let items = news["items"].as_array().unwrap();
+    assert!(items.len() >= 6, "{news}");
+    for item in items {
+        let read = item["read"].as_str().unwrap();
+        ok(&l, read).await;
+    }
+    let find = |text: &str| items.iter().find(|i| i["text"] == text).unwrap_or_else(|| panic!("{text}: {news}"));
+    assert_eq!(find("새 보고서: 주간")["read"], "/projects/demo/reports/r-0001");
+    assert_eq!(find("coordinator가 묻는다: 고르기")["important"], true);
+    assert_eq!(find("색인 더하기: 확인이 필요한 새 보고가 왔다")["why"], "답하거나 볼 보고");
 }
 
 /// 자리 값이 오래됐거나 깨졌으면 지금 할 일을 준다. 되돌린 DB와 새 프로젝트에서도 폭주하거나 빠뜨리지 않는다
@@ -521,7 +553,9 @@ async fn a_closed_window_is_a_landing_only_when_main_has_it() {
     assert_eq!((&open["open"][0]["thread"], open["recent"].as_array().unwrap().len()), (&json!("t-0001"), 0));
     let landed = async || {
         let got = ok(&l, &format!("/changes?since_ms={since}")).await;
-        texts(&json!({ "items": got["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "landing").collect::<Vec<_>>() }))
+        texts(
+            &json!({ "items": got["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "landing").collect::<Vec<_>>() }),
+        )
     };
     h.db.run(&format!("UPDATE landing_windows SET closed_ms={}", now - 60_000));
     assert_eq!(landed().await, [("색인 더하기: 착지 창이 닫혔다. 결과는 보고에 있다".to_string(), true)]);

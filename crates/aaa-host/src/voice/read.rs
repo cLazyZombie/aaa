@@ -419,7 +419,7 @@ impl Host {
             .map_err(told)?
             .iter()
             .filter(|r| r.to_user && r.unseen)
-            .map(|r| Value::Object(pick(r, &["report_id", "title", "updated_at_ms", "from_thread"])))
+            .map(|r| Value::Object(pick(r, &["report_id", "name", "title", "updated_at_ms", "from_thread"])))
             .collect();
         let questions = self.voice_open_questions(project)?;
         let (_, tasks) = self.voice_task_rows(project)?;
@@ -514,14 +514,21 @@ impl Host {
             (Some(t), true) => self.load(project, t).map(|r| open_count(&self.thread_view(&r))).unwrap_or(0),
             _ => 0,
         };
-        let lead = super::mask::lead(&text);
+        let named = row.map(|r| r.name.clone()).unwrap_or(name);
+        let title = row.and_then(|r| r.title.clone());
+        let lead = match super::mask::lead(&text) {
+            lead if lead.is_empty() => {
+                format!("「{}」은 웹 화면으로 된 보고다. 내용은 첨부에 있다.", title.as_deref().unwrap_or(&named))
+            }
+            lead => lead,
+        };
         Ok(json!({
             "report_id": view.report_id,
-            "name": name,
+            "name": named,
             "thread": view.from_thread,
             "latest": latest,
             "versions": view.versions,
-            "title": row.and_then(|r| r.title.clone()),
+            "title": title,
             "updated_at_ms": row.filter(|_| latest).map(|r| r.updated_at_ms),
             "to_user": row.is_some_and(|r| r.to_user),
             "unseen": latest && row.is_some_and(|r| r.unseen),
@@ -545,7 +552,9 @@ impl Host {
     fn voice_report_text(&self, project: &str, id: &str, ask: &Ask) -> Result<Value, VoiceError> {
         ask.only(&["section", "after"])?;
         let (view, _) = self.voice_library(project, id)?;
-        let text = view.report.ok_or_else(|| missing("이 보고서에는 글이 없다. 첨부(보통 `index.html`)를 `as=text`로 읽는다"))?;
+        let text = view
+            .report
+            .ok_or_else(|| missing("이 보고서에는 글이 없다. 첨부(보통 `index.html`)를 `as=text`로 읽는다"))?;
         let text = self.voice_mask()?.text(&text);
         let mut out = Map::from_iter([("report_id".to_string(), json!(view.report_id))]);
         let part = match ask.number("section")? {

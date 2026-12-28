@@ -81,7 +81,13 @@ impl Db {
                 Ok((r.get::<_, i64>(0)? as u64, r.get::<_, String>(1)?))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        rows.into_iter().map(|(n, data)| Ok((n, serde_json::from_str(&data)?))).collect()
+        rows.into_iter()
+            .map(|(n, data)| {
+                let mut item: aaa_proto::InboxItem = serde_json::from_str(&data)?;
+                item.short_id = Some(format!("i-{n:04}"));
+                Ok((n, item))
+            })
+            .collect()
     }
 
     fn landing_from(r: &rusqlite::Row) -> rusqlite::Result<LandingRow> {

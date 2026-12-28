@@ -83,6 +83,35 @@ export default async function ({ page }) {
     assert.equal(records().split("열린 일이 뭐야").length - 1, 2, "말 하나와 답 하나");
   });
 
+  await step("조회: 밖의 프로그램이 상태·보고서·첨부·소식을 직접 읽고, 읽어도 안 본 보고로 남는다", async () => {
+    const input = `${root}/week`;
+    fs.mkdirSync(input, { recursive: true });
+    fs.writeFileSync(`${input}/index.html`, "<title>주간 정리</title><p>보낸 사람 jane@example.com</p>");
+    aaa("library", "publish", input, "--project", "demo", "--name", "week", "--to-user");
+    aaa("task", "add", "색인 살펴보기", "--note", "메모");
+    const health = await ask("GET", "/health");
+    assert.deepEqual([health.api, health.features.includes("changes")], [2, true]);
+    const start = await ask("GET", "/changes");
+    assert.deepEqual([start.status, start.reset, start.now.projects[0].unseen_reports], [200, true, 1]);
+    const list = await ask("GET", "/projects/demo/reports?view=unseen");
+    const id = list.items[0].report_id;
+    assert.equal((await ask("GET", `/projects/demo/reports/${id}/files/index.html?as=text`)).text, "<title>주간 정리</title><p>보낸 사람 (이메일 가림)</p>");
+    assert.equal((await ask("GET", "/projects/demo/reports?view=unseen")).items.length, 1, "음성으로 읽어도 안 봄이다");
+    assert.deepEqual((await ask("GET", "/projects/demo/tasks")).items.map((t) => [t.title, t.start, t.state]), [["색인 살펴보기", "manual", "not_started"]]);
+    const quiet = await ask("GET", `/changes?after=${start.next}`);
+    assert.equal(quiet.changed, false);
+    fs.writeFileSync(`${root}/ask.md`, "## Questions\n### 1. 색인을 켤까요?\n- A 켠다 (추천)\n- B 끈다\n");
+    aaa("post", "user", "--request", "--needs-user", "--topic", "index", "--title", "색인을 켤까", "--body-file", `${root}/ask.md`);
+    const news = await ask("GET", `/changes?after=${quiet.next}`);
+    assert.deepEqual(news.items.map((n) => [n.kind, n.important]), [["question", true]]);
+    const [question] = (await ask("GET", "/projects/demo/questions")).items;
+    assert.deepEqual([question.kind, question.text, question.choices.map((c) => c.letter)], ["request", "색인을 켤까요?", ["A", "B"]]);
+    assert.equal(news.items[0].text, "coordinator가 묻는다: 색인을 켤까");
+    assert.equal((await ask("GET", news.items[0].read)).id, question.id, "소식이 가리킨 주소가 열린다");
+    await refused(ask("POST", "/projects/demo/tasks", { body: {} }), 405, "bad_request");
+    await refused(ask("GET", "/overview", { headers: { authorization: "Bearer wrong" } }), 401, "unauthorized");
+  });
+
   await step("바쁠 때: 줄 서고, 두 요청의 답이 섞이지 않는다. 답 표시가 없으면 끝났다고 하지 않는다", async () => {
     const busy = (await send("잡아 둔 일")).request_id;
     await state(busy, "working");
