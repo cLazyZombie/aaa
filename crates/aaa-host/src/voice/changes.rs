@@ -163,7 +163,9 @@ impl Host {
 
     fn news_inbox(&self, i: &InboxItem) -> Option<News> {
         // 이것들은 있던 항목을 고쳐 새 번호가 생기지 않을 수 있다. 흐름 사건에서 읽는다
-        if matches!(i.item_kind.as_str(), "ci" | "git") || i.event == "message not delivered" {
+        if matches!(i.item_kind.as_str(), "ci" | "git")
+            || matches!(i.event.as_str(), "message not delivered" | "message accepted late")
+        {
             return None;
         }
         let (mut kind, mut why) = sort_inbox(&i.item_kind, &i.event);

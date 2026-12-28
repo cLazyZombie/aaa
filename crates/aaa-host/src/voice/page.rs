@@ -317,11 +317,26 @@ impl Writer {
         }
     }
 
+    fn end_pre(&mut self) {
+        let Some(start) = self.pre.take() else { return };
+        // 안의 글에 fence가 있으면 더 긴 것으로 싼다
+        let inside = self.out[start..].split(|c| c != '`').map(str::len).max().unwrap_or(0);
+        let more = (inside + 1).saturating_sub(3);
+        self.out.insert_str(start, &"`".repeat(more));
+        if !self.out.ends_with('\n') {
+            self.word("\n");
+        }
+        self.word(&"`".repeat(3 + more));
+        self.lines(2);
+    }
+
     fn tag(&mut self, t: &Tag) {
         let heading = matches!(t.name.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6");
         match (t.name.as_str(), t.close) {
             // 표 칸 안의 제목은 칸의 글이다
             (_, false) if heading && !self.row => {
+                // 닫지 않은 코드 글이 뒤의 절을 삼키지 않는다
+                self.end_pre();
                 self.line = false;
                 self.lines(2);
                 self.word(&"#".repeat(usize::from(t.name.as_bytes()[1] - b'0')));
@@ -374,18 +389,7 @@ impl Writer {
                 self.pre = Some(self.out.len());
                 self.word("\n");
             }
-            ("pre", true) if self.pre.is_some() => {
-                let start = self.pre.take().unwrap();
-                // 안의 글에 fence가 있으면 더 긴 것으로 싼다
-                let inside = self.out[start..].split(|c| c != '`').map(str::len).max().unwrap_or(0);
-                let more = (inside + 1).saturating_sub(3);
-                self.out.insert_str(start, &"`".repeat(more));
-                if !self.out.ends_with('\n') {
-                    self.word("\n");
-                }
-                self.word(&"`".repeat(3 + more));
-                self.lines(2);
-            }
+            ("pre", true) => self.end_pre(),
             ("br", _) if self.pre.is_some() => self.word("\n"),
             ("br", _) | ("li", true) => self.lines(1),
             ("p" | "blockquote", _) => self.lines(2),
@@ -450,6 +454,7 @@ pub(super) fn read(html: &str) -> (Option<String>, String) {
         }
     }
     w.end_row();
+    w.end_pre();
     (title.filter(|t| !t.is_empty()), w.out)
 }
 
@@ -537,5 +542,6 @@ mod tests {
         assert_eq!(text, "````\n```\ncode\n````\n\n## 다음\n\n글");
         let titles: Vec<_> = super::super::mask::sections(&text).into_iter().map(|s| s.title).collect();
         assert_eq!(titles, ["결론", "다음"]);
+        assert_eq!(read("<pre>code<h2>다음</h2>글<pre>끝").1, "```\ncode\n```\n\n## 다음\n\n글\n\n```\n끝\n```");
     }
 }

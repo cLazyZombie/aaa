@@ -165,6 +165,8 @@ async fn own_landings_skip_but_mixed_and_other_rules_enter_the_durable_queue() {
                 .unwrap()
                 .iter()
                 .filter(|e| e.kind == "git_pushed" && e.thread.is_none())
+                // 음성 소식이 착지와 저장소를 견주는 칸이다
+                .filter(|e| e.repo.as_deref().is_some_and(|r| !crate::brief_text::repo_leaf(r).is_empty()))
                 .count(),
             1,
             "시작을 건너뛰어도 Git 사건 이력은 한 번 남는다"
