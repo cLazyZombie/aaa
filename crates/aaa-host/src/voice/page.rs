@@ -115,38 +115,16 @@ impl<'a> Page<'a> {
         Some(Tag { name, close, attrs: body.get(len..end).unwrap_or_default(), end: start + end + 1 })
     }
 
-    /// 여는 태그 뒤 `from`에서 짝이 되는 닫는 태그의 (시작, 끝)
-    fn close(&mut self, name: &str, from: usize) -> Option<(usize, usize)> {
-        let raw = RAW.contains(&name);
-        let (mut at, mut depth) = (from, 1);
-        while let Some(i) = self.html[at..].find(if raw { "</" } else { "<" }) {
-            at += i;
-            if raw {
-                let after = &self.html.as_bytes()[at + 2..];
-                let same = after.get(..name.len()).is_some_and(|n| n.eq_ignore_ascii_case(name.as_bytes()));
-                if same && after.get(name.len()).is_some_and(|c| matches!(c, b'>' | b'/') || c.is_ascii_whitespace()) {
-                    return Some((at, at + self.html[at..].find('>')? + 1));
-                }
-                at += 2;
-                continue;
-            }
-            let Some(t) = self.tag(at) else {
-                at += 1;
-                continue;
-            };
-            at = t.end;
-            if t.name == name && t.close {
-                depth -= 1;
-                if depth == 0 {
-                    return Some((self.html[..at].rfind('<')?, at));
-                }
-            } else if t.raw() && t.opens() {
-                at = self.close(&t.name, at)?.1;
-            } else if t.name == name && t.opens() {
-                depth += 1;
-            }
-        }
-        None
+    /// `from` 뒤 첫 `</이름>`의 (시작, 끝). 안의 태그와 주석은 풀지 않는다: 잘못 짚어 뒤 본문을 삼키느니 안의 글이 조금 남는 편이 낫다
+    fn close(&self, name: &str, from: usize) -> Option<(usize, usize)> {
+        let bytes = self.html.as_bytes();
+        let (at, _) = self.html[from..].match_indices("</").find(|(i, _)| {
+            let after = &bytes[from + i + 2..];
+            after.get(..name.len()).is_some_and(|n| n.eq_ignore_ascii_case(name.as_bytes()))
+                && after.get(name.len()).is_some_and(|c| !c.is_ascii_alphanumeric())
+        })?;
+        let at = from + at;
+        Some((at, at + self.html[at..].find('>')? + 1))
     }
 }
 
@@ -384,6 +362,8 @@ impl Writer {
             // 표 칸 안의 제목은 줄을 바꾸지 않고 띄운다
             _ if heading => self.lines(1),
             ("pre", false) if !self.line && self.pre.is_none() => {
+                // fence는 목록 표시 뒤가 아니라 제 줄에서 시작한다
+                self.mark = false;
                 self.lines(2);
                 self.word("```");
                 self.pre = Some(self.out.len());
@@ -489,7 +469,6 @@ mod tests {
         assert_eq!(read("a<script>b").1, "a");
         assert_eq!(read("</ul></table></pre>글&unknown; &#xffffffff; &").1, "글&unknown; &#xffffffff; &");
         assert_eq!(read("<script src=https://a.example/b/>let x=1</script><style/>p{}</style>글").1, "글");
-        assert_eq!(read("<nav><script>'</nav>'</script>차례</nav>글").1, "글");
         assert_eq!(
             read("<img alt=It's src=x><p>결론</p><p>it's</p><a href=\"x\"\">끝</a>").1,
             "[그림: It's]\n\n결론\n\nit's\n\n끝"
@@ -514,6 +493,7 @@ mod tests {
             "<b a='\">".repeat(N),
             format!("<script>{}</script>", "<a".repeat(N)),
             format!("<nav>{}", "<script>".repeat(N)),
+            format!("<nav>{}", "</nav ".repeat(N)),
             "<pre>```".repeat(N),
             "<title><textarea><svg>".repeat(N),
         ] {
@@ -534,6 +514,32 @@ mod tests {
             assert_eq!(read(html).1, "jane@leak.example.com", "{html}");
         }
         assert_eq!(read("&sol;Users&sol;me").1, concat!("/Users", "/me"));
+    }
+
+    #[test]
+    fn an_empty_style_or_title_in_a_drawing_keeps_the_text_after_it() {
+        for empty in ["<style/>", "<script/>", "<title/>"] {
+            let html = format!(
+                "<p>앞</p><svg>{empty}<path d='M0 0'/></svg><h2>결론</h2><p>본문</p><svg><title>축</title></svg>"
+            );
+            assert_eq!(read(&html).1, "앞\n\n## 결론\n\n본문", "{empty}");
+        }
+    }
+
+    #[test]
+    fn a_tag_named_in_a_comment_keeps_the_text_after_it() {
+        for name in ["script", "nav"] {
+            let html = format!("<nav><!-- <{name}> --></nav><p>결론</p><script>x</script><nav>차례</nav>끝");
+            assert_eq!(read(&html).1, "결론\n\n끝", "{name}");
+        }
+    }
+
+    #[test]
+    fn code_right_inside_a_list_does_not_hide_later_sections() {
+        let text = read("<ul><li><pre>code</pre></li></ul><h2>다음</h2><p>글</p>").1;
+        assert_eq!(text, "- \n\n```\ncode\n```\n\n## 다음\n\n글");
+        let titles: Vec<_> = super::super::mask::sections(&text).into_iter().map(|s| s.title).collect();
+        assert_eq!(titles, ["결론", "다음"]);
     }
 
     #[test]
