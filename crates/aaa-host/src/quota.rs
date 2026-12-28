@@ -558,6 +558,21 @@ impl crate::Host {
         Ok(report)
     }
 }
+impl crate::Host {
+    /// 저장해 둔 잔량만 읽는다. 제공자·agent에 묻지 않고 아무것도 쓰지 않는다
+    pub(crate) fn quota_saved(&self) -> Result<Vec<AccountQuota>, ErrorBody> {
+        let now = util::now_ms();
+        let mut out = Vec::new();
+        for a in self.accounts.list()? {
+            let text = self.db.meta(&format!("account-quota-v1/{}", a.name)).map_err(crate::orch::internal)?;
+            if let Some(text) = text {
+                let entry: Entry = serde_json::from_str(&text).map_err(crate::orch::internal)?;
+                out.push(merge(&entry, &a.name, &a.harness, now));
+            }
+        }
+        Ok(out)
+    }
+}
 fn empty(generation: &str, source: QuotaSource, problem: QuotaProblem, now: u64) -> QuotaSnapshot {
     QuotaSnapshot {
         input_missing: None,

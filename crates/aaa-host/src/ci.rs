@@ -96,6 +96,10 @@ fn internal(e: impl std::fmt::Display) -> ErrorBody {
 fn hash(s: &str) -> String {
     hex::encode(Sha256::digest(s.as_bytes()))
 }
+/// 규칙의 조건을 바꾸면 처음부터 다시 본다
+pub(crate) fn track_key(rule: &str, c: &crate::routine::CiTrigger, branch: &str) -> String {
+    format!("{rule}:{}:{branch}", hash(&format!("{c:?}")))
+}
 fn signature(runs: &[CiRun]) -> String {
     hash(&serde_json::to_string(runs).unwrap())
 }
@@ -278,7 +282,7 @@ impl Host {
         let dir = self.project_dir(p)?;
         let Trigger::Ci(c) = &r.trigger else { return Ok(()) };
         for branch in &c.branches {
-            let track_key = format!("{}:{}:{branch}", r.name, hash(&format!("{c:?}")));
+            let track_key = track_key(&r.name, c, branch);
             let track = s.source.tracks.entry(track_key).or_default();
             let mut groups: BTreeMap<String, Vec<CiRun>> = BTreeMap::new();
             for run in s.source.runs.values().filter(|run| selected(run, c) && &run.branch == branch) {
@@ -461,6 +465,51 @@ impl Host {
             }
         }
         Ok(())
+    }
+    /// 켜 둔 감시 규칙이 저장해 둔 저장소·branch별 CI 상태. gh를 부르지 않고 아무것도 쓰지 않는다
+    pub(crate) fn ci_states(&self, p: &str) -> Result<Vec<serde_json::Value>, ErrorBody> {
+        const RUNS: usize = 5;
+        let states = self
+            .db
+            .meta_suffixes(&format!("ci:{p}:"))
+            .map_err(internal)?
+            .iter()
+            .map(|id| self.watch_state(&format!("ci:{p}:{id}")))
+            .collect::<Result<Vec<State>, _>>()?;
+        let part = |set: &BTreeSet<(String, Vec<String>)>, name: &str| -> Vec<serde_json::Value> {
+            set.iter().map(|(job, list)| serde_json::json!({ "job": job, name: list })).collect()
+        };
+        let mut out = Vec::new();
+        for rule in crate::routine::load_all(&self.project_dir(p)?).0.iter().filter(|r| r.enabled) {
+            let Trigger::Ci(c) = &rule.trigger else { continue };
+            for branch in &c.branches {
+                let key = track_key(&rule.name, c, branch);
+                let found = states.iter().find_map(|s| Some((s, s.source.tracks.get(&key)?)));
+                let mut runs: Vec<&CiRun> = found
+                    .iter()
+                    .flat_map(|(s, _)| s.source.runs.values())
+                    .filter(|r| selected(r, c) && r.branch == *branch)
+                    .collect();
+                runs.sort_by_key(|r| std::cmp::Reverse((r.created_ms, r.id)));
+                out.push(serde_json::json!({
+                    "rule": rule.name,
+                    "repo": crate::brief_text::repo_leaf(&c.repo),
+                    "branch": branch,
+                    // 아직 판정한 결과가 없으면 null이다
+                    "failing": found.filter(|(_, t)| !t.sha.is_empty()).map(|(_, t)| t.open.is_some()),
+                    "sha": found.map(|(_, t)| &t.sha),
+                    "at_ms": found.map(|(_, t)| t.at),
+                    "failed_steps": found.map(|(_, t)| part(&t.failures, "steps")),
+                    "failed_tests": found.map(|(_, t)| part(&t.failed_tests, "tests")),
+                    "checked_ms": found.map(|(s, _)| s.last_poll_ms),
+                    "runs": runs.iter().take(RUNS).map(|r| serde_json::json!({
+                        "name": r.name, "number": r.number, "sha": r.sha, "status": r.status,
+                        "conclusion": r.conclusion, "created_ms": r.created_ms, "threads": r.owners,
+                    })).collect::<Vec<_>>(),
+                }));
+            }
+        }
+        Ok(out)
     }
     fn ci_drain(&self, p: &str, key: &str, s: &mut State) -> Result<(), ErrorBody> {
         self.watch_drain(p, key, s, &DELIVERY, |n| self.ci_publish(p, n), |_| Ok(()))

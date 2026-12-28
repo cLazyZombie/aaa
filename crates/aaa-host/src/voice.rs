@@ -15,6 +15,12 @@ use aaa_proto::{
 use serde_json::{Value, json};
 use sha2::Digest;
 
+mod changes;
+mod mask;
+mod read;
+use read::features;
+pub(crate) use read::{Answer, Ask, READS};
+
 use crate::db::{NewVoice, VoiceRow};
 use crate::{Host, err, token_hash};
 
@@ -209,7 +215,7 @@ impl Host {
                 json!({ "conversation_id": p.name, "coordinator": pane.as_ref().map_or("off", activity) })
             })
             .collect();
-        json!({ "ok": true, "conversations": conversations })
+        json!({ "ok": true, "api": 2, "features": features(), "conversations": conversations })
     }
 
     async fn voice_chat(self: &Arc<Self>, pane: &str) -> Result<Vec<ChatMessage>, VoiceError> {

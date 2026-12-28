@@ -438,17 +438,7 @@ impl Host {
         offset: u64,
     ) -> Result<FrontResponse, ErrorBody> {
         use futures_util::StreamExt;
-        if !safe_rel(path) {
-            return Err(err(ErrorCode::BadRequest, "library 상대 경로가 아니다"));
-        }
-        let view = {
-            let (project, name) = (project.to_string(), name.to_string());
-            self.library_task(move |h| h.report_library(&project, &name, None, false)).await?
-        };
-        let cap = view.base.trim_start_matches("/v/").trim_end_matches('/');
-        let source = self.view_source(cap, path).await;
-        self.view_caps.lock().unwrap().remove(cap);
-        let source = source?.source;
+        let source = self.library_source(project, name, path).await?;
         let size = source.size();
         if offset > size {
             return Err(err(ErrorCode::BadRequest, "파일 끝을 넘은 위치다"));
@@ -466,6 +456,34 @@ impl Host {
             data: aaa_proto::B64(data),
             next: (offset + len < size).then_some(offset + len),
         })
+    }
+
+    /// 보고서의 글과 파일 목록. 웹 보기의 임시 주소는 남기지 않는다. 열람 기록(「안 봄」)은 건드리지 않는다
+    pub(crate) fn library_peek(&self, project: &str, name: &str) -> Result<LibraryView, ErrorBody> {
+        let mut view = self.report_library(project, name, None, false)?;
+        self.view_caps.lock().unwrap().remove(view.base.trim_start_matches("/v/").trim_end_matches('/'));
+        view.base.clear();
+        Ok(view)
+    }
+
+    /// 보고서 파일 하나를 연다. 임시 주소를 남기지 않고 열람 기록을 건드리지 않는다
+    pub(crate) async fn library_source(
+        self: &Arc<Self>,
+        project: &str,
+        name: &str,
+        path: &str,
+    ) -> Result<ViewSource, ErrorBody> {
+        if !safe_rel(path) {
+            return Err(err(ErrorCode::BadRequest, "library 상대 경로가 아니다"));
+        }
+        let view = {
+            let (project, name) = (project.to_string(), name.to_string());
+            self.library_task(move |h| h.report_library(&project, &name, None, false)).await?
+        };
+        let cap = view.base.trim_start_matches("/v/").trim_end_matches('/');
+        let source = self.view_source(cap, path).await;
+        self.view_caps.lock().unwrap().remove(cap);
+        Ok(source?.source)
     }
 
     /// 보기 경로의 파일을 찾는다. 읽기는 `ViewSource::open`이다.

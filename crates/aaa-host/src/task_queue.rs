@@ -1428,6 +1428,15 @@ impl Host {
             self.db.audit(actor, "task_archive_restore", id);
             self.queue_changed(project);
         }
+        self.task_archive_page(project, view)
+    }
+
+    /// 완료 보관의 한 쪽. 아무것도 쓰지 않는다
+    pub(crate) fn task_archive_page(
+        &self,
+        project: &str,
+        view: Option<aaa_proto::TaskArchiveQuery>,
+    ) -> Result<FrontResponse, ErrorBody> {
         let active =
             tasks::parse(&file_rev::read(&self.project_dir(project)?.join("TASKS.md")).map_err(internal)?.text);
         let view = view.unwrap_or_default();

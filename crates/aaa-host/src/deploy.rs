@@ -251,7 +251,10 @@ impl Host {
     }
     /// 웹 「배포」의 최근 개별 작업(새것부터 RECENT개). 상태는 그 머신 agent에게 묻고, 끊긴 머신은 상태 없이 둔다
     pub(crate) async fn deployment_jobs(&self) -> Result<FrontResponse, ErrorBody> {
-        let project = self.instance_project()?;
+        Ok(FrontResponse::DeployJobs { jobs: self.deployment_jobs_of(&self.instance_project()?).await? })
+    }
+
+    pub(crate) async fn deployment_jobs_of(&self, project: &str) -> Result<Vec<DeployJobCard>, ErrorBody> {
         let mut records = Vec::new();
         for id in self.db.meta_suffixes("deploy:").map_err(internal)? {
             let Ok(record) = self.deploy_record(&id).inspect_err(|error| {
@@ -259,7 +262,7 @@ impl Host {
             }) else {
                 continue;
             };
-            if record["project"] == project.as_str()
+            if record["project"] == project
                 && let Some(mid) = record["machine"].as_str().map(str::to_string)
             {
                 records.push((record["created_ms"].as_u64().unwrap_or(0), id, mid, record));
@@ -267,7 +270,6 @@ impl Host {
         }
         records.sort_by(|a, b| (b.0, &b.1).cmp(&(a.0, &a.1)));
         records.truncate(RECENT);
-        let project = &project;
         let asks = records.into_iter().map(|(_, id, mid, record)| async move {
             let job = match self.live_conn(&mid) {
                 Ok(conn) if self.machine_feature(&mid, "deployment.v1") => {
@@ -275,7 +277,7 @@ impl Host {
                         .request_timeout(AgentRequest::DeployStatus { id: id.clone() }, Duration::from_secs(5))
                         .await
                     {
-                        Ok(AgentResponse::Deployment { job, .. }) if &job.project == project => Some(job),
+                        Ok(AgentResponse::Deployment { job, .. }) if job.project == project => Some(job),
                         _ => None,
                     }
                 }
@@ -283,7 +285,7 @@ impl Host {
             };
             job_card(id, self.machine_name(&mid), &record, job.as_ref())
         });
-        Ok(FrontResponse::DeployJobs { jobs: futures_util::future::join_all(asks).await })
+        Ok(futures_util::future::join_all(asks).await)
     }
     pub(crate) fn deployment_changed(&self, mid: &str, job: aaa_proto::DeployJob) {
         self.rollout_wake.notify_one();

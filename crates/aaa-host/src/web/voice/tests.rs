@@ -4,14 +4,14 @@ use tower::ServiceExt;
 const PUBLIC: &str = "mac-a.example.ts.net:8443";
 const LOOP: &str = "127.0.0.1:7000";
 
-struct Lab(Arc<Host>, std::path::PathBuf);
+pub(super) struct Lab(pub Arc<Host>, pub std::path::PathBuf);
 impl Drop for Lab {
     fn drop(&mut self) {
         aaa_common::diagnostic::ignored(std::fs::remove_dir_all(&self.1), "정리 실패가 시험 결과를 덮지 않게 한다");
     }
 }
 
-fn lab() -> Lab {
+pub(super) fn lab() -> Lab {
     let dir = std::env::temp_dir().join(format!("aaa-voice-web-{}", aaa_common::util::new_id()));
     let mut cfg = aaa_config::HostConfig::default();
     cfg.projects.root = dir.join("projects").display().to_string();
@@ -23,6 +23,16 @@ fn lab() -> Lab {
 
 /// 거절 코드. `extra`의 host는 기본 Host를 바꾼다
 async fn ask(l: &Lab, method: &str, peer: Option<&str>, extra: &[(&str, &str)]) -> (u16, String) {
+    send_raw(l, method, if method == "POST" { "/messages" } else { "/health" }, peer, extra).await
+}
+
+pub(super) async fn send_raw(
+    l: &Lab,
+    method: &str,
+    path: &str,
+    peer: Option<&str>,
+    extra: &[(&str, &str)],
+) -> (u16, String) {
     let token = std::fs::read_to_string(l.1.join("voice-token")).unwrap_or_default();
     let mut headers: Vec<(&str, String)> = vec![
         ("host", LOOP.into()),
@@ -36,8 +46,7 @@ async fn ask(l: &Lab, method: &str, peer: Option<&str>, extra: &[(&str, &str)]) 
             headers.push((name, value.to_string()));
         }
     }
-    let path = if method == "POST" { "/api/v1/voice/messages" } else { "/api/v1/voice/health" };
-    let mut req = Request::builder().method(method).uri(path);
+    let mut req = Request::builder().method(method).uri(format!("/api/v1/voice{path}"));
     for (name, value) in headers {
         req = req.header(name, value);
     }
@@ -52,7 +61,7 @@ async fn ask(l: &Lab, method: &str, peer: Option<&str>, extra: &[(&str, &str)]) 
     (status, body["error"]["code"].as_str().unwrap_or("ok").to_string())
 }
 
-const LOCAL: Option<&str> = Some("127.0.0.1:50000");
+pub(super) const LOCAL: Option<&str> = Some("127.0.0.1:50000");
 
 /// 꺼져 있으면 토큰이 있든 없든 까닭을 JSON으로 거절하고, 끄면 앞 토큰이 되살아나지 않는다
 #[tokio::test]

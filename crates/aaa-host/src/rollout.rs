@@ -754,7 +754,10 @@ impl Host {
     }
     /// 이 프로젝트의 최근 rollout 요약(새것부터)
     pub(crate) fn rollouts(&self) -> Result<FrontResponse, ErrorBody> {
-        let project = self.instance_project()?;
+        Ok(FrontResponse::RolloutCards { cards: self.rollouts_of(&self.instance_project()?)? })
+    }
+
+    pub(crate) fn rollouts_of(&self, project: &str) -> Result<Vec<RolloutCard>, ErrorBody> {
         let mut records = Vec::new();
         for id in self.db.meta_suffixes("rollout:").map_err(internal)?.into_iter().filter(|id| valid_id(id)) {
             let r = self.load_rollout(&id)?;
@@ -764,7 +767,7 @@ impl Host {
         }
         records.sort_by(|a, b| (b.created_ms, &b.id).cmp(&(a.created_ms, &a.id)));
         records.truncate(crate::deploy::RECENT);
-        Ok(FrontResponse::RolloutCards { cards: records.into_iter().map(|r| self.card_of(r)).collect() })
+        Ok(records.into_iter().map(|r| self.card_of(r)).collect())
     }
     pub(crate) fn resume_rollout(self: &Arc<Self>) {
         let h = self.clone();

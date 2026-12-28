@@ -1,7 +1,7 @@
 # 음성 API
 
 이 Mac에서 도는 다른 agent(ChatGPT 앱의 로컬 작업, Codex)가 사용자의 말을 coordinator에 전하고 답을 읽는 HTTP API다. 말은 채팅에
-쓴 것과 같은 힘을 가진다. 기본은 꺼짐이다.
+쓴 것과 같은 힘을 가진다. 지금 상태·보고서·할 일 같은 자료는 coordinator를 거치지 않고 [바로 조회](#조회)한다. 기본은 꺼짐이다.
 
 ## 켜고 끄기
 
@@ -19,7 +19,7 @@
 
 | 요청 | 하는 일 |
 | --- | --- |
-| `GET /health` | 프로젝트(`conversation_id`)와 coordinator 상태(`idle`·`working`·`question`·`off`·`unknown`) |
+| `GET /health` | 프로젝트(`conversation_id`)와 coordinator 상태(`idle`·`working`·`question`·`off`·`unknown`). `api`(판, 지금 2)와 `features`(되는 조회의 이름) |
 | `POST /messages` | 말을 전한다. JSON `{"conversation_id","text"}`, `Idempotency-Key` 필수. 답은 `request_id`·`duplicate`·`confirmed` |
 | `GET /requests/{request_id}` | 상태와 답 |
 | `GET /conversations/{id}/messages?after=…` | 대화 글. `next`를 `after`에 넣어 이어 읽는다 |
@@ -50,6 +50,77 @@
 | 409 | `idempotency_conflict` | 같은 key로 다른 글을 보냈다 |
 | 410 | `cursor_expired` | `after` 자리가 대화에 없다. `after` 없이 다시 읽는다 |
 | 503 | `coordinator_off`·`coordinator_unreadable` | coordinator가 꺼졌거나 대화를 읽지 못했다 |
+
+## 조회
+
+모두 `GET`이다. 문은 위와 같다(이 Mac에서 직접, 토큰, aaa가 띄운 프로세스 거절). 바꾸는 일은 이 주소에 없다. 말로 coordinator에 전한다.
+
+조회는 자료를 바꾸지 않는다. 읽어도 보고서의 「안 봄」, 알림의 「봤다」, 되읽기의 「들은 확인」이 그대로다. host가 남기는 것은 셋이다.
+
+- 감사 기록 한 줄(`voice_read`, 주소만). 찾은 낱말 같은 인자는 적지 않는다. 바뀐 것이 없던 `/changes`는 적지 않는다.
+- 찾기 색인. `/search`가 웹의 기록 찾기와 같은 색인을 새로 맞춘다.
+- 아직 번호가 없던 질문·할 일·자동화의 첫 번호. 웹이나 CLI로 처음 읽을 때 붙는 번호와 같다.
+
+| 주소 (`/projects/{p}`는 `P`로 줄였다) | 주는 것 | 인자 |
+| --- | --- | --- |
+| `/overview` | 프로젝트마다 coordinator 상태, thread 수와 목록(확인 필요·검토 대기·작업 중), 안 본 보고, 열린 질문, 할 일 수. `trouble`은 지금 이상한 것 | `project` |
+| `/changes` | [새 소식](#새-소식) | `after`·`since_ms`·`important=1`·`limit` |
+| `P/reports` | 보고 목록 | `view=to_user`(기본)·`unseen`·`all`, `thread`, `since_ms` |
+| `P/reports/{r-…·t-…·이름}` | 보고 하나: `say`, 절 목록, 첨부 목록, 판, 답할 질문 수 | |
+| `P/reports/{…}/text` | 보고 글(Markdown) | `section`(절 번호) |
+| `P/reports/{r-…·이름}/files/{경로}` | 첨부 원본. Range를 받는다 | `as=text`면 글을 나눠 준다(4 MiB까지) |
+| `P/uploads/{이름}` | 할 일·질문에 붙인 파일 | `as=text` |
+| `P/threads` | 끝나지 않은 thread. 끝난 것은 `group=resolved` | `group`·`q` |
+| `P/threads/{t-…}` | 목표, 정한 것, 한 것, 단계, 지금 하는 일, 오류, branch | |
+| `P/tasks` | 할 일과 예약. `start`는 `manual`·`reserved`, `order`는 기다리는 차례, `reason`은 멈춘 까닭 | `start`·`state`·`list`·`q` |
+| `P/tasks/{d-…}`, `P/tasks/{d-…}/log` | 메모와 첨부, 고친 기록 | |
+| `P/tasks/archive` | 끝난 할 일 | `q`·`since_ms` |
+| `/machines` | 머신 상태, thread 자리(`limit`이 null이면 제한 없음), 점유, 자동 배정이 되는지와 막힌 까닭 | `project`·`workspace` |
+| `P/models` | 고를 수 있는 모델과 머신, 제공자별 남은 사용량(저장해 둔 값) | `machine` |
+| `P/questions`, `P/questions/{q-…}` | 답할 질문. `kind`는 `report`·`request`·`prompt`(화면의 확인창) | `state=answered` |
+| `P/search`, `P/search/{key}` | 지난 보고·질문·할 일 찾기와 원문 | `q`·`kind` |
+| `P/landings` | 열린 착지 창, 병합 준비된 thread, 최근 닫힌 창 | |
+| `P/ci` | 켜 둔 CI 감시 자동화가 본 branch마다의 상태와 최근 실행 | |
+| `P/automations`, `P/automations/{이름}/runs` | 자동화와 실행 기록 | |
+| `P/inbox`, `P/inbox/{i-…}` | coordinator 알림함과 원문 | `all=1`이면 끝난 것도 |
+| `/deploys` | 배포와 재시작 | `project` |
+
+- 목록은 `limit`(기본 20, 최대 50)개까지, 긴 글은 16 KiB씩 준다. `next`가 있으면 같은 주소에 `after=<next>`를 붙여 이어 읽는다.
+  읽는 동안 글이 바뀌었거나 그 자리의 항목이 없어졌으면 410 `cursor_expired`다. 처음부터 다시 읽는다.
+- 답에는 `revision`과 `ETag`가 있다. `If-None-Match`로 다시 물으면 바뀌지 않았을 때 304다(`/changes`와 첨부 원본은 없다).
+- `say`는 소리로 읽을 짧은 글이다.
+- 모르는 인자는 400이다. 그 밖의 오류는 404 `not_found`, 409 `ambiguous`·`not_copied`(첨부의 사본이 host에 없다), 416 `bad_range`,
+  503 `unavailable`(머신이 끊겼거나 파일을 읽지 못했다)이다.
+
+### 가리는 것
+
+답은 음성 비서를 거쳐 밖의 서비스로 간다. 모든 글에서 등록한 비밀값, 이메일, 홈 폴더 경로(`~`로 줄인다), 계정 별칭을 가린다. 계정 이름,
+웹·CLI 기기 이름, 명령 인자, 내부 번호는 칸 자체가 없다. **첨부 원본은 가리지 않는다.** `as=text`로 받은 글은 가린다.
+
+머신 이름, Tailnet 주소, 프로젝트 이름, 저장소의 홈 아래 경로, 보고서에 사람이 적은 이름·전화번호 같은 것은 가리지 않는다.
+
+### 새 소식
+
+통화 중에 2분마다 부른다. 답의 `next`를 다음 부름의 `after`에 넣는다. `next` 하나로 모든 프로젝트의 소식을 받는다.
+
+- 바뀐 것이 없으면 `{"changed":false,"next":"…"}`다. `next`는 이때도 새 값으로 바꾼다.
+- 소식은 `at_ms`·`projects`·`kind`·`important`·`why`(중요한 까닭)·`text`·`read`(더 읽을 주소)다. 머신·계정의 일이 프로젝트마다
+  남은 것은 한 줄로 묶는다. `important=1`이면 중요한 것만 준다.
+- 한 번에 다 담지 못하면 `more`가 true다. 바로 이어 부른다.
+- 처음이거나, `after`가 7일보다 오래됐거나, 읽을 수 없는 값이면 `reset`이 true다. 소식 대신 `now`에 `/overview`와 같은 지금 상태를
+  준다. 자리를 잃었어도 앞 통화의 시각을 알면 `since_ms`로 그 뒤의 소식부터 받는다(7일까지).
+
+중요한 소식: 사용자에게 묻는 것과 사람이 할 일, 새 보고와 맡긴 일의 완료, thread의 멈춤·오류·다시 움직임, main 착지, CI 실패와 회복,
+머신·계정의 이상과 회복, 자동화 승인 대기, 배포 결과. 중요하지 않은 소식: thread의 시작·쉼·끝, thread끼리의 post, CI 통과, main 아닌
+branch의 push.
+
+소식에 없는 것이다. 물으면 그 조회로 본다.
+
+- 할 일 글을 고친 것, 예약 순서, 머신 자리 수, 모델과 설정 변경, 자동화의 켜고 끔.
+- CI와 push는 그것을 감시하는 자동화가 켜져 있을 때만 있다.
+- 머신 이상은 그 머신에 끝나지 않은 thread가 있을 때만 남는다. 나머지는 `/overview`의 `trouble`과 `/machines`에 있다.
+- 착지 창이 닫힌 소식은 main에 들어간 것이 확인됐을 때만 그렇게 말한다. 아니면 「착지 창이 닫혔다. 결과는 보고에 있다」다.
+- 착지와 coordinator 확인창의 소식은 5초 늦게 나온다.
 
 ## coordinator가 하는 일
 

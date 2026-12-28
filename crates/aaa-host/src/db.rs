@@ -32,7 +32,9 @@ pub(crate) mod automation_runs;
 mod design_ids;
 mod inbox_ids;
 mod landing_windows;
+mod voice_news;
 pub(crate) use landing_windows::LandingTarget;
+pub(crate) use voice_news::LandingRow;
 #[cfg(test)]
 mod inbox_tests;
 mod library_catalog;

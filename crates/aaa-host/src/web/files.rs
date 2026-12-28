@@ -652,7 +652,7 @@ pub(super) async fn chat_media_get(
 }
 
 /// 파일을 조각으로 흘려보낸다. 영상 재생·탐색이 쓰는 Range를 받는다
-async fn ranged(
+pub(super) async fn ranged(
     base: axum::http::response::Builder,
     source: crate::library::ViewSource,
     headers: &HeaderMap,

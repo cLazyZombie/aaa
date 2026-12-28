@@ -28,7 +28,8 @@ const HEADER: &str = "x-aaa-voice";
 const BODY_MAX: usize = 64 * 1024;
 
 pub(super) fn router() -> Router<Arc<Host>> {
-    Router::new()
+    read::routes()
+        .fold(Router::new(), |router, (path, method)| router.route(path, method))
         .route("/health", get(health))
         .route("/messages", post(send))
         .route("/requests/{id}", get(request))
@@ -210,5 +211,6 @@ async fn send(
     }
 }
 
+mod read;
 #[cfg(test)]
 mod tests;

@@ -541,10 +541,19 @@ impl Host {
         &self,
         project: &str,
     ) -> Result<(String, TasksSeen, Vec<aaa_proto::TaskListView>, Vec<TaskView>), ErrorBody> {
-        let dir = self.project_dir(project)?;
+        self.project_dir(project)?;
         self.task_identify(project)?;
-        let (text, seen) = tasks_file(&dir);
-        self.tasks_seen.lock().unwrap().entry(project.to_string()).or_insert(seen.clone());
+        let rows = self.task_rows_read(project)?;
+        self.tasks_seen.lock().unwrap().entry(project.to_string()).or_insert(rows.1.clone());
+        Ok(rows)
+    }
+
+    /// 쓰지 않고 읽는다. 아직 표지가 없는 줄은 `id`·`short_id` 없이 준다(ticker가 곧 붙인다).
+    fn task_rows_read(
+        &self,
+        project: &str,
+    ) -> Result<(String, TasksSeen, Vec<aaa_proto::TaskListView>, Vec<TaskView>), ErrorBody> {
+        let (text, seen) = tasks_file(&self.project_dir(project)?);
         let (lists, mut tasks) = tasks::parse_board(&text);
         self.fill_task_ids(project, &mut tasks)?;
         tasks::fill_agent(&mut tasks, &self.known_profiles(project));
@@ -594,7 +603,19 @@ impl Host {
     }
 
     pub(crate) fn task_board(&self, project: &str) -> Result<TaskBoard, ErrorBody> {
-        let (text, seen, lists, mut tasks) = self.task_rows(project)?;
+        self.task_board_of(project, self.task_rows(project)?)
+    }
+
+    /// 할 일 파일과 확인 기록을 건드리지 않는 보드(음성 조회)
+    pub(crate) fn task_board_read(&self, project: &str) -> Result<TaskBoard, ErrorBody> {
+        self.task_board_of(project, self.task_rows_read(project)?)
+    }
+
+    fn task_board_of(
+        &self,
+        project: &str,
+        (text, seen, lists, mut tasks): (String, TasksSeen, Vec<aaa_proto::TaskListView>, Vec<TaskView>),
+    ) -> Result<TaskBoard, ErrorBody> {
         let auto_mode = self.db.thread_auto_mode_on(project).map_err(internal)?;
         for t in &mut tasks {
             t.auto_mode = t.id.as_ref().is_some_and(|id| auto_mode.contains(id));

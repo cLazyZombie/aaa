@@ -14,8 +14,10 @@ test("안내의 토큰 읽기는 경로를 바꾸지 않고 토큰 값을 싣지
     fs.writeFileSync(file, "secret-value");
     const text = voiceGuide("http://127.0.0.1:7000/api/v1/voice", file);
     assert.ok(!text.includes("secret-value"));
-    const command = text.split("\n").find((l) => l.startsWith("curl") && l.endsWith("/health"));
-    const args = execFileSync("/bin/sh", ["-c", `curl() { printf '%s\\n' "$@"; }; ${command}`], { encoding: "utf8" }).trim().split("\n");
-    assert.deepEqual(args, ["-sS", "-H", "Authorization: Bearer secret-value", "-H", "X-AAA-Voice: 1", "http://127.0.0.1:7000/api/v1/voice/health"]);
+    for (const end of ["/health", "/overview", "/changes?after=앞의next"]) {
+      const command = text.split("\n").find((l) => l.startsWith("curl") && l.replace(/'$/, "").endsWith(end));
+      const args = execFileSync("/bin/sh", ["-c", `curl() { printf '%s\\n' "$@"; }; ${command}`], { encoding: "utf8" }).trim().split("\n");
+      assert.deepEqual(args, ["-sS", "-H", "Authorization: Bearer secret-value", "-H", "X-AAA-Voice: 1", `http://127.0.0.1:7000/api/v1/voice${end}`]);
+    }
   } finally { fs.rmSync(dir, { recursive: true }); }
 });
