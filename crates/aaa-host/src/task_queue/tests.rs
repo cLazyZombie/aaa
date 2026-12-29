@@ -911,60 +911,10 @@ async fn account_wait_does_not_hide_the_next_reservations_actual_reason() {
 
 #[tokio::test]
 async fn slot_released_during_queue_scan_does_not_bypass_the_moved_front() {
-    use aaa_proto::{AGENT_LINK, AgentHello, AgentRequest, AgentResponse, LinkMsg, Outcome};
     // t-0584의 순회 울타리는 자동화 thread가 열린 상태에서도 해당 머신의 사용자 자리만 세며 유지한다.
     for automatic in [false, true] {
         let lab = Lab::new();
-        let (tx, mut rx) = aaa_common::conn::frame_channel();
-        let conn = crate::AgentConn::new(tx, 1);
-        let pending = conn.pending.clone();
-        let agent = tokio::spawn(async move {
-            while let Some((_, bytes)) = rx.recv().await {
-                if let LinkMsg::Req { id, body, .. } = serde_json::from_slice::<LinkMsg>(&bytes).unwrap() {
-                    if matches!(body, AgentRequest::Harnesses) {
-                        let profiles = vec![aaa_proto::ProfileView {
-                            name: "claude".into(),
-                            harness: "claude".into(),
-                            model: None,
-                            effort: None,
-                            args: vec![],
-                            description: String::new(),
-                            builtin: true,
-                        }];
-                        if let Some(reply) = pending.lock().unwrap().remove(&id) {
-                            reply.send(Outcome::Ok(AgentResponse::Profiles { profiles })).unwrap();
-                        }
-                    } else if let Some(reply) = pending.lock().unwrap().remove(&id) {
-                        reply
-                            .send(Outcome::Err(aaa_proto::ErrorBody::new(
-                                ErrorCode::Unavailable,
-                                "fixture launch stop",
-                            )))
-                            .unwrap();
-                    }
-                }
-            }
-        });
-        lab.h.agent_connected(
-            &AgentHello {
-                proto: AGENT_LINK,
-                machine_id: "m".into(),
-                machine_name: "mac-a".into(),
-                boot_id: "boot".into(),
-                os: "test".into(),
-                arch: "test".into(),
-                software: "test".into(),
-                features: vec!["host_profiles.v1".into()],
-                dev_mode: true,
-                sha256: None,
-                selfcheck: None,
-                sessions: vec![],
-                identity: None,
-                harness: vec![],
-            },
-            true,
-            conn,
-        );
+        let agent = rejecting_agent(&lab);
         if automatic {
             lab.h
                 .db
@@ -3050,4 +3000,134 @@ async fn unfinished_threads_match_unresolved_threads() {
     let want: Vec<_> = all.into_iter().filter(|t| t.group != aaa_proto::ThreadGroup::Resolved).collect();
     assert!(!want.is_empty());
     assert_eq!(ids(lab.h.unfinished_threads_of("demo").unwrap()), ids(want));
+}
+
+fn rejecting_agent(lab: &Lab) -> tokio::task::JoinHandle<()> {
+    use aaa_proto::{AGENT_LINK, AgentHello, AgentRequest, AgentResponse, LinkMsg, Outcome};
+    let (tx, mut rx) = aaa_common::conn::frame_channel();
+    let conn = crate::AgentConn::new(tx, 1);
+    let pending = conn.pending.clone();
+    let agent = tokio::spawn(async move {
+        while let Some((_, bytes)) = rx.recv().await {
+            if let LinkMsg::Req { id, body, .. } = serde_json::from_slice::<LinkMsg>(&bytes).unwrap() {
+                if matches!(body, AgentRequest::Harnesses) {
+                    let profiles = vec![aaa_proto::ProfileView {
+                        name: "claude".into(),
+                        harness: "claude".into(),
+                        model: None,
+                        effort: None,
+                        args: vec![],
+                        description: String::new(),
+                        builtin: true,
+                    }];
+                    if let Some(reply) = pending.lock().unwrap().remove(&id) {
+                        reply.send(Outcome::Ok(AgentResponse::Profiles { profiles })).unwrap();
+                    }
+                } else if let Some(reply) = pending.lock().unwrap().remove(&id) {
+                    reply
+                        .send(Outcome::Err(aaa_proto::ErrorBody::new(ErrorCode::Unavailable, "fixture launch stop")))
+                        .unwrap();
+                }
+            }
+        }
+    });
+    lab.h.agent_connected(
+        &AgentHello {
+            proto: AGENT_LINK,
+            machine_id: "m".into(),
+            machine_name: "mac-a".into(),
+            boot_id: "boot".into(),
+            os: "test".into(),
+            arch: "test".into(),
+            software: "test".into(),
+            features: vec!["host_profiles.v1".into()],
+            dev_mode: true,
+            sha256: None,
+            selfcheck: None,
+            sessions: vec![],
+            identity: None,
+            harness: vec![],
+        },
+        true,
+        conn,
+    );
+
+    agent
+}
+
+fn force_request(title: &str, after: &[&str]) -> aaa_proto::FrontRequest {
+    serde_json::from_value(serde_json::json!({
+        "op":"thread_start", "project":"demo", "title":"", "task":"", "profile":"",
+        "from_task":title, "over_limit":true, "confirm_after":after, "link_task":true
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn force_reserved_failure_restores_order_link_and_approval() {
+    let lab = Lab::new();
+    let agent = rejecting_agent(&lab);
+    lab.write("## Backlog\n- [ ] 먼저 (claude@mac-a) [작업 폴더]\n  앞 범위\n- [ ] 다음 (claude@mac-a) [작업 폴더]\n  뒤 범위\n");
+    reserve_after(&lab, "먼저", None).await.unwrap();
+    reserve_after(&lab, "다음", None).await.unwrap();
+    let before = lab.h.db.queue_list("demo").unwrap();
+    let original = lab.text();
+    let error =
+        lab.h.call(aaa_proto::DeviceRole::Controller, "device:user", force_request("먼저", &[])).await.unwrap_err();
+    assert!(error.message.contains("fixture launch stop"), "{error:?}");
+    let after = lab.h.db.queue_list("demo").unwrap();
+    assert_eq!(lab.text(), original);
+    assert_eq!(after.len(), 2);
+    for (a, b) in after.iter().zip(&before) {
+        assert_eq!(
+            (&a.task_id, a.position, a.created_ms, &a.approved_block),
+            (&b.task_id, b.position, b.created_ms, &b.approved_block)
+        );
+        assert_eq!(a.state, S::Queued);
+        assert!(a.thread.is_none() && a.launch_id.is_none());
+    }
+    assert_eq!(lab.h.db.threads(Some("demo")).unwrap().len(), 1);
+    agent.abort();
+}
+
+#[tokio::test]
+async fn force_reserved_checks_every_live_predecessor_before_admission() {
+    let lab = dependency_lab();
+    reserve_many(&lab, "합류", &["첫째", "둘째"]).await.unwrap();
+    let rows = lab.h.db.queue_list("demo").unwrap();
+    let ids = queued(&rows, "합류").predecessor_labels();
+    assert_eq!(ids.len(), 2);
+    for seen in [vec![], vec![ids[0].as_str()]] {
+        let e = lab
+            .h
+            .call(aaa_proto::DeviceRole::Controller, "device:user", force_request("합류", &seen))
+            .await
+            .unwrap_err();
+        assert!(e.message.contains(&ids[1]) && e.message.contains("--confirm-after"), "{e:?}");
+    }
+    assert!(lab.h.db.threads(Some("demo")).unwrap().is_empty());
+    assert_eq!(lab.h.db.queue_list("demo").unwrap()[0].state, S::Queued);
+}
+
+#[tokio::test]
+async fn force_reserved_and_automatic_start_claim_only_one_thread() {
+    let lab = Lab::new();
+    let agent = rejecting_agent(&lab);
+    lab.write("## Backlog\n- [ ] 동시에 (claude@mac-a) [작업 폴더]\n  실행 범위\n");
+    reserve_after(&lab, "동시에", None).await.unwrap();
+    // 두 요청을 잠금 앞에 세우고 자리가 난 순회가 먼저 선점하게 한다.
+    let gate = lab.h.queue_gate.lock().await;
+    let mut pass = Box::pin(lab.h.queue_pass("demo"));
+    let mut manual =
+        Box::pin(lab.h.call(aaa_proto::DeviceRole::Controller, "device:user", force_request("동시에", &[])));
+    assert!(futures_util::poll!(&mut pass).is_pending());
+    assert!(futures_util::poll!(&mut manual).is_pending());
+    drop(gate);
+    let (tick, result) = tokio::join!(pass, manual);
+    tick.unwrap();
+    let FrontResponse::Thread(thread) = result.unwrap() else { panic!() };
+    assert_eq!(lab.h.db.threads(Some("demo")).unwrap().len(), 1);
+    assert_eq!(lab.h.db.queue_list("demo").unwrap()[0].thread.as_ref(), Some(&thread.id));
+    assert!(thread.over_limit.is_none());
+    agent.abort();
 }

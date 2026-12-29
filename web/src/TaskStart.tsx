@@ -5,7 +5,7 @@
 // 그 task 줄 끝에 thread를 잇는다(`link_task`, 화면이 본 블록 hash로).
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Search } from "lucide-react";
-import type { AccountStartView, FrontRequest, OwnerChoice, TaskBoard, TaskThread, TaskView, ThreadStartPreview, ThreadView } from "./gen/proto";
+import type { AccountStartView, FrontRequest, OwnerChoice, TaskBoard, TaskReservation, TaskThread, TaskView, ThreadStartPreview, ThreadView } from "./gen/proto";
 import { ApiError, call, me } from "./api";
 import { apiAtLeast } from "./automationModel";
 import { ThreadAutoModeCheck, canThreadAutoMode, setThreadAutoMode } from "./ThreadAutoMode";
@@ -17,7 +17,7 @@ import { defaultMachine, docLinkCandidates, linkCandidates, ownerFixes, REPO_DIR
 const errText = (e: unknown) => (e instanceof ApiError || e instanceof Error ? e.message : String(e));
 
 /** 「바로 시작」 확인창 */
-export function StartDialog({ project, task, owners, allowOverLimit, onStarted, onClose }: { project: string; task: TaskView; allowOverLimit: boolean; owners: OwnerChoice[] | null; onStarted: (v: ThreadView) => void; onClose: () => void }) {
+export function StartDialog({ project, reservation, tasks, task, owners, allowOverLimit, onStarted, onClose }: { project: string; reservation?: TaskReservation; tasks: TaskView[]; task: TaskView; allowOverLimit: boolean; owners: OwnerChoice[] | null; onStarted: (v: ThreadView) => void; onClose: () => void }) {
   const requestId = useRef(crypto.randomUUID());
   const [poolEnabled, setPoolEnabled] = useState(false);
   // 할 일·thread별 auto mode 칸(FRONT_API 1.201): 처음은 할 일의 지금 값, 바뀌었으면 시작 전에 저장한다
@@ -38,7 +38,16 @@ export function StartDialog({ project, task, owners, allowOverLimit, onStarted, 
     return () => { active = false; };
   }, [project]);
   const [busy, setBusy] = useState(false);
-  const [confirmOver, setConfirmOver] = useState(false);
+  const before = (reservation?.after_all ?? (reservation?.after ? [reservation.after] : []))
+    .flatMap(id => tasks.filter(t => t.id === id));
+  const ids = before.map(t => t.short_id ?? t.id!);
+  const confirmation = JSON.stringify([reservation?.created_ms, reservation?.profile, reservation?.account, reservation?.machine, ids]);
+  const [confirmed, setConfirmed] = useState<string | null>(null);
+  const confirmOver = confirmed === confirmation;
+  const actions = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (confirmOver) actions.current?.scrollIntoView({ block: "nearest" });
+  }, [confirmOver, error]);
   const [profile, setProfile] = useState("");
   // 사용자가 고른 머신(없으면 기본값: owner의 머신 → 덜 붐비는 머신)
   const [picked, setPicked] = useState<string | null>(null);
@@ -52,7 +61,7 @@ export function StartDialog({ project, task, owners, allowOverLimit, onStarted, 
         const { kind: _kind, ...p } = r;
         setPreview(p);
         setProfile(p.profile);
-        setChoice(p.repo ?? "");
+        setChoice(p.repo ?? (reservation ? REPO_DIR : ""));
       })
       .catch((e: unknown) => live && setError(errText(e)));
     return () => {
@@ -65,7 +74,7 @@ export function StartDialog({ project, task, owners, allowOverLimit, onStarted, 
   const byName = useMemo(() => (preview ? repoMachines(preview) : new Map<string, { machine: string; path: string }[]>()), [preview]);
   // 고른 저장소가 있는 머신(작업 폴더는 연결된 모든 머신)
   const cands = choice === REPO_DIR ? machines.map((o) => o.machine) : (byName.get(choice) ?? []).map((x) => x.machine);
-  const ownerMachine = fixed.machine ? (preview?.machine ?? null) : null;
+  const ownerMachine = reservation?.machine ?? (fixed.machine ? (preview?.machine ?? null) : null);
   const allowed = preview?.workspace_access;
   const autoCands = allowed ? cands.filter(m => allowed[m]?.includes(choice)) : cands;
   const explicitMachine = ownerMachine ?? (picked && cands.includes(picked) ? picked : null);
@@ -88,17 +97,19 @@ export function StartDialog({ project, task, owners, allowOverLimit, onStarted, 
   const profiles = useMemo(() => {
     const on = where ? machines.filter((o) => o.machine === where) : machines;
     const names = [...new Set(on.flatMap((o) => o.profiles))];
+    if (reservation && !names.includes(reservation.profile)) names.unshift(reservation.profile);
     if (profile && !names.includes(profile)) names.unshift(profile);
     return names;
-  }, [machines, where, profile]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [machines, where, profile, reservation]); // eslint-disable-line react-hooks/exhaustive-deps
   const slot = where ? (preview?.machine_slots?.[where] ?? null) : null;
   const over = slot !== null && slot.limit != null && slot.open >= slot.limit;
+  const forceOnly = over || !!reservation;
   const slotSuffix = (machine: string) => {
     const s = preview?.machine_slots?.[machine];
     return s ? ` · ${s.open}/${s.limit == null ? "무제한" : s.limit}` : "";
   };
   const start = async (overLimit = false) => {
-    if (!preview || busy || waiting || problem !== null || (over && !overLimit) || (overLimit && (!allowOverLimit || !confirmOver))) return;
+    if (!preview || busy || waiting || problem !== null || (forceOnly && !overLimit) || (overLimit && (!allowOverLimit || !confirmOver))) return;
     setBusy(true);
     setError(null);
     try {
@@ -107,11 +118,12 @@ export function StartDialog({ project, task, owners, allowOverLimit, onStarted, 
         op: "thread_start",
         project,
         over_limit: overLimit,
+        confirm_after: reservation ? ids : undefined,
         holds: [],
         background: true,
         title: "",
         machine: explicitMachine,
-        profile,
+        profile: reservation?.profile ?? profile,
         kind: choice === REPO_DIR ? "dir" : "worktree",
         repo: choice === REPO_DIR ? null : explicitMachine ? repoPath : choice,
         base: null,
@@ -120,7 +132,7 @@ export function StartDialog({ project, task, owners, allowOverLimit, onStarted, 
         link_task: true,
         task_block: preview.task_block,
       };
-      const r = await call(poolEnabled ? { op: "thread_start_pool", id: requestId.current, size: "medium", start: request } : request);
+      const r = await call(poolEnabled && !reservation ? { op: "thread_start_pool", id: requestId.current, size: "medium", start: request } : request);
       if (r.kind === "account_start") { setWaiting(r.start); setBusy(false); return; }
       if (r.kind !== "thread") throw new Error(`예상하지 못한 응답: ${r.kind}`);
       const { kind: _kind, ...view } = r;
@@ -163,7 +175,7 @@ export function StartDialog({ project, task, owners, allowOverLimit, onStarted, 
                   <select
                     className="input"
                     value={choice}
-                    disabled={busy || confirmOver || !!preview.repo}
+                    disabled={busy || confirmOver || !!reservation || !!preview.repo}
                     onChange={(e) => {
                       setChoice(e.target.value);
                       setPicked(null);
@@ -182,7 +194,7 @@ export function StartDialog({ project, task, owners, allowOverLimit, onStarted, 
                 </label>
                 <label className="task-field">
                   <span>머신</span>
-                  <select className="input" value={explicitMachine ?? ""} disabled={busy || confirmOver || ownerMachine !== null} onChange={(e) => setPicked(e.target.value)} data-testid="task-start-machine">
+                  <select className="input" value={explicitMachine ?? ""} disabled={busy || confirmOver || !!reservation || ownerMachine !== null} onChange={(e) => setPicked(e.target.value)} data-testid="task-start-machine">
                     <option value="">자동{where ? ` · ${where}${slotSuffix(where)}` : ""}</option>
                     {machines
                       .filter((o) => choice === "" || cands.includes(o.machine))
@@ -198,7 +210,7 @@ export function StartDialog({ project, task, owners, allowOverLimit, onStarted, 
                 </label>
                 <label className="task-field">
                   <span>모델</span>
-                  <select className="input" value={profile} disabled={busy || confirmOver || fixed.profile} onChange={(e) => setProfile(e.target.value)} data-testid="task-start-profile">
+                  <select className="input" value={reservation?.profile ?? profile} disabled={busy || confirmOver || !!reservation || fixed.profile} onChange={(e) => setProfile(e.target.value)} data-testid="task-start-profile">
                     {profiles.length === 0 && <option value="">기본 profile</option>}
                     {profiles.map((p) => (
                       <option key={p} value={p}>
@@ -220,12 +232,16 @@ export function StartDialog({ project, task, owners, allowOverLimit, onStarted, 
                   {w}
                 </p>
               ))}
-              {over && slot && <p className="banner task-start-limit" data-testid="task-start-limit">{where}의 열린 thread {slot.open}개가 한도 {slot.limit}개를 사용 중이다. 상세의 「자리 나면 시작 예약」으로 예약한다.</p>}
-              {confirmOver && slot && <section className="banner task-start-warning task-start-over-confirm" role="alert" data-testid="task-start-over-confirm">
+              {over && slot && !reservation && <p className="banner task-start-limit" data-testid="task-start-limit">{where}의 열린 thread {slot.open}개가 한도 {slot.limit}개를 사용 중이다. 상세의 「자리 나면 시작 예약」으로 예약한다.</p>}
+              {confirmOver && <section className="banner task-start-warning task-start-over-confirm" role="alert" data-testid="task-start-over-confirm">
                 <h3>한도를 무시하고 시작할까요?</h3>
-                <p>「{task.title}」을 {where}에서 바로 시작합니다. 현재 확인한 열린 thread는 {slot.open}개, 한도는 {slot.limit}개입니다. 이 thread도 열린 수에 포함하며, 한도 아래로 자리가 날 때까지 예약은 기다립니다. 누가 언제 시작했는지 기록합니다.</p>
-                <div className="task-start-over-actions">
-                  <button type="button" className="btn" disabled={busy} onClick={() => setConfirmOver(false)}>돌아가기</button>
+                {reservation ? <>
+                  <p>{where ?? "자동 배정"} · {reservation.profile}{reservation.account ? " · " + reservation.account : ""}{slot && slot.limit != null ? " · 열린 thread " + slot.open + "/" + slot.limit : ""}</p>
+                  {before.length > 0 && <p>아직 끝나지 않은 앞 할 일 {before.map((t, i) => ids[i] + " 「" + t.title + "」").join(", ")}을 기다리지 않고 시작할까요?</p>}
+                </> : slot && <p>「{task.title}」을 {where}에서 바로 시작합니다. 현재 확인한 열린 thread는 {slot.open}개, 한도는 {slot.limit}개입니다. 이 thread도 열린 수에 포함하며, 한도 아래로 자리가 날 때까지 예약은 기다립니다. 누가 언제 시작했는지 기록합니다.</p>}
+                {error && <p className="task-form-error" role="alert" data-testid="task-start-error">{error}{reservation && !/다시|확인한다|갱신한다/.test(error) && " · 예약 상태를 확인하고 다시 시도하세요."}</p>}
+                <div className="task-start-over-actions" ref={actions}>
+                  <button type="button" className="btn" disabled={busy} onClick={() => setConfirmed(null)}>돌아가기</button>
                   <button type="button" className="btn btn-primary" disabled={busy || problem !== null} data-testid="task-start-over-go" onClick={() => void start(true)}>확인하고 시작</button>
                 </div>
               </section>}
@@ -237,7 +253,7 @@ export function StartDialog({ project, task, owners, allowOverLimit, onStarted, 
               </section>
             </>
           )}
-          {error && (
+          {error && !confirmOver && (
             <p className="task-form-error" role="alert" data-testid="task-start-error">
               {error}
             </p>
@@ -247,9 +263,9 @@ export function StartDialog({ project, task, owners, allowOverLimit, onStarted, 
           <button type="button" className="btn" disabled={busy} onClick={onClose}>
             취소
           </button>
-          {over && allowOverLimit && <button type="button" className="btn" disabled={busy || problem !== null || confirmOver} data-testid="task-start-over" onClick={() => setConfirmOver(true)}>한도 무시하고 시작</button>}
-          <button className="btn btn-primary" disabled={!preview || busy || !!waiting || problem !== null || over} title={problem ?? undefined} data-testid="task-start-go">
-            {busy ? "시작하는 중" : over ? "자리 대기" : "시작"}
+          {forceOnly && allowOverLimit && <button type="button" className="btn" disabled={busy || problem !== null || confirmOver} data-testid="task-start-over" onClick={() => { setError(null); setConfirmed(confirmation); }}>한도 무시하고 시작</button>}
+          <button className="btn btn-primary" disabled={!preview || busy || !!waiting || problem !== null || forceOnly} title={problem ?? undefined} data-testid="task-start-go">
+            {busy ? "시작하는 중" : forceOnly ? "자리 대기" : "시작"}
           </button>
         </footer>
       </form>

@@ -892,6 +892,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                         account_size,
                         start_id,
                         over_limit,
+                        confirm_after,
                         user_request,
                         ignore_reservation,
                         auto_mode,
@@ -937,6 +938,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     };
                     let req = FrontRequest::ThreadStart {
                         over_limit,
+                        confirm_after,
                         user_request: user_request.filter(|_| over_limit || ignore_reservation),
                         ignore_reservation,
                         holds,

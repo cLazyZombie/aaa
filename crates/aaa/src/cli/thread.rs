@@ -33,9 +33,12 @@ pub(super) struct PostArgs {
 
 #[derive(Args)]
 pub(super) struct ThreadStartArgs {
-    /// 사용자가 직접 실행 한도를 무시하고 시작한다(자동 시작·예약에는 쓰지 않는다)
+    /// 사용자가 직접 실행 한도를 무시하고 시작한다(예약도 지정 가능)
     #[arg(long)]
     pub(super) over_limit: bool,
+    /// 완료를 기다리지 않기로 확인한 앞 할 일 ID(쉼표 구분)
+    #[arg(long, requires = "over_limit", value_delimiter = ',')]
+    pub(super) confirm_after: Option<Vec<String>>,
     /// coordinator가 해당 task를 강제 시작하거나 auto mode를 바꾸라는 사용자 지시 근거를 남긴다(--over-limit·--auto-mode·
     /// --ignore-reservation과 함께)
     #[arg(long)]

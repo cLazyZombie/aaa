@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { token } from "../../../scripts/fixture-secret.mjs";
-import { aaa, step, browser, webkit, pairPage, domIs, root, shot } from "../lib/harness.mjs";
+import { aaa, step, browser, webkit, pairPage, domIs, root, shot, until } from "../lib/harness.mjs";
 
 // 같은 가짜 프로그램을 Claude harness로 실행해 계정 선택과 선행 조건을 함께 검사한다.
 const config = `${root}/c/host.toml`;
@@ -77,4 +77,40 @@ export default async function () {
       }
     }
   } finally { await wk.close(); }
+  await step("예약한 할 일을 한도 무시로 시작하고 지정 계정과 선행을 유지한다", async () => {
+    aaa("machine", "max-threads", "labA", "1");
+    for (const title of ["자리 보유", "앞 일", "강제 시작"]) {
+      aaa("task", "add", title, "--profile", title === "강제 시작" ? "fake-claude" : "fake", "--machine", "labA",
+        "--repo", "작업 폴더", "--note", "독립 작업 범위");
+    }
+    aaa("thread", "start", "--from-task", "자리 보유");
+    aaa("task", "reserve", "강제 시작", "--account", "sample", "--after", "앞 일");
+    aaa("ticker", "tick");
+    const entry = () => aaa("task", "queue").entries.find(q => q.task.title === "강제 시작");
+    const before = entry();
+    assert.equal(before.state, "queued");
+    const { page } = await pairPage(browser, aaa("web", "pair").code, { width: 1280, height: 800 }, { hash: "#tasks" });
+    try {
+      await page.locator('.task-row[data-title="강제 시작"] .task-pick').click();
+      await page.getByTestId("task-handoff-start").click();
+      await page.getByTestId("task-start-over").click();
+      const confirm = page.getByTestId("task-start-over-confirm");
+      assert.ok((await confirm.innerText()).includes(before.after_short_id));
+      assert.match(await confirm.innerText(), /앞 일/);
+      await confirm.getByText("돌아가기").click();
+      assert.equal(entry().thread, null);
+      await page.getByTestId("task-start-over").click();
+      await page.getByTestId("task-start-over-go").click();
+      await page.getByTestId("task-start").waitFor({ state: "hidden" });
+      const started = await until("예약 기동", () => {
+        const id = entry().thread;
+        const thread = id && aaa("thread", "show", id);
+        return thread?.status === "open" && thread;
+      });
+      assert.equal(started.profile, "fake-claude");
+      assert.equal(started.account, "sample");
+      assert.ok(started.over_limit.actor.startsWith("device:"));
+      assert.deepEqual(entry().after_all, before.after_all);
+    } finally { await page.context().close(); }
+  });
 }

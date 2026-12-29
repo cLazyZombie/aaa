@@ -490,6 +490,7 @@ host는 작업 의도가 남은 idle thread가 새 보고·질문 없이 90초 �
 - 별도 thread start로 예약을 우회하지 않는다. 머신별 한도는 사용자와 coordinator가 `aaa machine max-threads`나 웹 기기 정보에서
   조정할 수 있다. 사용자가 채팅에서 그 task를 한도 무시하고 강제로 시작하라고 명시했을 때만
   `aaa thread start --from-task <ID> --link-task --over-limit --user-request '<사용자 지시 근거>'`를 쓴다.
+  예약을 따로 풀지 않는다. 미완료 앞 할 일을 기다리지 않는 것까지 사용자에게 확인한 뒤에만 `--confirm-after d-0002,d-0003`으로 모두 지정한다.
   일반 시작 승인·자리 대기·inbox 요청은 강제 시작 승인이 아니다. 강제 시작도 해당 머신 열린 수에 넣고 예약은 계속 머신 한도를 지킨다.
 
 ## 머신 배정

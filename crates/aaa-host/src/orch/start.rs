@@ -198,8 +198,8 @@ impl Host {
         {
             return self.thread_show(&a.project, &id);
         }
-        if a.over_limit.is_some() && (origin.is_some() || a.reservation.is_some() || a.role != Role::Worker) {
-            return Err(bad("예약·자동 시작은 실행 한도를 무시할 수 없다"));
+        if a.over_limit.is_some() && (origin.is_some() || a.role != Role::Worker) {
+            return Err(bad("자동 시작은 실행 한도를 무시할 수 없다"));
         }
         if a.role == Role::Evaluator {
             return Err(crate::legacy_mission::removed());

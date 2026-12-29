@@ -1074,6 +1074,128 @@ impl Host {
         }
     }
 
+    // 호출자가 queue_gate를 잡고 있다. 일반 예약과 같은 DB 선점으로 기동 ID와 예약을 함께 기록한다.
+    pub(crate) async fn force_reserved(
+        self: &Arc<Self>,
+        mut a: StartArgs,
+        row: &TaskReservation,
+        confirmed: Option<&[String]>,
+        actor: &str,
+    ) -> Result<FrontResponse, ErrorBody> {
+        let project = a.project.clone();
+        let t = a.start_task.as_ref().ok_or_else(|| internal("시작할 task가 없다"))?;
+        if row.state != S::Queued
+            || row.approved_block != t.block_sha256
+            || t.thread.is_some()
+            || model_selection(self, &row.profile)?.2 != row.profile_revision
+        {
+            return Err(err(ErrorCode::Conflict, "예약 내용이나 모델이 바뀌었다. 예약을 갱신한다"));
+        }
+        let tasks = self.task_list(&project)?;
+        let mut waiting = Vec::new();
+        for (i, id) in row.predecessors().iter().enumerate() {
+            let label = row.predecessor_labels().get(i).unwrap_or(id);
+            match self.after_done(&project, &tasks, id)? {
+                Some(true) => {}
+                Some(false) => waiting.push(label.clone()),
+                None => return Err(err(ErrorCode::Conflict, format!("앞 할 일 {label}이 없다. 예약을 갱신한다"))),
+            }
+        }
+        let seen = confirmed.unwrap_or_default();
+        if waiting.iter().any(|id| !seen.contains(id)) {
+            return Err(err(
+                ErrorCode::Conflict,
+                format!(
+                    "앞 할 일 {} 미완료. 다시 열어 확인한다. CLI는 사용자 확인 후 --confirm-after {}",
+                    waiting.join(", "),
+                    waiting.join(",")
+                ),
+            ));
+        }
+        if a.account.is_some() && a.account != row.account {
+            return Err(err(ErrorCode::Conflict, "예약 계정과 다르다. 예약 계정을 확인한다"));
+        }
+        a.account.clone_from(&row.account);
+        a.profile.clone_from(&row.profile);
+        a.machine.clone_from(&row.machine);
+        a.reservation = Some((row.task_id.clone(), row.approved_block.clone()));
+        // 계정 풀 대기 요청을 따로 만들지 않는다. 계정 자동 선택도 선점 트랜잭션에서 한다.
+        a.pool = None;
+        a.repo = None;
+        a.kind = aaa_proto::ThreadKind::Dir;
+        self.apply_task_repo(&mut a, row.task.repo.as_deref(), None)?;
+        match self.thread_start(a, actor).await {
+            Ok(v) => {
+                self.queue_changed(&project);
+                Ok(FrontResponse::Thread(Box::new(v)))
+            }
+            Err(e) => {
+                if let Some(q) = self.db.queue_get(&project, &row.task_id).map_err(internal)?
+                    && let Some(id) = &q.thread
+                {
+                    let rec = self.load(&project, id)?;
+                    if rec.status == ThreadStatus::Starting {
+                        return Err(err(ErrorCode::Conflict, format!("{id} 기동 결과 확인 중. 예약 상태를 확인한다")));
+                    }
+                    self.restore_force_failure(&project, &q, &rec)?;
+                    return Err(err(e.code, format!("시작 실패 · 예약 유지. {}", rec.error.unwrap_or(e.message))));
+                }
+                Err(e)
+            }
+        }
+    }
+
+    // 응답 중단·host 재기동 뒤에도 확정 실패만 되돌린다. 결과를 모르는 Starting은 다시 띄우지 않는다.
+    fn restore_force_failure(
+        &self,
+        project: &str,
+        row: &TaskReservation,
+        rec: &crate::orch::ThreadRec,
+    ) -> Result<bool, ErrorBody> {
+        if row.state != S::Starting || rec.status != ThreadStatus::Failed || rec.over_limit.is_none() {
+            return Ok(false);
+        }
+        if let Some(t) = self.task_list(project)?.iter().find(|t| t.id.as_ref() == Some(&row.task_id))
+            && t.thread.as_ref() == Some(&rec.id)
+        {
+            let op = TaskOp::Update {
+                at: at(t),
+                title: None,
+                owner: None,
+                person: false,
+                profile: None,
+                machine: None,
+                review: None,
+                notes: None,
+                thread: Some(String::new()),
+                done: None,
+                repo: None,
+            };
+            let (conflict, _) =
+                self.task_write(project, &self.project_dir(project)?, &[op], None, "host", &empty_ctx(), false)?;
+            if let Some((_, reason, _)) = conflict {
+                return Err(err(ErrorCode::Conflict, reason));
+            }
+        }
+        self.db
+            .queue_change(project, "host", |rows| {
+                if let Some(r) = rows
+                    .iter_mut()
+                    .find(|r| r.task_id == row.task_id && r.thread == row.thread && r.state == S::Starting)
+                {
+                    r.thread = None;
+                    r.launch_id = None;
+                    r.state = S::Queued;
+                    r.reason = "한도 무시 시작 실패 · 예약 유지".into();
+                    r.updated_ms = aaa_common::util::now_ms();
+                }
+                Ok(())
+            })
+            .map_err(internal)?;
+        self.queue_changed(project);
+        Ok(true)
+    }
+
     pub(crate) async fn queue_pass(self: &Arc<Self>, project: &str) -> Result<(), ErrorBody> {
         self.project_dir(project)?;
         // 빈 주기 조회가 rename의 try_lock을 밀어내지 않게 한다. 파일 제거 뒤
@@ -1110,6 +1232,9 @@ impl Host {
                     if r.status == ThreadStatus::Open {
                         self.spawn_brief(project, tid);
                     }
+                }
+                if self.restore_force_failure(project, &row, &r)? {
+                    continue;
                 }
                 let workspace = row.task.repo.as_deref().unwrap_or(tasks::REPO_DIR);
                 let running_reason = if let Some(machine) = &row.machine {

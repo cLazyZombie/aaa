@@ -1179,6 +1179,8 @@ export function TasksView({
         <StartDialog
           project={project}
           allowOverLimit={apiAtLeast(frontApi, [1, 98])}
+          reservation={apiAtLeast(frontApi, [1, 217]) ? board?.queue?.find(q => q.task_id === dialog.task.id && q.state === "queued") : undefined}
+          tasks={board?.tasks ?? []}
           task={dialog.task}
           owners={owners}
           onClose={() => setDialog(null)}

@@ -832,6 +832,10 @@ pub enum FrontRequest {
         #[serde(default)]
         #[ts(optional, as = "Option<bool>")]
         over_limit: bool,
+        /// 사용자가 완료 전에 시작하기로 확인한 앞 할 일의 표시 ID. 빈 목록도 예약이 있어야 한다.
+        #[serde(default)]
+        #[ts(optional, as = "Option<Vec<String>>")]
+        confirm_after: Option<Vec<String>>,
         /// coordinator는 해당 task를 강제로 시작하라는 사용자 지시 근거를 한 줄로 남긴다.
         #[serde(default)]
         #[ts(optional, as = "Option<String>")]

@@ -155,9 +155,12 @@ impl FrontClient {
 
     pub async fn call(&mut self, body: FrontRequest) -> Result<Result<FrontResponse, ErrorBody>> {
         let start = match &body {
-            FrontRequest::ThreadStartAccount { start, .. } => &**start,
+            FrontRequest::ThreadStartAccount { start, .. } | FrontRequest::ThreadStartPool { start, .. } => &**start,
             other => other,
         };
+        if matches!(start, FrontRequest::ThreadStart { confirm_after: Some(_), .. }) && self.proto.minor < 217 {
+            bail!("앞 할 일 확인에는 Front API 1.217 이상 host가 필요하다");
+        }
         if matches!(start, FrontRequest::ThreadStart { over_limit: true, .. }) && self.proto.minor < 98 {
             bail!("한도 무시 시작에는 Front API 1.98 이상 host가 필요하다");
         }

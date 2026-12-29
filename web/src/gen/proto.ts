@@ -1757,6 +1757,10 @@ new?: boolean, } | { "op": "profiles", machine: string | null, } | { "op": "prof
  */
 over_limit?: boolean,
 /**
+ * 사용자가 완료 전에 시작하기로 확인한 앞 할 일의 표시 ID. 빈 목록도 예약이 있어야 한다.
+ */
+confirm_after?: Array<string>,
+/**
  * coordinator는 해당 task를 강제로 시작하라는 사용자 지시 근거를 한 줄로 남긴다.
  */
 user_request?: string,

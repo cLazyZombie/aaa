@@ -557,6 +557,7 @@ impl Host {
             FrontRequest::ProfileResolve { name } => self.profile_resolve(name.as_deref()),
             FrontRequest::ThreadStart {
                 over_limit,
+                confirm_after,
                 user_request,
                 ignore_reservation,
                 holds,
@@ -618,8 +619,17 @@ impl Host {
                     let use_pool =
                         a.account.is_none() && (a.pool.is_some() || self.pool_project_enabled(&a.project)?);
                     // 계정 대기는 읽은 승인판을 원장에 등록할 때까지 내용 편집과 같은 문을 쓴다.
-                    let _queue =
-                        if use_pool && from_task.is_some() { Some(self.queue_gate.lock().await) } else { None };
+                    let _queue = if (use_pool || a.over_limit.is_some()) && from_task.is_some() {
+                        Some(self.queue_gate.lock().await)
+                    } else {
+                        None
+                    };
+                    if confirm_after.is_some() && (a.over_limit.is_none() || from_task.is_none()) {
+                        return Err(err(
+                            ErrorCode::BadRequest,
+                            "앞 할 일 확인은 예약한 task의 한도 무시 시작에만 쓴다",
+                        ));
+                    }
                     let start_text = (use_pool && from_task.is_some())
                         .then(|| crate::coord::TaskStartText { title: a.title.clone(), task: a.task.clone() });
                     let (mut warnings, picked) = match from_task {
@@ -647,10 +657,19 @@ impl Host {
                                 if let Some(tid) = &q.thread {
                                     return self.thread_show(&a.project, tid).map(Box::new).map(FrontResponse::Thread);
                                 }
+                                if a.over_limit.is_some() {
+                                    if let Some(reason) = w {
+                                        return Err(err(ErrorCode::Conflict, reason));
+                                    }
+                                    return Box::pin(self.force_reserved(a, q, confirm_after.as_deref(), actor)).await;
+                                }
                                 return Err(err(
                                     ErrorCode::Conflict,
                                     "예약한 task는 host가 시작한다. queue를 보거나 예약을 취소한다",
                                 ));
+                            }
+                            if confirm_after.is_some() {
+                                return Err(err(ErrorCode::Conflict, "예약이 바뀌었다. 할 일을 다시 연다"));
                             }
                             let placed = self.apply_task_repo(&mut a, t.repo.as_deref(), kind_given)?;
                             (w.into_iter().chain(placed).collect::<Vec<_>>(), Some(t))
