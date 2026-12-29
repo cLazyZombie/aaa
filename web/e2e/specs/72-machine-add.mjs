@@ -10,7 +10,7 @@ import { machinePassword } from "../lib/machine-password.mjs";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import net from "node:net";
 import readline from "node:readline";
-import { root, procs, aaa, AA, step, browser, pairPage, openSettings, shot, inTime } from "../lib/harness.mjs";
+import { root, track, aaa, AA, step, browser, pairPage, openSettings, shot, inTime } from "../lib/harness.mjs";
 
 const lab = `${root}/sshlab`;
 const sshd = ["/usr/sbin/sshd", "/usr/bin/sshd"].find((p) => fs.existsSync(p));
@@ -47,7 +47,7 @@ export default async function ({ page }) {
   const fingerprint = execFileSync("ssh-keygen", ["-lf", `${lab}/hostkey.pub`], { encoding: "utf8" }).split(" ")[1];
   await step("실험실 sshd 시작", async () => {
     const p = spawn(sshd, ["-f", `${lab}/sshd_config`, "-D", "-e"], { stdio: ["ignore", "ignore", "pipe"] });
-    procs.set("sshd", p);
+    track("sshd", p);
     await inTime(
       new Promise((done, fail) => {
         readline.createInterface({ input: p.stderr }).on("line", (l) => l.includes("Server listening") && done());
@@ -138,7 +138,7 @@ export default async function ({ page }) {
     const result = await new Promise((resolve) => {
       const child = execFile("ssh", ["-F", `${lab}/ssh_config`, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", `UserKnownHostsFile=${root}/s/host/ssh/known_hosts`, "lab", command],
         { encoding: "utf8" }, (error, stdout, stderr) => resolve({ code: error?.code ?? 0, stdout, stderr }));
-      procs.set("install-probe-ssh", child);
+      track("install-probe-ssh", child);
       child.stdin.end();
     });
     if (result.code !== 3 || result.stdout || result.stderr) throw new Error(`비특권 SSH 거부: ${JSON.stringify(result)}`);

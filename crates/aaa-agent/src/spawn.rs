@@ -198,19 +198,21 @@ impl Agent {
             cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
         }
         let mut child = cmd.spawn_guarded().context("session host 실행")?;
-        {
-            use std::io::Write;
-            let startup = aaa_session::files::Startup { spec: file.spec.clone(), credential };
-            let mut pipe = child.stdin.take().context("실행 전달 pipe가 없다")?;
-            pipe.write_all(&serde_json::to_vec(&startup).map_err(|_| anyhow::anyhow!("실행 전달 형식 오류"))?)
-                .context("실행 전달 pipe 오류")?;
-        }
         let pid = child.id();
-        // 좀비가 남지 않게 기다리는 thread. agent가 먼저 끝나면 OS 감독자가 거둔다.
+        let pipe = child.stdin.take();
+        // 좀비가 남지 않게 기다리는 thread. 아래 전달이 실패해도 거두도록 먼저 띄운다.
+        // agent가 exec로 새 판이 되면 새 판이 이어 거두고, 끝나면 OS 감독자가 거둔다.
         let (exit_tx, mut exit_rx) = tokio::sync::oneshot::channel();
         std::thread::spawn(move || {
             let _ = exit_tx.send(child.wait());
         });
+        {
+            use std::io::Write;
+            let startup = aaa_session::files::Startup { spec: file.spec.clone(), credential };
+            let mut pipe = pipe.context("실행 전달 pipe가 없다")?;
+            pipe.write_all(&serde_json::to_vec(&startup).map_err(|_| anyhow::anyhow!("실행 전달 형식 오류"))?)
+                .context("실행 전달 pipe 오류")?;
+        }
         let mut startup_exit = None;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         loop {

@@ -1,11 +1,13 @@
 //! E2E 실험실: 한 머신에 host와 agent backend 여러 개를 각자 다른 설정·상태 폴더로 띄운다(결정 3).
 //!
 //! - Unix는 UDS 길이 제한(macOS 104바이트) 때문에 `/tmp/aae-<pid>-<n>`처럼 짧게 둔다. Windows는 Named Pipe라 임시 폴더를 쓴다.
-//! - 띄운 프로세스는 `Child`로만 잡고, 끝날 때 그 PID만 종료한다. session host(setsid로 분리)는
-//!   상태 폴더의 meta.json에 적힌 PID 중 명령줄이 이 실험실 경로를 가리키는 것만 종료한다.
-//! - 개발 모드 host가 띄우는 로컬 agent(`--dev-mode`, setsid로 분리)는 실험실이 끝내지 못한다. 그래서 `Lab::node`는
-//!   `[local_agent]`가 없는 host.toml에 `mode = "none"`을 넣는다. host.toml 없이(`None`) 만든 node에서 `host`를 띄우거나
-//!   개발 모드를 일부러 쓰는 시험은 그 agent를 직접 끝낸다.
+//! - 띄운 프로세스는 `Child`로만 잡는다. Unix에서는 실험실마다 정리 프로세스(`cleanup.py`)를 하나 두고, 시험이 끝나거나
+//!   신호로 끊기면(SIGKILL 포함) 그것이 이 실험실의 직접 자식·session host·배포 감시와 그 자손만 끝낸다. session host
+//!   (setsid로 분리)는 상태 폴더의 meta.json에 적힌 PID 중 명령줄이 이 실험실 경로를 가리키는 것만 본다.
+//!   Windows는 정상 종료와 panic 때만 `Drop`이 끝낸다.
+//! - 개발 모드 host가 띄우는 로컬 agent(`--dev-mode`, setsid로 분리)는 host가 먼저 끝나면 실험실이 끝내지 못한다. 그래서
+//!   `Lab::node`는 `[local_agent]`가 없는 host.toml에 `mode = "none"`을 넣는다. host.toml 없이(`None`) 만든 node에서
+//!   `host`를 띄우거나 개발 모드를 일부러 쓰는 시험은 그 agent를 직접 끝낸다.
 
 #![allow(dead_code)]
 
@@ -91,6 +93,8 @@ pub fn variant_binary(source: &Path, target: &Path, variant: &str) {
 pub struct Lab {
     pub root: PathBuf,
     procs: Vec<(String, Child)>,
+    #[cfg(unix)]
+    cleanup: Child,
 }
 
 #[derive(Clone)]
@@ -359,7 +363,40 @@ impl Lab {
         let root = if cfg!(unix) { PathBuf::from("/tmp").join(name) } else { std::env::temp_dir().join(name) };
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        Lab { root, procs: vec![] }
+        #[cfg(unix)]
+        let cleanup = {
+            use std::os::unix::process::CommandExt;
+            Command::new("python3")
+                .args(["-I", "-S", concat!(env!("CARGO_MANIFEST_DIR"), "/tests/lab/cleanup.py")])
+                .arg(&root)
+                .arg(std::process::id().to_string())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                // 시험의 process group에 온 신호로 함께 끝나지 않는다.
+                .process_group(0)
+                .spawn_guarded()
+                .expect("실험실 정리 프로세스 실행(python3)")
+        };
+        Lab {
+            root,
+            procs: vec![],
+            #[cfg(unix)]
+            cleanup,
+        }
+    }
+
+    fn own(&mut self, tag: &str, child: Child) -> u32 {
+        let pid = child.id();
+        self.procs.push((tag.to_string(), child));
+        #[cfg(unix)]
+        self.tell_cleanup(&pid.to_string()).expect("실험실 정리 프로세스에 자식 알림");
+        pid
+    }
+
+    #[cfg(unix)]
+    fn tell_cleanup(&mut self, line: &str) -> std::io::Result<()> {
+        use std::io::Write;
+        self.cleanup.stdin.as_mut().expect("정리 프로세스 입력").write_all(format!("{line}\n").as_bytes())
     }
 
     /// 설정 폴더에 host.toml을 쓴다. agent_listen·web listen은 `127.0.0.1:0`이면 OS가 고른다.
@@ -409,9 +446,7 @@ impl Lab {
     pub fn spawn_command(&mut self, tag: &str, mut cmd: Command) -> u32 {
         let log = std::fs::File::create(self.root.join(format!("{tag}.log"))).unwrap();
         let child = cmd.stdout(log.try_clone().unwrap()).stderr(log).spawn_guarded().expect("spawn");
-        let pid = child.id();
-        self.procs.push((tag.to_string(), child));
-        pid
+        self.own(tag, child)
     }
 
     /// 출력을 읽어야 하는 프로세스(예: enroll)
@@ -424,9 +459,7 @@ impl Lab {
         let log = std::fs::File::create(self.root.join(format!("{tag}.log"))).unwrap();
         let mut child = node.cmd(args).stdout(Stdio::piped()).stderr(log).spawn_guarded().expect("spawn");
         let out = BufReader::new(child.stdout.take().unwrap());
-        let pid = child.id();
-        self.procs.push((tag.to_string(), child));
-        (pid, out)
+        (self.own(tag, child), out)
     }
 
     /// 띄운 프로세스 하나를 SIGKILL로 끝낸다(갑작스러운 죽음을 흉내 낸다).
@@ -519,7 +552,7 @@ impl Lab {
 }
 
 #[cfg(unix)]
-fn command_of(pid: u32) -> Option<String> {
+pub fn command_of(pid: u32) -> Option<String> {
     let o = captured(Command::new("ps").args(["-o", "command=", "-p", &pid.to_string()])).ok()?;
     let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
     (!s.is_empty()).then_some(s)
@@ -536,37 +569,21 @@ fn command_of(pid: u32) -> Option<String> {
 
 impl Drop for Lab {
     fn drop(&mut self) {
+        #[cfg(unix)]
+        let cleaned = self.tell_cleanup("end").and_then(|()| self.cleanup.wait());
         for (_, c) in &mut self.procs {
             let _ = c.kill();
             let _ = c.wait();
         }
-        // 독립 배포 감시는 agent의 Child가 아니다. 기록 PID와 실제 명령의 실험실 경로를 함께 확인한다.
-        #[cfg(unix)]
-        if let Ok(nodes) = std::fs::read_dir(&self.root) {
-            for node in nodes.flatten() {
-                let state = node.path().join("s");
-                let Ok(records) = std::fs::read_dir(state.join("agent/deployments")) else { continue };
-                for entry in records.flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".guard.json")) {
-                    let Ok(bytes) = std::fs::read(entry.path()) else { continue };
-                    let Ok(view) = serde_json::from_slice::<Value>(&bytes) else { continue };
-                    let Some(pid) = view["worker_pid"].as_u64().and_then(|p| u32::try_from(p).ok()) else { continue };
-                    if command_of(pid)
-                        .is_some_and(|c| c.contains("deployment-guard") && c.contains(&*state.to_string_lossy()))
-                    {
-                        unsafe {
-                            libc::kill(pid as i32, libc::SIGKILL);
-                        }
-                    }
-                }
-            }
-        }
+        #[cfg(windows)]
         for pid in self.session_hosts() {
-            #[cfg(unix)]
-            unsafe {
-                libc::kill(pid as i32, libc::SIGKILL)
-            };
-            #[cfg(windows)]
             let _ = Command::new("taskkill").args(["/F", "/T", "/PID", &pid.to_string()]).capture_output();
+        }
+        #[cfg(unix)]
+        if !cleaned.as_ref().is_ok_and(|status| status.success()) {
+            let problem = format!("실험실 프로세스 정리 실패: {cleaned:?}, {}", self.root.display());
+            assert!(std::thread::panicking(), "{problem}");
+            eprintln!("{problem}");
         }
         if !std::thread::panicking() {
             let _ = std::fs::remove_dir_all(&self.root);

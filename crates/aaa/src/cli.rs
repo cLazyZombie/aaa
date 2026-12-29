@@ -78,6 +78,10 @@ pub fn main() -> ExitCode {
         Cmd::SessionHost { .. } => ProcessKind::SessionHost,
         _ => ProcessKind::Cli,
     });
+    #[cfg(target_os = "macos")]
+    if matches!(cli.cmd, Cmd::Host | Cmd::Agent(AgentArgs { cmd: None, .. }) | Cmd::ServiceRun { .. }) {
+        crate::restart::adopt_children();
+    }
     if let Cmd::Install(args) = &cli.cmd {
         init_log("off");
         return crate::install::run(

@@ -5305,3 +5305,4 @@ E2E 134의 Codex 초기 사용량 응답·native press 경합 대조와 수리�
 - [사용자 영상 올리기 측정·검증(t-3539)](testing-user-video-t-3539.md)
 
 - [예약 시작과 음성 대화 조회 검증(t-3651)](testing-thread-messages-t-3651.md)
+- [끝난 자식 거두기와 시험 프로세스 정리 검증(t-3657)](testing-process-cleanup-t-3657.md)

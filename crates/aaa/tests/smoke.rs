@@ -10,6 +10,69 @@ use lab::{Lab, Node, read_line_containing, tree, wait_for, wait_for_diag};
 
 const T: Duration = Duration::from_secs(30);
 
+/// 시험 프로세스가 SIGKILL로 끊겨 `Drop`이 돌지 못해도 실험실의 host·agent·session host와 pane 프로그램이 남지 않는다.
+#[cfg(unix)]
+#[test]
+fn interrupted_test_leaves_no_lab_processes() {
+    use aaa_common::child_process::StdCommandExt as _;
+    use std::process::{Command, Stdio};
+
+    const READY: &str = "AAA_TEST_INTERRUPTED_LAB";
+    if let Some(ready) = std::env::var_os(READY) {
+        // 끊길 시험: 띄운 것의 PID를 알리고 바깥 시험이 끊을 때까지 기다린다.
+        let mut lab = Lab::new();
+        let node =
+            lab.node("n", Some("schema = 1\n[host]\nagent_listen = '127.0.0.1:0'\n[web]\nlisten = '127.0.0.1:0'\n"));
+        let mut pids = vec![lab.spawn("host", &node, &["host"])];
+        lab.wait_host_ready("host", &node);
+        pids.push(lab.spawn("agent", &node, &["agent", "--name", "labA"]));
+        node.wait_connected("labA", T);
+        let pane = node.new_pane(None, "labA", None, &["/bin/sh", "-c", "echo pane-$$-pid; exec sleep 600"], None);
+        let line = node.wait_output(&pane, "-pid", T)["matched_line"].as_str().unwrap().to_string();
+        pids.push(node.session_host_pid(&pane).unwrap());
+        pids.push(line.trim().trim_start_matches("pane-").trim_end_matches("-pid").parse().unwrap());
+        let text = serde_json::json!({ "root": lab.root, "pids": pids }).to_string();
+        let partial = lab.root.join("ready.json");
+        std::fs::write(&partial, text).unwrap();
+        std::fs::rename(partial, ready).unwrap();
+        loop {
+            std::thread::park();
+        }
+    }
+
+    let outer = Lab::new();
+    let ready = outer.root.join("ready.json");
+    let mut inner = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "interrupted_test_leaves_no_lab_processes"])
+        .env(READY, &ready)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn_guarded()
+        .unwrap();
+    let started: serde_json::Value = wait_for("끊을 시험 준비", T, || {
+        assert!(inner.try_wait().unwrap().is_none(), "끊을 시험이 준비 전에 끝났다");
+        serde_json::from_slice(&std::fs::read(&ready).ok()?).ok()
+    });
+    let pids: Vec<u32> = serde_json::from_value(started["pids"].clone()).unwrap();
+    let commands: Vec<_> = pids.iter().map(|pid| lab::command_of(*pid).expect("끊기 전에는 살아 있다")).collect();
+    inner.kill().unwrap();
+    inner.wait().unwrap();
+    let running = || -> Vec<_> {
+        pids.iter().zip(&commands).filter(|(pid, was)| lab::command_of(**pid).as_ref() == Some(*was)).collect()
+    };
+    let deadline = std::time::Instant::now() + T;
+    while !running().is_empty() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let left = running();
+    // 떨어질 때도 이 시험이 띄운 것을 남기지 않는다.
+    for (pid, _) in &left {
+        unsafe { libc::kill(**pid as i32, libc::SIGKILL) };
+    }
+    assert!(left.is_empty(), "끊긴 시험이 남긴 프로세스: {left:?}");
+    std::fs::remove_dir_all(started["root"].as_str().unwrap()).unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn agy_config_and_profiles_use_a_person_terminal_and_the_model_catalog() {

@@ -16,6 +16,7 @@ import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { launchChromium } from "./lib/chromium-launch.mjs";
+import { labCleanup } from "./lib/session-cleanup.mjs";
 
 const require = createRequire(path.join(process.env.NODE_PATH ?? process.cwd(), "noop.js"));
 const { chromium } = require("playwright");
@@ -51,6 +52,7 @@ function start(tag, env, ...args) {
   const log = fs.openSync(`${root}/${tag}.log`, "w");
   const p = spawn(AA, args, { env, stdio: ["ignore", log, log] });
   procs.set(tag, p);
+  labProcesses.own(p.pid);
   return p;
 }
 
@@ -79,23 +81,9 @@ function freePort() {
   });
 }
 
-/** setsid로 떨어진 session host 중 이 실험실 것만 PID로 끝낸다 */
-function killSessionHosts(state) {
-  const dir = `${state}/agent/sessions`;
-  if (!fs.existsSync(dir)) return;
-  for (const id of fs.readdirSync(dir)) {
-    try {
-      const meta = JSON.parse(fs.readFileSync(`${dir}/${id}/meta.json`, "utf8"));
-      const cmd = execFileSync("ps", ["-o", "command=", "-p", String(meta.host_pid)], { encoding: "utf8" });
-      if (cmd.includes(`${dir}/${id}`)) process.kill(meta.host_pid, "SIGKILL");
-    } catch {
-      // 이미 끝났다
-    }
-  }
-}
-
 fs.rmSync(root, { recursive: true, force: true });
 for (const d of ["c", "s", "cb", "sb", "work", "workb", "usagehome", "home", "tmp"]) fs.mkdirSync(`${root}/${d}`, { recursive: true });
+const labProcesses = labCleanup(root);
 execFileSync("mkfifo", [`${root}/finish-thread`]);
 const webPort = await freePort();
 const agentPort = await freePort();
@@ -523,9 +511,7 @@ text = "진행 중인 일과 막힌 일을 확인하고 다음 할 일을 정리
   throw error;
 } finally {
   await browser.close();
-  await Promise.all([...procs.values()].map(p => p.exitCode !== null ? Promise.resolve() : new Promise(resolve => { p.once("exit", resolve); p.kill("SIGKILL"); })));
-  killSessionHosts(`${root}/s`);
-  killSessionHosts(`${root}/sb`);
+  await labProcesses.end();
   if (ok) fs.rmSync(root, { recursive: true, force: true });
   else console.error(`실험실을 남겼다: ${root}`);
 }

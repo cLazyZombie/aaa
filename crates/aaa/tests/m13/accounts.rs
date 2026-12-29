@@ -521,7 +521,10 @@ s=socket.create_connection(({host:?},{port}),timeout=30)
 if values.get('stubborn'):
     s.settimeout(None)
     if os.fork()==0:
-        s.close();signal.pause();sys.exit(0)
+        # 로그인 자식보다 오래 PTY를 쥔다. 시험이 연결을 놓거나 어떻게든 끝나면 EOF로 함께 끝난다.
+        s.close()
+        alive=socket.socket(socket.AF_UNIX);alive.connect({alive:?})
+        alive.sendall(f'{{os.getpid()}}\n'.encode());alive.recv(1);os._exit(0)
 s.sendall((json.dumps(dict(tid='login',phase=8,home=str(home.parent),harness=kind,pid=os.getpid()))+'\n').encode())
 assert s.recv(1)==b'1'
 value=values['claude_auth'] if usage else values[kind]
@@ -537,6 +540,7 @@ if kind=='claude' and values.get('claude_json') and (usage or not values.get('se
     (home/'.claude.json').write_text(json.dumps(values['claude_json']))
 "#,
         fixture = fixture,
+        alive = w.scripts.join("alive.sock"),
         os_home = std::env::var_os("HOME").unwrap(),
         host = "127.0.0.1",
         port = gate.0.local_addr().unwrap().port(),
@@ -911,9 +915,24 @@ fn parallel_host_logins_finish_independently_and_cancel_returns_after_cleanup() 
         serde_json::to_vec(&serde_json::json!({"claude":token,"codex":values["codex"],"stubborn":true})).unwrap(),
     )
     .unwrap();
+    // 로그인 자식이 죽어도 남아 PTY를 쥐는 자손. 연결을 쥔 동안만 산다.
+    let alive = std::os::unix::net::UnixListener::bind(w.scripts.join("alive.sock")).unwrap();
+    alive.set_nonblocking(true).unwrap();
+    let mut descendants = Vec::new();
+    let mut hold_descendants = || {
+        for _ in 0..2 {
+            let (stream, _) = wait_for("로그인 자손 준비", T, || alive.accept().ok());
+            stream.set_nonblocking(false).unwrap();
+            stream.set_read_timeout(Some(T)).unwrap();
+            let mut pid = String::new();
+            BufReader::new(stream.try_clone().unwrap()).read_line(&mut pid).unwrap();
+            descendants.push((stream, pid.trim().parse::<u32>().unwrap()));
+        }
+    };
     let a = start("claude", "cancel");
     let b = start("codex", "cancel");
     let held = gate.take(2, 8);
+    hold_descendants();
     let ids = [&a, &a, &b];
     let results = std::thread::scope(|scope| {
         let barrier = Arc::new(std::sync::Barrier::new(ids.len()));
@@ -949,6 +968,7 @@ fn parallel_host_logins_finish_independently_and_cancel_returns_after_cleanup() 
     start("claude", "shutdown");
     start("codex", "shutdown");
     let held = gate.take(2, 8);
+    hold_descendants();
     w.lab.signal("host", libc::SIGTERM);
     assert!(w.lab.wait_exit("host", T).success());
     for (_, v) in &held {
@@ -956,6 +976,11 @@ fn parallel_host_logins_finish_independently_and_cancel_returns_after_cleanup() 
     }
     drop(held);
     assert!(hits(&[w.h.state.clone(), w.lab.root.join("host.log")], &needles(&token, &encoded), &|_| false).is_empty());
+    for (stream, pid) in descendants {
+        assert!(lab::command_of(pid).is_some(), "로그인 자손이 PTY를 쥔 채 남아 있어야 한다");
+        drop(stream);
+        wait_for("로그인 자손 종료", T, || lab::command_of(pid).is_none().then_some(()));
+    }
 }
 
 // 공식 저장 형식과 cwd 우선 조회를 흉내 낸다. 인증·키체인·실제 CLI는 열지 않는다.

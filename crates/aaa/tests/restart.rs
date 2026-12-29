@@ -307,6 +307,9 @@ fn worker_exec_preserves_launcher_existing_pane_and_new_pane_responsibility() {
     let old_host = node.session_host_pid(&old).unwrap();
     assert_eq!(pane(&node, &old)["responsibility"]["state"], "launcher");
     probe(&node, &old, &probes, launcher.pid, "before");
+    let inherited = node.new_pane(None, "labA", Some("inherited"), &["/bin/sh", "-c", "exec sleep 600"], None);
+    let inherited_host = node.session_host_pid(&inherited).unwrap();
+    assert_eq!(process::parent(inherited_host), Some(worker));
     let replacement = lab.root.join("next");
     prepare_worker(Path::new(lab::BIN), &replacement, "aaa-restart-second");
     assert_ne!(util::sha256_file(&binary).ok(), util::sha256_file(&replacement).ok());
@@ -404,6 +407,10 @@ fn worker_exec_preserves_launcher_existing_pane_and_new_pane_responsibility() {
     assert_eq!(process::responsible(old_host), Some(launcher.pid));
     node.ok(&["pane", "run", &old, "printf 'old-pane-alive\\n'"]);
     node.wait_output(&old, "old-pane-alive", T);
+    // 앞 판이 띄운 session host가 끝나면 새 판이 거둔다.
+    assert_eq!(process::parent(inherited_host), Some(worker));
+    node.ok(&["pane", "kill", &inherited]);
+    wait_for("앞 판이 띄운 session host 회수", T, || lab::command_of(inherited_host).is_none().then_some(()));
     let new = node.new_pane(None, "labA", Some("new"), &[], probes.root.to_str());
     fda.ready_pane(&node, &new);
     node.ok(&["pane", "run", &new, "printf 'new-%s\\n' ready"]);
@@ -446,4 +453,88 @@ fn worker_exec_preserves_launcher_existing_pane_and_new_pane_responsibility() {
     );
     node.ok(&["pane", "run", &old, "printf 'detached-pane-alive\\n'"]);
     node.wait_output(&old, "detached-pane-alive", T);
+}
+
+/// 자식을 거두지 않던 판에서 exec로 바뀐 상태를 만든다: 끝난 자식 `argv[2]`개와 도는 자식 하나를 둔 채
+/// 같은 PID로 `argv[3..]`를 실행한다. `argv[1]`에 자식 PID를 한 줄씩 적고 마지막 줄이 도는 자식이다.
+const PREDECESSOR: &str = r#"
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/wait.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+    if (argc < 4) return 64;
+    FILE *file = fopen(argv[1], "w"); if (!file) return 65;
+    int count = atoi(argv[2]);
+    for (int i = 0; i <= count; i++) {
+        pid_t pid = fork(); if (pid < 0) return 66;
+        if (pid == 0) { if (i == count) pause(); _exit(0); }
+        siginfo_t info;
+        if (i < count && waitid(P_PID, pid, &info, WEXITED | WNOWAIT)) return 67;
+        fprintf(file, "%d\n", pid);
+    }
+    fclose(file);
+    execv(argv[3], &argv[3]);
+    return 68;
+}
+"#;
+
+#[test]
+fn new_image_reaps_children_left_by_the_previous_image() {
+    // 자식 목록을 한 번에 받는 크기(256)를 넘겨 잘린 목록도 본다.
+    const ENDED: usize = 300;
+    let mut lab = Lab::new();
+    let node = lab.node("n", Some("schema = 1\n[host]\nagent_listen = '127.0.0.1:0'\n[web]\nlisten = '127.0.0.1:0'\n"));
+    let source = lab.root.join("predecessor.c");
+    std::fs::write(&source, PREDECESSOR).unwrap();
+    let predecessor = lab.root.join("predecessor");
+    let mut compiler = Command::new("cc");
+    let built = compiler.args(["-Wall", "-Wextra", "-Werror", "-o"]).arg(&predecessor).arg(source);
+    let built = built.capture_output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let children_of = |pid: u32| {
+        let out = Command::new("ps").args(["-axo", "ppid=,pid=,stat="]).capture_output().unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        text.lines()
+            .filter_map(|line| {
+                let mut parts = line.split_whitespace();
+                (parts.next()?.parse() == Ok(pid)).then_some(())?;
+                Some((parts.next()?.parse::<u32>().ok()?, parts.next()?.starts_with('Z')))
+            })
+            .collect::<Vec<_>>()
+    };
+    for (role, args) in [("host", &["host"][..]), ("agent", &["agent", "--name", "labA"])] {
+        let list = lab.root.join(format!("{role}.children"));
+        let mut command = Command::new(&predecessor);
+        for (key, value) in node.cmd(&[]).get_envs() {
+            match value {
+                Some(value) => command.env(key, value),
+                None => command.env_remove(key),
+            };
+        }
+        command.arg(&list).arg(ENDED.to_string()).arg(lab::BIN).args(args);
+        let pid = lab.spawn_command(role, command);
+        if role == "host" {
+            lab.wait_host_ready(role, &node);
+        } else {
+            node.wait_connected("labA", T);
+        }
+        let left: Vec<u32> = std::fs::read_to_string(list).unwrap().lines().map(|pid| pid.parse().unwrap()).collect();
+        assert_eq!(left.len(), ENDED + 1);
+        let (running, ended) = left.split_last().unwrap();
+        let children = children_of(pid);
+        let unreaped = children.iter().filter(|(pid, _)| ended.contains(pid)).count();
+        assert_eq!(unreaped, 0, "{role}: 앞 판이 남긴 끝난 자식\n{}", lab.log(role));
+        assert!(children.contains(&(*running, false)), "{role}: 도는 자식은 그대로 둔다: {children:?}");
+        assert_eq!(unsafe { libc::kill(*running as i32, libc::SIGTERM) }, 0);
+        wait_for("물려받은 자식 회수", T, || {
+            children_of(pid).iter().all(|(pid, _)| pid != running).then_some(())
+        });
+    }
+    // 이 판이 스스로 띄운 session host는 원래 기다리던 곳이 거둔다.
+    let pane = node.new_pane(None, "labA", None, &["/bin/sh", "-c", "exec sleep 600"], None);
+    let own = node.session_host_pid(&pane).unwrap();
+    node.ok(&["pane", "kill", &pane]);
+    wait_for("새 session host 회수", T, || lab::command_of(own).is_none().then_some(()));
 }

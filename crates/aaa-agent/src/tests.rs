@@ -87,6 +87,38 @@ async fn codex_spawn_spec_stays_in_the_pane() {
     }
 }
 
+/// session host가 실행 입력을 받기 전에 끝나면 전달이 실패한다. 그때도 끝난 자식을 거둔다.
+#[cfg(unix)]
+#[tokio::test]
+async fn session_host_that_ends_before_its_input_is_reaped() {
+    use aaa_common::child_process::TokioCommandExt as _;
+    use std::os::unix::fs::PermissionsExt;
+    let state = std::env::temp_dir().join(format!("aaa-spawn-{}", util::new_id()));
+    let mut a = Agent::new(state.clone(), "m".into(), "mac-a".into(), true, None).unwrap();
+    let (exe, pid) = (state.join("ends-early"), state.join("pid"));
+    std::fs::write(&exe, format!("#!/bin/sh\necho $$ > '{}'\n", pid.display())).unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+    Arc::get_mut(&mut a).unwrap().exe = exe;
+    let (mut spec, _) = session(None, &["/bin/sh"], SessionState::Running);
+    // pipe 버퍼보다 커서 상대가 끝나야 쓰기가 끝난다.
+    spec.spec.env.push(("LARGE".into(), "x".repeat(1 << 20)));
+    let error = a.spawn_session(spec.spec).await.unwrap_err();
+    assert_eq!(error.to_string(), "실행 전달 pipe 오류");
+    let pid = std::fs::read_to_string(pid).unwrap().trim().to_string();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let out = tokio::process::Command::new("ps").args(["-o", "stat=", "-p", &pid]).output_guarded().await;
+            if out.unwrap().stdout.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("끝난 session host가 좀비로 남았다");
+    std::fs::remove_dir_all(state).unwrap();
+}
+
 /// 읽기를 멈춘 옛 host의 전송 큐를 그대로 둬도 연결 변경은 그 전송 대기를 끝내야 한다.
 /// harness_event는 전송까지 순서 울타리를 잡으므로, 옛 대기가 남으면 다음 Welcome도 진행하지 못한다.
 #[tokio::test]

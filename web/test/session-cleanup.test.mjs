@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { terminateSessionHosts, terminateDeployGuards } from "../e2e/lib/session-cleanup.mjs";
 
 function alive(pid) {
@@ -117,4 +118,47 @@ test("배포 감시는 기록 PID의 명령줄을 조회하고 다른 프로세�
   await terminateDeployGuards(root);
   assert.equal(alive(children[0].pid), false, "소유한 배포 감시 종료를 기다린다");
   assert.equal(alive(children[1].pid), true, "기록 PID여도 명령줄이 다르면 보존한다");
+});
+
+test("spec 프로세스가 SIGKILL로 끊겨도 직접 자식·분리된 자손·session host가 남지 않는다", { skip: process.platform === "win32", timeout: 30_000 }, async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "aaa-interrupt-"));
+  const dir = path.join(root, "s/agent/sessions/owned");
+  fs.mkdirSync(dir, { recursive: true });
+  const pids = [];
+  t.after(async () => {
+    for (const pid of pids) try { process.kill(pid, "SIGKILL"); } catch (e) { if (e.code !== "ESRCH") throw e; }
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  // 직접 자식은 분리된 자손을 하나 두고, session host는 부모가 먼저 끝나 PPID 1이다. 모두 준비되면 PID를 알린다.
+  const spec = `
+    import { spawn } from "node:child_process";
+    import { once } from "node:events";
+    import fs from "node:fs";
+    import { labCleanup } from ${JSON.stringify(fileURLToPath(new URL("../e2e/lib/session-cleanup.mjs", import.meta.url)))};
+    const [root, dir] = process.argv.slice(-2);
+    const lab = labCleanup(root);
+    const idle = "setInterval(() => {}, 1000)";
+    const holder = "const c = require('node:child_process').spawn(process.execPath, ['-e', " + JSON.stringify(idle) + ", process.argv[1]], { detached: true, stdio: 'ignore' }); console.log(c.pid);";
+    const direct = spawn(process.execPath, ["-e", holder + idle], { stdio: ["ignore", "pipe", "inherit"] });
+    lab.own(direct.pid);
+    const [descendant] = await once(direct.stdout, "data");
+    const short = spawn(process.execPath, ["-e", holder + "process.exit()", dir], { stdio: ["ignore", "pipe", "inherit"] });
+    const [host] = await once(short.stdout, "data");
+    fs.writeFileSync(dir + "/meta.json", JSON.stringify({ host_pid: Number(host) }));
+    console.log(JSON.stringify([direct.pid, Number(descendant), Number(host)]));
+    await new Promise(() => setInterval(() => {}, 1000));
+  `;
+  const runner = spawn(process.execPath, ["--input-type=module", "-e", spec, root, dir], { stdio: ["ignore", "pipe", "inherit"] });
+  pids.push(runner.pid);
+  const [ready] = await once(runner.stdout, "data");
+  const owned = JSON.parse(ready.toString());
+  pids.push(...owned);
+  assert.ok(owned.every(alive), "끊기 전에는 모두 살아 있다");
+  runner.kill("SIGKILL");
+  await once(runner, "exit");
+  const deadline = Date.now() + 20_000;
+  while (owned.some(alive)) {
+    assert.ok(Date.now() < deadline, `끊긴 spec이 남긴 프로세스: ${owned.filter(alive)}`);
+    await delay(20);
+  }
 });

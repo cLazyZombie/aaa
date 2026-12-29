@@ -127,6 +127,49 @@ mod mac {
     pub(crate) fn signals_ready() -> std::io::Result<()> {
         mask_restart(false)
     }
+    /// 이 프로세스의 자식 PID. 끝났지만 거두지 않은 자식도 들어 있다.
+    fn children() -> std::io::Result<Vec<libc::pid_t>> {
+        let mut pids = vec![0; 256];
+        loop {
+            let bytes = libc::c_int::try_from(std::mem::size_of_val(pids.as_slice())).map_err(std::io::Error::other)?;
+            // SAFETY: pids는 bytes만큼 쓸 수 있다. 돌려주는 값은 PID 수다.
+            let count = unsafe { libc::proc_listchildpids(libc::getpid(), pids.as_mut_ptr().cast(), bytes) };
+            let count = usize::try_from(count).map_err(|_| std::io::Error::last_os_error())?;
+            // 꽉 찼으면 잘렸을 수 있다. 커널이 알려 주는 필요한 크기는 넉넉한 어림이라 쓰지 않는다.
+            if count < pids.len() {
+                pids.truncate(count);
+                return Ok(pids);
+            }
+            pids.resize(count * 2, 0);
+        }
+    }
+    /// 거뒀거나 이 프로세스의 자식이 아니면 참, 아직 돌면 거짓
+    fn reap(pid: libc::pid_t, options: libc::c_int) -> bool {
+        loop {
+            // SAFETY: 상태를 받지 않는다. 한 PID만 기다려 다른 곳이 띄운 자식의 종료 상태를 가져가지 않는다.
+            match unsafe { libc::waitpid(pid, std::ptr::null_mut(), options) } {
+                0 => return false,
+                -1 if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted => {}
+                _ => return true,
+            }
+        }
+    }
+    /// exec는 PID와 자식을 그대로 두고 앞 판의 기다리는 thread만 없앤다. 앞 판이 띄운 자식(session host·배포 감시·
+    /// 돌던 조회)을 새 판이 거둔다. 신호는 보내지 않는다. 자식을 하나라도 띄우기 전에 불러야 이 판의 자식과 섞이지 않는다.
+    pub(crate) fn adopt_children() {
+        let pids = match children() {
+            Ok(pids) => pids,
+            Err(error) => return eprintln!("aaa: 앞 판이 띄운 자식 조회 실패: {error}"),
+        };
+        let total = pids.len();
+        let running: Vec<_> = pids.into_iter().filter(|pid| !reap(*pid, libc::WNOHANG)).collect();
+        if total > 0 {
+            eprintln!("aaa: 앞 판이 띄운 자식 {total}개: 끝난 {}개를 거뒀다", total - running.len());
+        }
+        for pid in running {
+            std::thread::spawn(move || reap(pid, 0));
+        }
+    }
     pub(super) fn finish(code: ExitCode) -> ExitCode {
         if code != ExitCode::SUCCESS || !REEXEC.load(Ordering::SeqCst) {
             return code;
@@ -191,4 +234,4 @@ pub(crate) fn supported(role: &str, launcher: u32) -> anyhow::Result<bool> {
     mac::supported(role, launcher)
 }
 #[cfg(target_os = "macos")]
-pub(crate) use mac::{register, request, signals_ready};
+pub(crate) use mac::{adopt_children, register, request, signals_ready};

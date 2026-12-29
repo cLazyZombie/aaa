@@ -1,8 +1,13 @@
 // session host는 agent와 분리되어 있다. 이 실험실의 meta/명령줄로 확인한 PID와 그 자손만 정리한다.
-import { execFileSync } from "node:child_process";
+// spec 프로세스는 신호로 끊기면 finally를 돌리지 못한다. 그래서 마지막 정리는 이 파일을 따로 띄운 프로세스가 한다
+// (labCleanup): 끝나면 `end`, 끊기면(SIGKILL 포함) 표준 입력 EOF나 부모가 사라진 것으로 안다.
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 
 function processes() {
   return execFileSync("ps", ["-axo", "pid=,ppid=,stat="], { encoding: "utf8" })
@@ -93,4 +98,62 @@ export async function terminateDeployGuards(stateDir) {
     const command = commandOf(p.pid);
     if (command !== null && command.includes("deployment-guard") && command.includes(stateDir)) await terminateTree({ ...p, command });
   }
+}
+
+function startOf(pid) {
+  try {
+    const [, parent, started] = /^\s*(\d+)\s+(.*\S)\s*$/.exec(execFileSync("ps", ["-p", String(pid), "-o", "ppid=,lstart="], { encoding: "utf8" }));
+    return { parent: Number(parent), started };
+  } catch (e) { if (e.status === 1) return null; throw e; }
+}
+
+/** 실험실 하나의 정리 프로세스를 띄운다. `own`은 spec이 띄운 직접 자식을 알리고, `end`는 모두 끝난 뒤 돌아온다. */
+export function labCleanup(root) {
+  // detached: spec의 process group에 온 신호로 함께 끝나지 않는다.
+  const p = spawn(process.execPath, [fileURLToPath(import.meta.url), root, String(process.pid)], { detached: true, stdio: ["pipe", "ignore", "inherit"] });
+  const ended = once(p, "exit");
+  // 실험실을 만들기만 하고 끝나는 도구를 붙잡지 않는다.
+  p.unref();
+  p.stdin.unref();
+  return {
+    own: (pid) => p.stdin.write(`${pid}\n`),
+    async end() {
+      p.ref();
+      p.stdin.end("end\n");
+      const [code, signal] = await ended;
+      if (code !== 0) throw new Error(`실험실 프로세스 정리 실패(${signal ?? code}): ${root}`);
+    },
+  };
+}
+
+async function waitEnd(parent, owned) {
+  const lines = createInterface({ input: process.stdin });
+  // 다른 자식이 pipe 쓰기 끝을 물려받으면 EOF가 오지 않는다. 그때는 부모가 바뀐 것으로 안다.
+  const orphaned = setInterval(() => { if (process.ppid !== parent) lines.close(); }, 1000);
+  lines.on("line", (line) => {
+    if (line === "end") return lines.close();
+    const child = startOf(Number(line));
+    // 시험이 먼저 죽었으면 자식의 부모도 이 프로세스의 새 부모와 같다.
+    if (child && [parent, process.ppid].includes(child.parent)) owned.set(Number(line), child.started);
+  });
+  await once(lines, "close");
+  clearInterval(orphaned);
+}
+
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => {});
+  const [root, parent] = process.argv.slice(2);
+  const owned = new Map();
+  await waitEnd(Number(parent), owned);
+  for (const [pid, started] of owned) {
+    if (startOf(pid)?.started !== started) continue;
+    const command = commandOf(pid);
+    if (command !== null) await terminateTree({ pid, command });
+  }
+  // 상태 폴더 이름은 실험실이 정한다(harness `s`, showcase `s`·`sb`).
+  for (const name of fs.existsSync(root) ? fs.readdirSync(root) : []) {
+    await terminateSessionHosts(path.join(root, name, "agent/sessions"));
+    await terminateDeployGuards(path.join(root, name));
+  }
+  process.exit();
 }

@@ -10,7 +10,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { terminateDeployGuards, terminateSessionHosts } from "./session-cleanup.mjs";
+import { labCleanup, terminateSessionHosts } from "./session-cleanup.mjs";
 import { launchChromium } from "./chromium-launch.mjs";
 import { cleanupScope } from "./cleanup-scope.mjs";
 import { phase, measured, withCasePhases } from "./phases.mjs";
@@ -89,14 +89,20 @@ function start(tag, ...args) {
   const extra = typeof args[0] === "object" ? args.shift() : {};
   const log = fs.openSync(`${root}/${tag}.log`, "w");
   const p = spawn(AA, args, { env: { ...env, ...extra }, stdio: ["ignore", log, log] });
+  return track(tag, p);
+}
+
+// 이 실험실이 끝낼 직접 자식으로 둔다. spec이 끊겨도 정리 프로세스가 끝낸다.
+function track(tag, p) {
   procs.set(tag, p);
+  labProcesses.own(p.pid);
   return p;
 }
 
 async function stop(tag) {
   const p = procs.get(tag);
   procs.delete(tag);
-  if (!p || p.exitCode !== null) return;
+  if (!p || p.exitCode !== null || p.signalCode !== null) return;
   const done = new Promise((r) => p.once("exit", r));
   p.kill("SIGKILL");
   await done;
@@ -769,6 +775,7 @@ async function stepBody(name, fn, diagnose) {
 
 fs.rmSync(root, { recursive: true, force: true });
 fs.mkdirSync(`${root}/c`, { recursive: true });
+const labProcesses = labCleanup(root);
 if (shots) fs.mkdirSync(shots, { recursive: true });
 // 웹 port는 host가 고른다(listen 0, 「host·agent 시작」이 status로 받는다): 같이 도는 실험실끼리 겹치지 않는다
 let webPort = 0;
@@ -1134,9 +1141,9 @@ async function runSpec(spec, labEnv = {}) {
     await browser.close();
     pushServer.close();
     usageServer.close();
+    try { await labProcesses.end(); }
+    catch (error) { failed = true; steps.push(`FAIL ${error.message}`); }
     for (const tag of [...procs.keys()]) await stop(tag);
-    await killSessionHosts();
-    await terminateDeployGuards(`${root}/s`);
     console.log(steps.join("\n"));
     if (failed) {
       console.log(`실험실 기록을 남겼다: ${root}`);
@@ -1162,7 +1169,7 @@ export {
   inTime,
   STEP_LIMIT_MS,
   paneHash,
-  require, chromium, webkit, repo, AA, shots, root, env, procs, sleep, aaa, finishFixtureFollowups, waitOutput, start, stop, until, domIs,
+  require, chromium, webkit, repo, AA, shots, root, env, procs, track, sleep, aaa, finishFixtureFollowups, waitOutput, start, stop, until, domIs,
   hashIs, killSessionHosts, screenText, termDiag, shot, termFont, fontOk, imeType,
   safariEdit, safariSyllable, iphoneKey, IPAD_KEYCODES, ipadKey, ipadFresh, fakeViewport, softKeyboard,
   ipadReplace, pairPage, pushes, pushServer, pushPort, pushOrigin, b64u, pushDevice, decryptPush, checkVapid,
