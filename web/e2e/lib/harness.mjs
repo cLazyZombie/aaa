@@ -1169,7 +1169,7 @@ export {
   inTime,
   STEP_LIMIT_MS,
   paneHash,
-  require, chromium, webkit, repo, AA, shots, root, env, procs, track, sleep, aaa, finishFixtureFollowups, waitOutput, start, stop, until, domIs,
+  require, chromium, webkit, repo, AA, shots, root, env, procs, labProcesses, track, sleep, aaa, finishFixtureFollowups, waitOutput, start, stop, until, domIs,
   hashIs, killSessionHosts, screenText, termDiag, shot, termFont, fontOk, imeType,
   safariEdit, safariSyllable, iphoneKey, IPAD_KEYCODES, ipadKey, ipadFresh, fakeViewport, softKeyboard,
   ipadReplace, pairPage, pushes, pushServer, pushPort, pushOrigin, b64u, pushDevice, decryptPush, checkVapid,

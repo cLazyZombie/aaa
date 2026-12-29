@@ -105,17 +105,15 @@ async fn session_host_that_ends_before_its_input_is_reaped() {
     let error = a.spawn_session(spec.spec).await.unwrap_err();
     assert_eq!(error.to_string(), "실행 전달 pipe 오류");
     let pid = std::fs::read_to_string(pid).unwrap().trim().to_string();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let out = tokio::process::Command::new("ps").args(["-o", "stat=", "-p", &pid]).output_guarded().await;
-            if out.unwrap().stdout.is_empty() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let out = tokio::process::Command::new("ps").args(["-o", "stat=", "-p", &pid]).output_guarded().await;
+        if out.unwrap().stdout.is_empty() {
+            break;
         }
-    })
-    .await
-    .expect("끝난 session host가 좀비로 남았다");
+        assert!(std::time::Instant::now() < deadline, "끝난 session host가 좀비로 남았다");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     std::fs::remove_dir_all(state).unwrap();
 }
 
