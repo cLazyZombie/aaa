@@ -205,6 +205,7 @@ pub fn hello(agent: &Agent) -> AgentHello {
             "term_colors.v1".into(),
             "chat_watch.v1".into(),
             "chat_pages.v1".into(),
+            aaa_proto::TRANSCRIPT_FEATURE.into(),
             aaa_proto::CODEX_RESUME_RECEIPT_FEATURE.into(),
             "turn_reply.v1".into(),
             "provider_turn.v1".into(),

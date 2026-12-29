@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use sha2::Digest;
 
 mod changes;
+mod conversation;
 mod mask;
 mod page;
 mod read;

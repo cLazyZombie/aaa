@@ -329,6 +329,19 @@ impl Agent {
                 chat_page(move || chat::read_path(&harness, path?, thinking, compact, commands, before.as_deref()))
                     .await
             }
+            AgentRequest::Transcript { session, harness, transcript, harness_session, before, limit } => {
+                let me = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    let path =
+                        me.chat_path(Some(&session), &harness, transcript.as_deref(), harness_session.as_deref())?;
+                    chat::transcript(&path, &harness, before.as_deref(), limit)
+                })
+                .await
+                .map_err(|_| ErrorBody::new(ErrorCode::Internal, "대화 읽기 중단"))
+                .and_then(|result| {
+                    result.map_err(|_| ErrorBody::new(ErrorCode::NotFound, "대화 기록이나 이어 읽을 위치가 없다"))
+                })
+            }
             AgentRequest::CodexResumeReceipt { session, harness_session, transcript } => {
                 let me = self.clone();
                 chat_page(move || {

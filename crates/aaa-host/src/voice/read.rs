@@ -27,6 +27,7 @@ pub(crate) const READS: &[(&str, &str)] = &[
     ("uploads", "/projects/{project}/uploads/{id}"),
     ("threads", "/projects/{project}/threads"),
     ("threads", "/projects/{project}/threads/{id}"),
+    ("thread_messages", "/projects/{project}/threads/{id}/messages"),
     ("tasks", "/projects/{project}/tasks"),
     ("tasks", "/projects/{project}/tasks/{id}"),
     ("tasks", "/projects/{project}/tasks/{id}/log"),
@@ -362,6 +363,7 @@ impl Host {
         let id = ask.name("id").to_string();
         let rest = route.strip_prefix("/projects/{project}").unwrap_or(route);
         match rest {
+            "/threads/{id}/messages" => return self.voice_conversation(project, &id, ask).await.map(Answer::Json),
             "/reports/{id}" => return self.voice_report(&project, &id, &ask).await.map(Answer::Json),
             "/reports/{id}/text" => return self.voice_report_text(&project, &id, &ask).await.map(Answer::Json),
             "/reports/{id}/files/{*path}" => return self.voice_file(&project, &id, ask).await,

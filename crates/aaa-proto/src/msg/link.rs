@@ -4,6 +4,16 @@ use super::*;
 
 // ───────────────────────── Agent link ─────────────────────────
 
+pub const TRANSCRIPT_FEATURE: &str = "thread_transcript.v1";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TranscriptMessage {
+    pub id: String,
+    pub assistant: bool,
+    pub at_ms: Option<i64>,
+    pub text: Option<String>,
+}
+
 pub const THREAD_TEMP_FEATURE: &str = "thread_temp.v1";
 pub const ARTIFACT_FEATURE: &str = "thread_artifacts.v1";
 pub const DEPLOY_ARTIFACT_FEATURE: &str = "deploy_artifacts.v1";
@@ -389,6 +399,15 @@ pub enum AgentRequest {
         /// 이전 응답의 before. 생략하면 최신 쪽, 옛 상대는 무시한다.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<String>,
+    },
+    /// thread_transcript.v1. 현 실행의 입력과 답만, 최신순으로 읽는다.
+    Transcript {
+        session: String,
+        harness: String,
+        transcript: Option<String>,
+        harness_session: Option<String>,
+        before: Option<String>,
+        limit: usize,
     },
     /// codex_resume_receipt.v1: 재개 지시의 기준점과 수락을 같은 기록에서 확인한다.
     CodexResumeReceipt {
@@ -883,6 +902,11 @@ pub enum AgentResponse {
     },
     Profiles {
         profiles: Vec<ProfileView>,
+    },
+    Transcript {
+        messages: Vec<TranscriptMessage>,
+        before: Option<String>,
+        skipped: bool,
     },
     ThreadReady(ThreadReady),
     ThreadPlacement {

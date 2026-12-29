@@ -380,6 +380,28 @@ fn claude_user_messages(text: &str) -> impl Iterator<Item = ChatMessage> + use<>
 
 /// Claude 기록 한 줄 → 보일 줄(0개 이상, 순서대로)
 fn claude_line(v: &Value, thinking: bool) -> Vec<ChatMessage> {
+    claude_blocks(v, thinking, false)
+}
+
+// 음성 원문은 표시용 축약이나 붙여넣은 글의 영수증 분리를 거치지 않는다.
+fn full_message(role: ChatRole, text: &str) -> Option<ChatMessage> {
+    (!text.trim().is_empty()).then(|| ChatMessage {
+        id: None,
+        role,
+        text: text.to_string(),
+        pending: false,
+        receipt: None,
+    })
+}
+
+fn claude_blocks(v: &Value, thinking: bool, full: bool) -> Vec<ChatMessage> {
+    let user = |text: &str| -> Vec<ChatMessage> {
+        if full {
+            full_message(ChatRole::User, text).into_iter().collect()
+        } else {
+            claude_user_messages(text).collect()
+        }
+    };
     let ty = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
     if v.get("isSidechain").and_then(|b| b.as_bool()) == Some(true)
         || v.get("isMeta").and_then(|b| b.as_bool()) == Some(true)
@@ -393,12 +415,7 @@ fn claude_line(v: &Value, thinking: bool) -> Vec<ChatMessage> {
     if ty == "attachment" {
         let a = &v["attachment"];
         if a["type"] == "queued_command" && a["commandMode"] == "prompt" && a["origin"]["kind"] == "human" {
-            return a["prompt"]
-                .as_str()
-                .filter(|s| claude_human(a, s))
-                .into_iter()
-                .flat_map(claude_user_messages)
-                .collect();
+            return a["prompt"].as_str().filter(|s| claude_human(a, s)).into_iter().flat_map(user).collect();
         }
         return vec![];
     }
@@ -408,21 +425,24 @@ fn claude_line(v: &Value, thinking: bool) -> Vec<ChatMessage> {
     let content = &v["message"]["content"];
     let mut out = Vec::new();
     match (ty, content) {
-        ("user", Value::String(s)) if claude_human(v, s) => out.extend(claude_user_messages(s)),
+        ("user", Value::String(s)) if claude_human(v, s) => out.extend(user(s)),
         (_, Value::Array(blocks)) => {
             for b in blocks {
                 match (ty, b.get("type").and_then(|t| t.as_str())) {
                     ("user", Some("text")) => {
                         let t = b["text"].as_str().unwrap_or("");
                         if claude_human(v, t) {
-                            out.extend(claude_user_messages(t));
+                            out.extend(user(t));
                         }
                     }
-                    ("user", Some("image")) if claude_human(v, "") => out.extend(msg(ChatRole::User, "[그림]")),
-                    ("assistant", Some("text")) => {
-                        out.extend(msg(ChatRole::Assistant, b["text"].as_str().unwrap_or("")))
+                    ("user", Some("image")) if !full && claude_human(v, "") => {
+                        out.extend(msg(ChatRole::User, "[그림]"))
                     }
-                    ("assistant", Some("tool_use")) => {
+                    ("assistant", Some("text")) => {
+                        let make = if full { full_message } else { msg };
+                        out.extend(make(ChatRole::Assistant, b["text"].as_str().unwrap_or("")))
+                    }
+                    ("assistant", Some("tool_use")) if !full => {
                         let line = tool_line(b["name"].as_str().unwrap_or("tool"), &b["input"]);
                         out.extend(msg(ChatRole::Tool, &line));
                     }
@@ -441,6 +461,10 @@ fn claude_line(v: &Value, thinking: bool) -> Vec<ChatMessage> {
 
 /// Codex 기록 한 줄 → 보일 줄
 fn codex_line(v: &Value, thinking: bool) -> Vec<ChatMessage> {
+    codex_blocks(v, thinking, false)
+}
+
+fn codex_blocks(v: &Value, thinking: bool, full: bool) -> Vec<ChatMessage> {
     if v.get("type").and_then(|t| t.as_str()) != Some("response_item") {
         return vec![];
     }
@@ -462,9 +486,10 @@ fn codex_line(v: &Value, thinking: bool) -> Vec<ChatMessage> {
                         .collect()
                 })
                 .unwrap_or_default();
-            msg(role, &text.join("\n")).into_iter().collect()
+            let make = if full { full_message } else { msg };
+            make(role, &text.join("\n")).into_iter().collect()
         }
-        Some("function_call") => {
+        Some("function_call") if !full => {
             let args: Value = p["arguments"]
                 .as_str()
                 .and_then(|a| {
@@ -676,6 +701,28 @@ fn line(harness: &str, v: &Value, thinking: bool, compact: bool, commands: bool)
         return vec![m];
     }
     parse(v, thinking)
+}
+
+pub(crate) fn transcript(
+    path: &Path,
+    harness: &str,
+    before: Option<&str>,
+    limit: usize,
+) -> Result<aaa_proto::AgentResponse, Error> {
+    let page = pages::scan(path, before, Some(limit.clamp(1, 50)), |v| {
+        if harness == "codex" { codex_blocks(v, false, true) } else { claude_blocks(v, false, true) }
+    })?;
+    let messages = page
+        .rows
+        .into_iter()
+        .map(|(m, at_ms)| aaa_proto::TranscriptMessage {
+            id: m.id.unwrap(),
+            assistant: m.role == ChatRole::Assistant,
+            at_ms,
+            text: (!m.text.is_empty()).then_some(m.text),
+        })
+        .collect();
+    Ok(aaa_proto::AgentResponse::Transcript { messages, before: page.before, skipped: page.skipped })
 }
 
 /// agent 요청 처리: 검증한 pane 기록 경로만 읽는다.

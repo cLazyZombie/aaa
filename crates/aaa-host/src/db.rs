@@ -10,6 +10,8 @@ pub use devices::*;
 mod audit;
 mod inbox;
 mod messages;
+mod voice_thread;
+pub(crate) use voice_thread::ConversationPlace;
 mod task_log;
 mod threads;
 pub(crate) use audit::*;

@@ -165,6 +165,7 @@ impl<'de> serde::de::Visitor<'de> for Select<'_> {
                     key.as_str(),
                     "type"
                         // harness 명령의 `system/local_command`·`informational`(plan §8.323)
+                        | "timestamp"
                         | "subtype"
                         | "message"
                         | "content"
@@ -267,6 +268,28 @@ pub(super) fn read(
     before: Option<&str>,
     parse: impl Fn(&Value) -> Vec<ChatMessage>,
 ) -> Result<Page, super::Error> {
+    let page = scan(path, before, None, parse)?;
+    Ok(Page {
+        messages: page.rows.into_iter().rev().map(|(m, _)| m).collect(),
+        before: page.before,
+        history: page.history,
+    })
+}
+
+pub(super) struct Scan {
+    pub rows: Vec<(ChatMessage, Option<i64>)>,
+    pub before: Option<String>,
+    pub history: String,
+    pub skipped: bool,
+}
+
+pub(super) fn scan(
+    path: &Path,
+    before: Option<&str>,
+    raw_limit: Option<usize>,
+    parse: impl Fn(&Value) -> Vec<ChatMessage>,
+) -> Result<Scan, super::Error> {
+    let mut skipped = false;
     let io = |e| super::Error::io(e, "기록을 읽지 못했다");
     let mut file = std::fs::File::open(path).map_err(io)?;
     let (history, len) = file_history(path, &file).map_err(io)?;
@@ -295,6 +318,7 @@ pub(super) fn read(
             let mut tail = Backward { file: file.try_clone().map_err(io)?, pos: len, start: len, buf: Vec::new() };
             tail.previous().map_err(io)?;
             cursor.end = tail.pos;
+            skipped = true;
         }
     }
     let scan_end = cursor.end;
@@ -305,23 +329,32 @@ pub(super) fn read(
         let end = reader.pos;
         let Some(start) = reader.previous().map_err(io)? else { break };
         // raw 줄은 복사하지 않고 필요한 필드만 스트리밍한다. 큰 그림/도구 결과와 같은 줄의 사람 글도 보존한다.
-        let messages =
-            selected(&mut reader.file, start, end - start).map_err(io)?.map(|v| parse(&v)).unwrap_or_default();
+        let value = selected(&mut reader.file, start, end - start).map_err(io)?;
+        skipped |= value.is_none();
+        let stamp = raw_limit
+            .and(value.as_ref())
+            .and_then(|v| v["timestamp"].as_str())
+            .filter(|s| s.is_ascii())
+            .and_then(crate::plan::stamp_ms);
+        let messages = value.as_ref().map(&parse).unwrap_or_default();
         let skip = cursor.skip;
         if skip > messages.len() {
             return Err("대화 기록이 바뀌었다. 다시 열어 주세요".into());
         }
         for (taken, (index, mut message)) in messages.into_iter().enumerate().rev().skip(skip).enumerate() {
+            if raw_limit.is_some() && message.text.len() > (aaa_common::response_parts::RESPONSE_BYTES - 4096) / 6 {
+                // 분할 응답에도 JSON 제어 문자의 최대 6배 이스케이프를 남긴다. 일부만 보내면 가림 경계를 잃는다.
+                message.text.clear();
+            }
             let count = message.text.chars().count();
-            if rev.len() >= MESSAGES || (!rev.is_empty() && chars + count > CHARS) {
+            if rev.len() >= raw_limit.unwrap_or(MESSAGES) || (!rev.is_empty() && chars + count > CHARS) {
                 cursor.end = end;
                 cursor.skip = skip + taken;
-                rev.reverse();
-                return Ok(Page { messages: rev, before: Some(serde_json::to_string(&cursor).unwrap()), history });
+                return Ok(Scan { rows: rev, before: Some(serde_json::to_string(&cursor).unwrap()), history, skipped });
             }
             chars += count;
             message.id = Some(format!("{history}:{start:020}:{index:010}"));
-            rev.push(message);
+            rev.push((message, stamp));
         }
         cursor.end = start;
         cursor.skip = 0;
@@ -329,9 +362,8 @@ pub(super) fn read(
             break;
         }
     }
-    rev.reverse();
     let before = (cursor.end > 0).then(|| serde_json::to_string(&cursor).unwrap());
-    Ok(Page { messages: rev, before, history })
+    Ok(Scan { rows: rev, before, history, skipped })
 }
 
 #[cfg(test)]

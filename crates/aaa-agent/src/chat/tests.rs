@@ -378,3 +378,40 @@ fn claude_commands_and_their_output_only_when_asked() {
     assert_eq!(plain("a\u{1b}]8;;http://x\u{7}link\u{1b}]8;;\u{1b}\\b"), "alinkb");
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn voice_transcript_preserves_long_blocks_and_skips_non_dialogue() {
+    use aaa_proto::AgentResponse;
+    let root = dir("voice-transcript");
+    let file = root.join("s.jsonl");
+    let long = format!("  {} 끝\n", "긴 입력".repeat(12000));
+    let row = serde_json::json!({"timestamp":"2026-01-01T00:00:00.123Z","type":"assistant","message":{"content":[
+        {"type":"text","text":"대답 하나"},{"type":"thinking","thinking":"private"},{"type":"text","text":long}
+    ]}});
+    std::fs::write(&file, format!("{}{row}\nunfinished", claude_fixture())).unwrap();
+    let AgentResponse::Transcript { messages, before, skipped } = transcript(&file, "claude", None, 1).unwrap() else {
+        panic!()
+    };
+    assert!(skipped);
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].at_ms, Some(1767225600123));
+    assert_eq!(messages[0].text.as_ref(), Some(&long));
+    let AgentResponse::Transcript { messages, before: next, .. } =
+        transcript(&file, "claude", Some(&before.unwrap()), 50).unwrap()
+    else {
+        panic!()
+    };
+    assert!(next.is_none());
+    assert_eq!(
+        messages.iter().map(|m| m.text.as_deref().unwrap()).collect::<Vec<_>>(),
+        ["대답 하나", "작업 중 추가 요청", "끝났다", "답을 쓴다", "첫 질문"]
+    );
+    let row = serde_json::json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":long}]}});
+    std::fs::write(&file, format!("{row}\n")).unwrap();
+    let AgentResponse::Transcript { messages, .. } = transcript(&file, "codex", None, 1).unwrap() else { panic!() };
+    assert!(!messages[0].assistant);
+    assert_eq!(messages[0].text.as_ref(), Some(&long));
+    assert!(messages[0].at_ms.is_none());
+    assert_ne!(read_path("codex", file, false, false, false, None).unwrap().messages[0].text, long);
+    std::fs::remove_dir_all(root).unwrap();
+}

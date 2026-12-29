@@ -690,3 +690,80 @@ async fn a_deleted_report_ends_the_page_it_marked() {
     l.0.library_delete(&[LibraryRef { project: "demo".into(), name: "week".into() }], "test").unwrap();
     assert_eq!(code(&l, &format!("/projects/demo/reports?after={id}")).await, (410, "cursor_expired".into()));
 }
+
+#[tokio::test]
+async fn thread_messages_preserve_scope_delivery_order_and_missing_bodies() {
+    let l = filled();
+    let h = &l.0;
+    let path = "/projects/demo/threads/t-0001/messages";
+    let long = format!("{MAIL} {HOME} {} 끝", "중간".repeat(16000));
+    let input = |id: &str, thread: &str, text: &str, at: u64| {
+        let m = aaa_proto::MessageView {
+            id: id.into(),
+            project: "demo".into(),
+            thread: thread.into(),
+            mode: aaa_proto::MessageMode::Queue,
+            state: aaa_proto::DeliveryState::Queued,
+            input: None,
+            text: text.into(),
+            created_at_ms: at,
+        };
+        h.db.insert_queued_message(&m, true).unwrap();
+        h.db.rec_put("messages", id, "accepted", &serde_json::to_string(&m).unwrap(), ("demo", thread)).unwrap();
+    };
+    input("m-a", "t-0001", "처음", 1);
+    input("m-b", "t-0001", &long, 1);
+    input("m-c", "t-0002", "다른 작업", 3);
+    for (id, at, retained) in [("p-00000001", 1, false), ("p-00000002", 2, true)] {
+        let row = crate::db::PostRow {
+            project: "demo".into(),
+            sender: "t-0001".into(),
+            session: None,
+            machine: "m".into(),
+            content_sha: String::new(),
+            created_ms: at,
+            result: aaa_proto::PostResult::Accepted { id: id.into() },
+            quota: "standard".into(),
+        };
+        let post:aaa_proto::PostEnvelope=serde_json::from_value(json!({
+            "id":id,"project":"demo","from":{"thread":"t-0001","machine":"m","verified":"test","role":"worker"},
+            "post_id":id,"to":"coordinator","post_type":"notice","title":MAIL,"topic":"progress","body":format!("답 {HOME}"),
+            "caused_by":[],"body_sha256":"test","created_ms":at,"state":"delivered"
+        })).unwrap();
+        h.db.post_record(id, &row, retained.then_some(&post), None, "test", "fixture", None).unwrap();
+    }
+    assert_eq!(code(&l, "/projects/other/threads/t-0001/messages").await.0, 404);
+    assert_eq!(code(&l, "/projects/demo/threads/t-0002/messages").await.0, 404);
+    assert_eq!(code(&l, &format!("{path}?pane=s")).await.0, 400);
+    assert_eq!(ok(&l, &format!("{path}?source=harness")).await["gaps"][0]["reason"], "no_current_session");
+    let first = ok(&l, &format!("{path}?limit=1")).await;
+    assert_eq!(first["items"][0]["speaker"], "agent");
+    assert_eq!(first["items"][0]["text"], "답 ~/work");
+    assert!(!first.to_string().contains("leak"));
+    input("m-new", "t-0001", "나중에 도착", 4);
+    thread(h, "t-0003", "새 일", ThreadStatus::Open);
+    let cursor = first["next"].as_str().unwrap();
+    assert_eq!(code(&l, &format!("/projects/demo/threads/t-0003/messages?after={cursor}")).await.0, 400);
+    let before = h.db.dump();
+    let mut next = first["next"].clone();
+    for id in ["p-00000001", "m-b", "m-a"] {
+        let page = ok(&l, &format!("{path}?after={}&limit=1", next.as_str().unwrap())).await;
+        let m = &page["items"][0];
+        assert_eq!(m["id"], id);
+        assert_eq!(m["at_ms"], 1);
+        assert!(!page.to_string().contains("leak"));
+        if id == "p-00000001" {
+            assert_eq!(page["gaps"][0]["reason"], "not_retained");
+            assert!(m["text"].is_null());
+        } else {
+            assert_eq!(m["speaker"], "coordinator");
+            assert_eq!(m["state"], "accepted");
+            if id == "m-b" {
+                assert_eq!(m["text"], h.voice_mask().unwrap().text(&long));
+            }
+        }
+        next = page["next"].clone();
+    }
+    assert!(next.is_null());
+    assert_eq!(h.db.dump(), before);
+}

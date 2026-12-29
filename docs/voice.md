@@ -72,6 +72,7 @@
 | `P/uploads/{이름}` | 할 일·질문에 붙인 파일 | `as=text` |
 | `P/threads` | 끝나지 않은 thread. 끝난 것은 `group=resolved` | `group`·`q` |
 | `P/threads/{t-…}` | 목표, 정한 것, 한 것, 단계, 지금 하는 일, 다음 할 일(`next_steps`), 오류, branch | |
+| `P/threads/{t-…}/messages` | [진행 중인 thread의 대화](#진행-중인-thread의-대화) | `source=host`(기본)·`harness`, `after`·`limit` |
 | `P/tasks` | 할 일과 예약. `start`는 `manual`·`reserved`, `order`는 기다리는 차례, `reason`은 멈춘 까닭 | `start`·`state`·`list`·`q` |
 | `P/tasks/{d-…}`, `P/tasks/{d-…}/log` | 메모와 첨부, 고친 기록 | |
 | `P/tasks/archive` | 끝난 할 일 | `q`·`since_ms` |
@@ -91,6 +92,37 @@
 - `say`는 소리로 읽을 짧은 글이다.
 - 모르는 인자는 400이다. 그 밖의 오류는 404 `not_found`, 409 `ambiguous`·`not_copied`(첨부의 사본이 host에 없다), 416 `bad_range`,
   503 `unavailable`(머신이 끊겼거나 파일을 읽지 못했다)이다.
+
+### 진행 중인 thread의 대화
+
+`/health`의 `features`에 `thread_messages`가 있으면 다음처럼 읽는다. 아래 주소 앞에 `/api/v1/voice`를 붙인다.
+
+```http
+GET /projects/demo/threads/t-0031/messages?limit=10
+GET /projects/demo/threads/t-0031/messages?source=harness&limit=10
+```
+
+해당 프로젝트의 끝나지 않은 작업 thread만 읽는다. 다른 프로젝트에서 같은 번호를 찾아 주지 않는다.
+coordinator 자체, 기획 대화, 끝난 thread는 404다. pane 번호·파일 경로·명령은 인자로 받지 않는다.
+조회해도 메시지 수락, 알림 읽음, 보고 확인은 그대로다. 이 주소는 대화를 새로 저장하지 않는다.
+
+| 출처 | 읽는 범위 | 발화자 |
+| --- | --- | --- |
+| `host` (기본) | host에 남은 thread 입력과 해당 thread가 coordinator에게 보낸 post. 머신이 끊겨도 읽을 수 있다. | `coordinator`는 출처가 기록된 지시, `agent`는 답신, `input`은 보낸 이를 단정할 수 없는 입력 |
+| `harness` | 현재 실행의 Claude·Codex 대화 파일에 남은 입력과 답. 도구 호출·결과, 생각, 시스템 알림, 하위 agent 글, 아직 흡수되지 않은 입력은 제외한다. | `agent`는 답, `input`은 입력. 기록만으로 사용자와 coordinator를 구분할 수 없다. |
+
+- 두 출처에 같은 말이 있을 수 있다. 지시와 답신은 기본 조회에서, 실제 대화에 남은 설명은 `source=harness`에서 찾는다.
+  `coverage`는 각각 `retained_host_records`, `current_session_only`다. 보존 전의 말이나 이전 세션의 글까지 모두 남았다는 뜻은 아니다.
+- `items`는 최신 글부터다. 각 글은 `id`, `speaker`, `at_ms`(Unix 밀리초), `text`를 준다. host는 post 제목 `title`과 전달 상태 `state`도 준다.
+  `accepted`는 수락됐고 `unknown`은 수락을 확인하지 못했다. 대기·보류·철회된 입력을 전달 완료로 읽지 않는다.
+- `next`가 있으면 같은 주소에 `after=<next>`를 붙여 이전 글을 읽는다. 출처는 커서에 들어 있다. 다른 프로젝트·thread·출처의 커서는 400이다.
+  대화 파일이 바뀌어 이어 읽을 수 없으면 410이다. `limit`은 글 개수의 상한이다. 한 글은 가린 뒤 통째로 주므로 긴 글 한 개가 16 KiB를 넘을 수 있다.
+  본문이 큰 쪽은 개수보다 일찍 끝난다. `items`가 비어도 `next`가 있으면 이어 읽을 수 있다.
+- `gaps`에는 확인 가능한 누락을 표시한다. 본문이 정리된 post는 `not_retained`와 글 ID·시각을 남기고 `text`는 null이다.
+  보존된 글이 없으면 `no_retained_messages`, 읽지 못한 줄이나 작성 중인 끝줄은 `incomplete_record`, 시각이 없으면 `unknown_time`이다.
+  전송 상한을 넘는 글은 `too_large`로 표시하고 본문을 생략한다.
+- 현재 실행이 없거나 일치하지 않으면 `no_current_session`·`session_mismatch`, 머신 연결이 끊기면 `offline`, agy 등 미지원 harness나 구판 agent면
+  `unsupported_harness`·`unsupported_agent`, 기록이 없거나 읽을 수 없으면 `no_record`·`unavailable`이다. 이때도 기본 조회에서 host 기록을 볼 수 있다.
 
 ### 웹 보고의 글
 

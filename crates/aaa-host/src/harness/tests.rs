@@ -3362,3 +3362,68 @@ async fn codex_waiting_card_answer_stays_while_the_side_conversation_has_focus()
     assert_eq!(writes[1], b"\r");
     agent.abort();
 }
+
+#[tokio::test]
+async fn voice_transcript_uses_only_the_threads_own_session_and_negotiated_agent() {
+    use crate::voice::{Answer, Ask};
+    use aaa_proto::{AgentResponse, LinkMsg, Outcome, TRANSCRIPT_FEATURE, TranscriptMessage};
+    let (h, _tmp) = host_with_pane();
+    // 열린 thread의 idle 사건은 별도 보고 수집을 예약한다. 조회만 관측하도록 먼저 pane을 준비한다.
+    h.project_create("demo", Default::default(), "test").unwrap();
+    h.on_harness("m", codex_event("idle", 1));
+    let mut rec =
+        ThreadRec::starting("demo", "대화", "m", "codex", aaa_proto::Role::Worker, aaa_proto::ThreadKind::Dir, 1);
+    rec.id = "t-0001".into();
+    rec.status = ThreadStatus::Open;
+    rec.pane = Some("s".into());
+    h.db.thread_import("demo", &rec.id, "open", &serde_json::to_string(&rec).unwrap()).unwrap();
+    let (tx, mut rx) = aaa_common::conn::frame_channel();
+    let conn = crate::AgentConn::new(tx, 1);
+    submission_machine(&h, conn.clone(), "macos", vec![]);
+    let ask = |after: Option<String>| {
+        let mut ask = Ask::default();
+        ask.path.insert("project".into(), "demo".into());
+        ask.path.insert("id".into(), rec.id.clone());
+        ask.query.insert("source".into(), "harness".into());
+        if let Some(after) = after {
+            ask.query.insert("after".into(), after);
+        }
+        h.voice_read("/projects/{project}/threads/{id}/messages", ask)
+    };
+    let Answer::Json(old) = ask(None).await.unwrap() else { panic!() };
+    assert_eq!(old["gaps"][0]["reason"], "unsupported_agent");
+    h.inner.lock().unwrap().machines.get_mut("m").unwrap().features.push(TRANSCRIPT_FEATURE.into());
+    let agent = tokio::spawn(async move {
+        for expected in [None, Some("older")] {
+            let (_, bytes) = rx.recv().await.unwrap();
+            let LinkMsg::Req { id, body: AgentRequest::Transcript { session, harness, before, .. }, .. } =
+                serde_json::from_slice(&bytes).unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(session, "s");
+            assert_eq!(harness, "codex");
+            assert_eq!(before.as_deref(), expected);
+            let reply = if expected.is_none() {
+                Outcome::Ok(AgentResponse::Transcript {
+                    messages: vec![TranscriptMessage {
+                        id: "turn".into(),
+                        assistant: true,
+                        at_ms: Some(5),
+                        text: Some("답".into()),
+                    }],
+                    before: Some("older".into()),
+                    skipped: false,
+                })
+            } else {
+                Outcome::Err(aaa_proto::ErrorBody::new(ErrorCode::NotFound, "old"))
+            };
+            conn.pending.lock().unwrap().remove(&id).unwrap().send(reply).unwrap();
+        }
+    });
+    let Answer::Json(new) = ask(None).await.unwrap() else { panic!() };
+    assert_eq!(new["items"][0]["text"], "답");
+    let Err(error) = ask(Some(new["next"].as_str().unwrap().into())).await else { panic!() };
+    assert_eq!(error.status, 410);
+    agent.await.unwrap();
+}
