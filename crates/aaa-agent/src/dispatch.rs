@@ -333,7 +333,7 @@ impl Agent {
                 let me = self.clone();
                 tokio::task::spawn_blocking(move || {
                     let path =
-                        me.chat_path(Some(&session), &harness, transcript.as_deref(), harness_session.as_deref())?;
+                        me.transcript_path(&session, &harness, transcript.as_deref(), harness_session.as_deref())?;
                     chat::transcript(&path, &harness, before.as_deref(), limit)
                 })
                 .await

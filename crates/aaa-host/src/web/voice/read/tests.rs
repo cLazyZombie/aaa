@@ -739,6 +739,7 @@ async fn thread_messages_preserve_scope_delivery_order_and_missing_bodies() {
     let first = ok(&l, &format!("{path}?limit=1")).await;
     assert_eq!(first["items"][0]["speaker"], "agent");
     assert_eq!(first["items"][0]["text"], "답 ~/work");
+    assert_eq!(first["items"][0]["title"], "(이메일 가림)");
     assert!(!first.to_string().contains("leak"));
     input("m-new", "t-0001", "나중에 도착", 4);
     thread(h, "t-0003", "새 일", ThreadStatus::Open);

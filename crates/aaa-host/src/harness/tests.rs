@@ -3377,9 +3377,9 @@ async fn voice_transcript_uses_only_the_threads_own_session_and_negotiated_agent
     rec.status = ThreadStatus::Open;
     rec.pane = Some("s".into());
     h.db.thread_import("demo", &rec.id, "open", &serde_json::to_string(&rec).unwrap()).unwrap();
-    let (tx, mut rx) = aaa_common::conn::frame_channel();
-    let conn = crate::AgentConn::new(tx, 1);
-    submission_machine(&h, conn.clone(), "macos", vec![]);
+    let (old_tx, mut old_rx) = aaa_common::conn::frame_channel();
+    let old_conn = crate::AgentConn::new(old_tx, 1);
+    submission_machine(&h, old_conn.clone(), "macos", vec![]);
     let ask = |after: Option<String>| {
         let mut ask = Ask::default();
         ask.path.insert("project".into(), "demo".into());
@@ -3392,7 +3392,9 @@ async fn voice_transcript_uses_only_the_threads_own_session_and_negotiated_agent
     };
     let Answer::Json(old) = ask(None).await.unwrap() else { panic!() };
     assert_eq!(old["gaps"][0]["reason"], "unsupported_agent");
-    h.inner.lock().unwrap().machines.get_mut("m").unwrap().features.push(TRANSCRIPT_FEATURE.into());
+    let (tx, mut rx) = aaa_common::conn::frame_channel();
+    let conn = crate::AgentConn::new(tx, 2);
+    submission_machine(&h, conn.clone(), "macos", vec![TRANSCRIPT_FEATURE.into()]);
     let agent = tokio::spawn(async move {
         for expected in [None, Some("older")] {
             let (_, bytes) = rx.recv().await.unwrap();
@@ -3407,10 +3409,10 @@ async fn voice_transcript_uses_only_the_threads_own_session_and_negotiated_agent
             let reply = if expected.is_none() {
                 Outcome::Ok(AgentResponse::Transcript {
                     messages: vec![TranscriptMessage {
-                        id: "turn".into(),
+                        id: "/home/me/turn".into(),
                         assistant: true,
-                        at_ms: Some(5),
-                        text: Some("답".into()),
+                        at_ms: None,
+                        text: Some("답 /home/me/work".into()),
                     }],
                     before: Some("older".into()),
                     skipped: false,
@@ -3421,9 +3423,16 @@ async fn voice_transcript_uses_only_the_threads_own_session_and_negotiated_agent
             conn.pending.lock().unwrap().remove(&id).unwrap().send(reply).unwrap();
         }
     });
-    let Answer::Json(new) = ask(None).await.unwrap() else { panic!() };
-    assert_eq!(new["items"][0]["text"], "답");
+    let Answer::Json(mut new) = ask(None).await.unwrap() else { panic!() };
+    h.voice_mask().unwrap().answer(&mut new);
+    assert_eq!(new["items"][0]["text"], "답 ~/work");
+    assert_eq!(new["gaps"][0]["id"], "~/turn");
+    assert!(!new.to_string().contains("/home/me/"));
     let Err(error) = ask(Some(new["next"].as_str().unwrap().into())).await else { panic!() };
     assert_eq!(error.status, 410);
+    submission_machine(&h, old_conn, "macos", vec![]);
+    let Answer::Json(old) = ask(None).await.unwrap() else { panic!() };
+    assert_eq!(old["gaps"][0]["reason"], "unsupported_agent");
+    assert!(futures_util::poll!(Box::pin(old_rx.recv())).is_pending());
     agent.await.unwrap();
 }

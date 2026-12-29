@@ -144,7 +144,18 @@ impl Host {
         limit: usize,
     ) -> Result<AgentResponse, &'static str> {
         let id = rec.pane.as_deref().ok_or("no_current_session")?;
-        let pane = self.pane_view_of(id, DeviceRole::Reader).ok_or("no_current_session")?;
+        // 연결이 교체되거나 새 hook이 와도 같은 시점의 기능 목록·세션·경로만 짝지어 보낸다.
+        let (snapshot, transcript, conn) = {
+            let inner = self.inner.lock().unwrap();
+            let pane = inner.panes.get(id).ok_or("no_current_session")?;
+            let machine = inner.machines.get(&rec.machine_id).ok_or("offline")?;
+            let conn = machine.conn.clone().ok_or("offline")?;
+            if !machine.features.iter().any(|f| f == aaa_proto::TRANSCRIPT_FEATURE) {
+                return Err("unsupported_agent");
+            }
+            (Self::pane_snapshot(&inner, id, pane, DeviceRole::Reader), pane.transcript.clone(), conn)
+        };
+        let pane = self.finish_pane_view(snapshot, &self.coordinator_projects(), |cwd| std::fs::canonicalize(cwd));
         if pane.machine_id != rec.machine_id
             || pane.coordinator_project.is_some()
             || pane.role == Some(Role::Coordinator)
@@ -158,11 +169,6 @@ impl Host {
         if !matches!(agent.harness.as_str(), "claude" | "codex") {
             return Err("unsupported_harness");
         }
-        let conn = self.live_conn(&rec.machine_id).map_err(|_| "offline")?;
-        if !self.machine_feature(&rec.machine_id, aaa_proto::TRANSCRIPT_FEATURE) {
-            return Err("unsupported_agent");
-        }
-        let transcript = self.inner.lock().unwrap().panes.get(id).and_then(|p| p.transcript.clone());
         let continuing = before.is_some();
         conn.request(AgentRequest::Transcript {
             session: id.into(),

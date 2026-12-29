@@ -329,3 +329,24 @@ async fn codex_account_chat_keeps_unreadable_or_invalid_record_errors() {
         assert!(response.is_err());
     }
 }
+
+#[test]
+fn voice_transcript_rejects_stale_claude_paths_after_a_session_change() {
+    let mut f = Fixture::new();
+    f.spec.spec.harness = Some("claude".into());
+    f.save();
+    let root = f.root.parent().unwrap().with_file_name("claude-home").join("projects");
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join(format!("{ID}.jsonl"));
+    std::fs::write(&path, b"{}\n").unwrap();
+    let resolve = |path: &Path, session| f.agent.transcript_path("s", "claude", path.to_str(), session);
+    assert_eq!(resolve(&path, Some(ID)).unwrap(), path.canonicalize().unwrap());
+    assert!(resolve(&path, Some(HOOK)).is_err());
+    assert!(resolve(&path, None).is_err());
+    #[cfg(unix)]
+    {
+        let link = root.join(format!("{HOOK}.jsonl"));
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(resolve(&link, Some(HOOK)).is_err());
+    }
+}

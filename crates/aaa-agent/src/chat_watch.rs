@@ -104,6 +104,24 @@ impl Agent {
         }
     }
 
+    pub(super) fn transcript_path(
+        &self,
+        session: &str,
+        harness: &str,
+        transcript: Option<&str>,
+        harness_session: Option<&str>,
+    ) -> Result<PathBuf, chat::Error> {
+        let path = self.chat_path(Some(session), harness, transcript, harness_session)?;
+        // 경로 없는 hook으로 세션만 바뀌면 이전 Claude 기록이 남을 수 있다. 정규화된 파일명으로 확인한다.
+        if harness == "claude" {
+            let id = harness_session.filter(|id| util::harness_session_ok(id)).ok_or("Claude 세션 ID가 없다")?;
+            if path.file_stem().and_then(|stem| stem.to_str()) != Some(id) {
+                return Err("Claude 대화와 세션 ID가 다르다".into());
+            }
+        }
+        Ok(path)
+    }
+
     pub(super) fn codex_resume_receipt_path(
         &self,
         session: &str,

@@ -18,6 +18,8 @@
 - `every_read_is_behind_every_gate_and_only_get`과 `reads_change_nothing_and_leak_nothing`이 거절 조건과 변경 금지 범위를 다른 조회와 함께 검사한다.
 - `thread_messages_preserve_scope_delivery_order_and_missing_bodies`는 같은 시각의 입력과 post를 한 건씩 읽는다. 도중 새 입력이 추가되어도 빠지거나 겹치지 않아야 한다. 정리된 post, 긴 한글 본문의 끝, 이메일·홈 경로 가림, 다른 프로젝트·thread 커서 거절과 읽음 상태를 확인한다.
 - `voice_transcript_uses_only_the_threads_own_session_and_negotiated_agent`는 지원하지 않는 agent에 요청을 보내지 않고 현재 세션에만 커서를 전달하는지, 이어 읽던 기록이 사라지면 410인지 확인한다.
+- 구판과 신판 연결을 차례로 바꿔 구판에 요청이 가지 않는지 검사했다. 원문과 누락 표시의 홈 경로, post 제목의 이메일도 가림 결과를 대조한다.
+- Claude 세션 ID만 바뀌고 이전 경로가 남은 경우, ID가 없는 경우, 다른 세션 파일로 연결한 심볼릭 링크를 거절하는지 검사한다.
 - `voice_transcript_preserves_long_blocks_and_skips_non_dialogue`는 합성 Claude·Codex 기록에서 긴 원문과 시각, 작성 중인 끝줄, 같은 줄의 여러 블록, 생각·도구 결과 제외를 확인한다. 표시용 대화에는 기존 길이 제한을 유지한다.
 
 개발 중 입력을 표시용으로 줄이는 위치를 바꾸자 Claude의 알림과 사용자 글을 분리하는 시험이 실패했다. 표시용 파서를 유지하고 원문을 요청할 때만 축약을 생략했다.
