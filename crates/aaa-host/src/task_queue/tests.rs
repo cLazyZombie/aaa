@@ -3003,6 +3003,10 @@ async fn unfinished_threads_match_unresolved_threads() {
 }
 
 fn rejecting_agent(lab: &Lab) -> tokio::task::JoinHandle<()> {
+    queue_agent(lab, None)
+}
+
+fn queue_agent(lab: &Lab, account_reply: Option<bool>) -> tokio::task::JoinHandle<()> {
     use aaa_proto::{AGENT_LINK, AgentHello, AgentRequest, AgentResponse, LinkMsg, Outcome};
     let (tx, mut rx) = aaa_common::conn::frame_channel();
     let conn = crate::AgentConn::new(tx, 1);
@@ -3023,6 +3027,40 @@ fn rejecting_agent(lab: &Lab) -> tokio::task::JoinHandle<()> {
                     if let Some(reply) = pending.lock().unwrap().remove(&id) {
                         reply.send(Outcome::Ok(AgentResponse::Profiles { profiles })).unwrap();
                     }
+                } else if let Some(deliver) = account_reply {
+                    let result = match body {
+                        AgentRequest::ThreadPrepare(p) => {
+                            Outcome::Ok(AgentResponse::ThreadReady(aaa_proto::ThreadReady {
+                                cwd: "/work/owned".into(),
+                                work_dir: "/work/owned/.aaa".into(),
+                                branch: None,
+                                base: None,
+                                launch: aaa_proto::Launch {
+                                    profile: p.profile,
+                                    harness: "claude".into(),
+                                    argv: vec!["fake".into()],
+                                    env: vec![],
+                                    resume_argv: vec![],
+                                    session_key: None,
+                                },
+                            }))
+                        }
+                        AgentRequest::SpawnAccount { spec, credential } => {
+                            assert_eq!(credential.account, "sample");
+                            if deliver {
+                                Outcome::Ok(AgentResponse::Session(owned_session(&spec.name)))
+                            } else {
+                                Outcome::Err(aaa_proto::ErrorBody::new(
+                                    ErrorCode::AgentDisconnected,
+                                    "fixture lost reply",
+                                ))
+                            }
+                        }
+                        _ => Outcome::Ok(AgentResponse::Done),
+                    };
+                    if let Some(reply) = pending.lock().unwrap().remove(&id) {
+                        let _ = reply.send(result);
+                    }
                 } else if let Some(reply) = pending.lock().unwrap().remove(&id) {
                     reply
                         .send(Outcome::Err(aaa_proto::ErrorBody::new(ErrorCode::Unavailable, "fixture launch stop")))
@@ -3040,7 +3078,7 @@ fn rejecting_agent(lab: &Lab) -> tokio::task::JoinHandle<()> {
             os: "test".into(),
             arch: "test".into(),
             software: "test".into(),
-            features: vec!["host_profiles.v1".into()],
+            features: vec!["host_profiles.v1".into(), "account_auth.v1".into()],
             dev_mode: true,
             sha256: None,
             selfcheck: None,
@@ -3130,4 +3168,69 @@ async fn force_reserved_and_automatic_start_claim_only_one_thread() {
     assert_eq!(lab.h.db.queue_list("demo").unwrap()[0].thread.as_ref(), Some(&thread.id));
     assert!(thread.over_limit.is_none());
     agent.abort();
+}
+
+fn owned_session(name: &str) -> aaa_proto::SessionInfo {
+    aaa_proto::SessionInfo {
+        responsibility: None,
+        id: "owned".into(),
+        name: name.into(),
+        argv: vec!["fake".into()],
+        cwd: Some("/work/owned".into()),
+        pid: None,
+        started_at_ms: 1,
+        boot_id: "boot".into(),
+        cols: 120,
+        rows: 32,
+        state: aaa_proto::SessionState::Running,
+        role: Some(Role::Worker),
+        label: None,
+        harness: Some("claude".into()),
+    }
+}
+
+#[tokio::test]
+async fn force_reserved_account_reconciles_after_lost_reply_or_failed_binding_write() {
+    for deliver in [false, true] {
+        let lab = Lab::new();
+        let agent = queue_agent(&lab, Some(deliver));
+        lab.h.register_account("sample", "claude", &aaa_test_support::token("queue-pinned")).unwrap();
+        lab.write("## Backlog\n- [ ] 계정 (claude@mac-a) [작업 폴더]\n  실행 범위\n");
+        let t = lab.h.task_board("demo").unwrap().tasks.remove(0);
+        let op = QueueOp::Reserve {
+            task: t.short_id.unwrap(),
+            block: t.block_sha256,
+            profile: "claude".into(),
+            profile_revision: model_selection(&lab.h, "claude").unwrap().2,
+            account: Some("sample".into()),
+            after: None,
+            after_all: None,
+        };
+        lab.h.task_queue("demo", op, "local:cli").await.unwrap();
+        let sql = rusqlite::Connection::open(lab.root.join("host/host.db")).unwrap();
+        sql.execute_batch(if deliver {
+            "CREATE TRIGGER refuse_binding BEFORE INSERT ON meta WHEN NEW.key LIKE 'account-pane:%' BEGIN SELECT RAISE(ABORT,'fixture binding failure'); END;"
+        } else {
+            "CREATE TRIGGER refuse_cleanup BEFORE DELETE ON meta WHEN OLD.key LIKE 'account-run:%' BEGIN SELECT RAISE(ABORT,'fixture cleanup failure'); END;"
+        }).unwrap();
+        let e =
+            lab.h.call(aaa_proto::DeviceRole::Controller, "device:user", force_request("계정", &[])).await.unwrap_err();
+        assert!(e.message.contains("기동 결과 확인 중"), "{e:?}");
+        let row = lab.h.db.queue_list("demo").unwrap().remove(0);
+        assert_eq!(row.state, S::Starting);
+        let id = row.thread.unwrap();
+        let rec = lab.h.load("demo", &id).unwrap();
+        assert!(rec.launch_sent && rec.over_limit.is_some());
+        agent.abort();
+        sql.execute_batch(if deliver { "DROP TRIGGER refuse_binding" } else { "DROP TRIGGER refuse_cleanup" }).unwrap();
+        let reopened = Host::open(lab.h.cfg.clone(), lab.h.state.clone()).unwrap();
+        reopened.queue_pass("demo").await.unwrap();
+        assert_eq!(reopened.load("demo", &id).unwrap().status, ThreadStatus::Starting);
+        reopened.on_session("m", owned_session(&format!("demo/{id}")), false);
+        reopened.queue_pass("demo").await.unwrap();
+        assert_eq!(reopened.load("demo", &id).unwrap().pane.as_deref(), Some("owned"));
+        assert_eq!(reopened.pane_account("owned").unwrap().unwrap().account, "sample");
+        assert_eq!(reopened.db.threads(Some("demo")).unwrap().len(), 1);
+        assert_eq!(reopened.db.queue_list("demo").unwrap()[0].thread.as_ref(), Some(&id));
+    }
 }

@@ -708,21 +708,25 @@ impl crate::Host {
             Ok(aaa_proto::AgentResponse::Session(info)) => {
                 let id = info.id.clone();
                 binding.pane = Some(id.clone());
-                self.save_account_run(&binding)?;
+                // 이미 뜬 pane은 계정 기록 저장이 실패해도 복구 순회가 찾을 수 있어야 한다.
+                let saved = self.save_account_run(&binding);
                 self.on_session(mid, info, false);
+                saved.map_err(|e| ErrorBody::new(ErrorCode::Internal, e.message))?;
                 Ok(id)
             }
             other => {
-                if let Some(previous) = previous {
-                    self.save_account_run(&previous)?;
+                let cleanup = if let Some(previous) = previous {
+                    self.save_account_run(&previous)
                 } else {
                     self.db
                         .del_meta(&format!("account-run:{}", binding.run))
-                        .map_err(|source_error| aaa_common::diagnostic::context(source_error, fail()))?;
-                }
+                        .map_err(|source_error| aaa_common::diagnostic::context(source_error, fail()))
+                };
+                // 정리 오류로 응답 단절을 확정 실패로 바꾸면 같은 예약을 다시 기동하게 된다.
+                aaa_common::diagnostic::ignored(cleanup, "계정 실행 기록 복구 실패");
                 match other {
                     Err(e) => Err(e),
-                    _ => Err(fail()),
+                    _ => Err(ErrorBody::new(ErrorCode::Internal, "계정 기동 결과를 확인할 수 없다")),
                 }
             }
         }

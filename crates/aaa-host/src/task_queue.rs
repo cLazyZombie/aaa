@@ -1032,6 +1032,20 @@ impl Host {
                 .collect()
         };
         if matches.len() == 1 {
+            // 기동 응답이 끊기거나 계정 기록 쓰기만 실패하면 선점한 인증 기록에도 같은 pane을 붙인다.
+            if let Some(account) = &rec.account {
+                let Some(_read) = self.account_rename_gate.try_read() else { return Ok(rec) };
+                if let Some(mut binding) = self.account_run(&run)?
+                    && binding.pane.is_none()
+                    && binding.account == *account
+                    && binding.machine == rec.machine_id
+                    && binding.run == run
+                    && rec.launch.as_ref().is_some_and(|l| l.harness == binding.harness)
+                {
+                    binding.pane = matches.first().cloned();
+                    self.save_account_run(&binding)?;
+                }
+            }
             if agy {
                 self.db.bind_agy_launch(&rec.machine_id, &run, &matches[0]).map_err(internal)?;
             }

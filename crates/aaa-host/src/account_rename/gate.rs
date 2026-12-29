@@ -28,6 +28,10 @@ impl Drop for Write<'_> {
     }
 }
 impl Gate {
+    pub(crate) fn try_read(&self) -> Option<Read<'_>> {
+        Some(Read { guard: Some(self.lock.try_read().ok()?), changed: &self.changed })
+    }
+
     pub(crate) async fn read(&self) -> Read<'_> {
         Read { guard: Some(self.lock.read().await), changed: &self.changed }
     }
