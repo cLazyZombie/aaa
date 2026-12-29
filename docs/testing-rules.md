@@ -24,8 +24,8 @@
   session host만 죽이는 원래 정리는 writer 생존 단언에서 실패한다. 웹 E2E 13의 재부팅 흉내도 같은 완료를 기다린다.
 - **마지막 정리는 시험 밖의 프로세스가 한다.** 시험이 신호로 끊기면 `Drop`·`finally`가 돌지 않는다. Unix의 Rust 실험실은
   `lab/cleanup.py`, 웹 실험실은 `session-cleanup.mjs`를 하나씩 띄우고 직접 자식의 PID를 알린다. 성공·실패는 `end` 한 줄,
-  끊김(SIGKILL 포함)은 입력 EOF로 알아 같은 정리를 돈다. 실험실이 직접 띄우는 프로세스는 `Lab::spawn*`·harness의
-  `start`·`track`을 거친다. 실험실 밖 프로세스가 띄워 PID를 알릴 수 없는 자손은 시험과의 연결(소켓·pipe)이 끊기면
+  끊김(SIGKILL 포함)은 입력 EOF로 알아 같은 정리를 돈다. 실험실이 직접 띄우는 프로세스는 `Lab::spawn*`(직접 띄웠으면
+  `Lab::own`)·harness의 `start`·`track`을 거친다. 실험실 밖 프로세스가 띄워 PID를 알릴 수 없는 자손은 시험과의 연결(소켓·pipe)이 끊기면
   스스로 끝나게 한다([t-3657](testing-process-cleanup-t-3657.md)). Windows의 Rust 실험실은 `Drop`만 쓴다.
 
 ## 어디에 두나

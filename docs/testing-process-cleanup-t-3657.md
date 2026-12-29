@@ -40,3 +40,4 @@ agent 로그의 교체 시각과 대조했고, 모두 교체 전에 뜬 session 
 - 정리 프로세스가 SIGKILL되거나 머신이 꺼지면 session host와 pane 프로그램이 남을 수 있다. 시험이 정상으로 끝나는 길에서는
   정리 실패가 시험 실패로 드러난다.
 - 끊긴 시험의 임시 폴더는 실패 때와 같이 남긴다.
+- `cleanup.py`는 macOS에서만 돌려 봤다. Linux는 clippy로 Rust 쪽 컴파일만 확인했고, 실행은 GitHub CI의 Linux 작업이 처음이다.
