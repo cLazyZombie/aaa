@@ -443,6 +443,7 @@ try {
   // mac-b: 원격 등록
   aaa("machine", "enroll", "--open", "5m");
   const enroll = spawn(AA, ["agent", "enroll", `127.0.0.1:${agentPort}`, "--name", "mac-b"], { env: envB });
+  labProcesses.own(enroll.pid);
   const code = await new Promise((resolve, reject) => {
     let buf = "";
     const on = (d) => {

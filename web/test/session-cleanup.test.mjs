@@ -161,4 +161,6 @@ test("spec 프로세스가 SIGKILL로 끊겨도 직접 자식·분리된 자손�
     assert.ok(Date.now() < deadline, `끊긴 spec이 남긴 프로세스: ${owned.filter(alive)}`);
     await delay(20);
   }
+  // 모두 끝났다. 다시 쓰일 수 있는 PID에 뒷정리 신호를 보내지 않는다.
+  pids.length = 0;
 });

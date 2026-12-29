@@ -95,9 +95,12 @@ async fn session_host_that_ends_before_its_input_is_reaped() {
     use std::os::unix::fs::PermissionsExt;
     let state = std::env::temp_dir().join(format!("aaa-spawn-{}", util::new_id()));
     let mut a = Agent::new(state.clone(), "m".into(), "mac-a".into(), true, None).unwrap();
-    let (exe, pid) = (state.join("ends-early"), state.join("pid"));
-    std::fs::write(&exe, format!("#!/bin/sh\necho $$ > '{}'\n", pid.display())).unwrap();
-    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let (source, exe, pid) = (state.join("source"), state.join("ends-early"), state.join("pid"));
+    std::fs::write(&source, format!("#!/bin/sh\necho $$ > '{}'\n", pid.display())).unwrap();
+    std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // 실행할 파일은 자식이 복사한다(ETXTBSY, docs/testing-rules.md).
+    let copied = tokio::process::Command::new("cp").args([&source, &exe]).output_guarded().await.unwrap();
+    assert!(copied.status.success(), "{copied:?}");
     Arc::get_mut(&mut a).unwrap().exe = exe;
     let (mut spec, _) = session(None, &["/bin/sh"], SessionState::Running);
     // pipe 버퍼보다 커서 상대가 끝나야 쓰기가 끝난다.

@@ -38,9 +38,10 @@ def live(row):
 
 
 def send(pid, signum):
+    # 보낼 수 없는 것이 있어도 나머지를 끝낸다. 남은 것은 뒤의 확인이 실패로 알린다.
     try:
         os.kill(pid, signum)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         pass
 
 
@@ -88,29 +89,42 @@ def clean(root, owned):
     deadline = time.monotonic() + LIMIT
     rows = table()
     pending = {pid for pid, started in owned.items() if live(rows.get(pid)) and rows[pid][2] == started}
-    frozen = set()
+    frozen = {}
+
+    def ours(pid):
+        return live(rows.get(pid)) and rows[pid][2] == frozen[pid]
+
     try:
         while True:
             for pid in pending:
+                frozen[pid] = rows[pid][2]
                 send(pid, signal.SIGSTOP)
-            frozen |= pending
             rows = table()
+            for pid in [pid for pid in frozen if not ours(pid)]:
+                # 멈추기 직전에 스스로 끝났다. 그 PID를 다른 프로세스가 받았으면 멈춘 것을 되돌린다.
+                del frozen[pid]
+                if pid in pending and live(rows.get(pid)):
+                    send(pid, signal.SIGCONT)
             stopped = {pid for pid in frozen if live(rows.get(pid)) and rows[pid][1].startswith("T")}
             # 멈춘 부모는 자식을 거두지 못하므로 여기서 읽은 자식 PID는 다른 프로세스로 바뀌지 않는다.
-            pending = {pid for pid, row in rows.items() if row[0] in stopped and live(row)} - frozen
-            if not pending and all(pid in stopped or not live(rows.get(pid)) for pid in frozen):
+            pending = {pid for pid, row in rows.items() if row[0] in stopped and live(row)} - frozen.keys()
+            if not pending and len(stopped) == len(frozen):
                 # agent가 멈춘 뒤에 읽어야 그사이 생긴 session host를 놓치지 않는다.
-                pending = recorded(root, rows) - frozen
+                pending = recorded(root, rows) - frozen.keys()
                 if not pending:
                     break
             if time.monotonic() > deadline:
-                raise TimeoutError(f"멈추지 않은 프로세스: {sorted(frozen - stopped)}")
+                raise TimeoutError(f"멈추지 않은 프로세스: {sorted(frozen.keys() - stopped)}")
     finally:
+        # 멈추다 시한을 넘겨도 기록된 session host·배포 감시까지 끝낸다.
+        rows = table()
+        frozen.update({pid: rows[pid][2] for pid in recorded(root, rows)})
         for pid in frozen:
-            send(pid, signal.SIGKILL)
+            if ours(pid):
+                send(pid, signal.SIGKILL)
     while True:
         rows = table()
-        left = sorted(pid for pid in frozen if live(rows.get(pid)))
+        left = sorted(filter(ours, frozen))
         if not left:
             return
         if time.monotonic() > deadline:

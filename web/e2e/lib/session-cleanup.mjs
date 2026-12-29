@@ -115,6 +115,8 @@ export function labCleanup(root) {
   // 실험실을 만들기만 하고 끝나는 도구를 붙잡지 않는다.
   p.unref();
   p.stdin.unref();
+  // 정리 프로세스가 먼저 죽어도 spec을 끊지 않는다. 그 실패는 end가 종료 코드로 알린다.
+  p.stdin.on("error", () => {});
   return {
     own: (pid) => p.stdin.write(`${pid}\n`),
     async end() {
@@ -145,15 +147,20 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import
   const [root, parent] = process.argv.slice(2);
   const owned = new Map();
   await waitEnd(Number(parent), owned);
-  for (const [pid, started] of owned) {
-    if (startOf(pid)?.started !== started) continue;
+  // 하나가 실패해도 나머지를 끝낸다.
+  const attempt = async (work) => {
+    try { await work(); }
+    catch (error) { console.error(error); process.exitCode = 1; }
+  };
+  for (const [pid, started] of owned) await attempt(async () => {
+    if (startOf(pid)?.started !== started) return;
     const command = commandOf(pid);
     if (command !== null) await terminateTree({ pid, command });
-  }
+  });
   // 상태 폴더 이름은 실험실이 정한다(harness `s`, showcase `s`·`sb`).
   for (const name of fs.existsSync(root) ? fs.readdirSync(root) : []) {
-    await terminateSessionHosts(path.join(root, name, "agent/sessions"));
-    await terminateDeployGuards(path.join(root, name));
+    await attempt(() => terminateSessionHosts(path.join(root, name, "agent/sessions")));
+    await attempt(() => terminateDeployGuards(path.join(root, name)));
   }
   process.exit();
 }

@@ -385,7 +385,8 @@ impl Lab {
         }
     }
 
-    fn own(&mut self, tag: &str, child: Child) -> u32 {
+    /// 직접 띄운 오래 사는 프로세스를 실험실에 맡긴다. 시험이 끊겨도 끝난다.
+    pub fn own(&mut self, tag: &str, child: Child) -> u32 {
         let pid = child.id();
         self.procs.push((tag.to_string(), child));
         #[cfg(unix)]

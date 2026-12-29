@@ -14,9 +14,6 @@ const T: Duration = Duration::from_secs(30);
 #[cfg(unix)]
 #[test]
 fn interrupted_test_leaves_no_lab_processes() {
-    use aaa_common::child_process::StdCommandExt as _;
-    use std::process::{Command, Stdio};
-
     const READY: &str = "AAA_TEST_INTERRUPTED_LAB";
     if let Some(ready) = std::env::var_os(READY) {
         // 끊길 시험: 띄운 것의 PID를 알리고 바깥 시험이 끊을 때까지 기다린다.
@@ -40,23 +37,21 @@ fn interrupted_test_leaves_no_lab_processes() {
         }
     }
 
-    let outer = Lab::new();
+    let mut outer = Lab::new();
     let ready = outer.root.join("ready.json");
-    let mut inner = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "interrupted_test_leaves_no_lab_processes"])
-        .env(READY, &ready)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .spawn_guarded()
-        .unwrap();
-    let started: serde_json::Value = wait_for("끊을 시험 준비", T, || {
-        assert!(inner.try_wait().unwrap().is_none(), "끊을 시험이 준비 전에 끝났다");
-        serde_json::from_slice(&std::fs::read(&ready).ok()?).ok()
-    });
+    let mut inner = std::process::Command::new(std::env::current_exe().unwrap());
+    inner.args(["--exact", "interrupted_test_leaves_no_lab_processes"]).env(READY, &ready);
+    // 이 바깥 시험이 떨어지거나 끊겨도 바깥 실험실이 안쪽 시험과 그 자손을 끝낸다.
+    outer.spawn_command("inner", inner);
+    let started: serde_json::Value = wait_for_diag(
+        "끊을 시험 준비",
+        T,
+        || serde_json::from_slice(&std::fs::read(&ready).ok()?).ok(),
+        || outer.log("inner"),
+    );
     let pids: Vec<u32> = serde_json::from_value(started["pids"].clone()).unwrap();
     let commands: Vec<_> = pids.iter().map(|pid| lab::command_of(*pid).expect("끊기 전에는 살아 있다")).collect();
-    inner.kill().unwrap();
-    inner.wait().unwrap();
+    outer.kill("inner");
     let running = || -> Vec<_> {
         pids.iter().zip(&commands).filter(|(pid, was)| lab::command_of(**pid).as_ref() == Some(*was)).collect()
     };

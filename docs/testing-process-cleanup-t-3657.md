@@ -28,10 +28,11 @@ agent 로그의 교체 시각과 대조했고, 모두 교체 전에 뜬 session 
 | `aaa-agent`의 `session_host_that_ends_before_its_input_is_reaped` | 좀비로 남음 |
 | `smoke`의 `interrupted_test_leaves_no_lab_processes`(시험을 SIGKILL) | host·agent·session host·pane 프로그램 4개가 남음 |
 | `m13`의 `parallel_host_logins_finish_independently_…`(자손 PID의 종료 단언) | 실행마다 4개가 남음 |
-| `web/test/session-cleanup.test.mjs`의 SIGKILL 시험 | 정리 프로세스가 없던 구조 |
+| `web/test/session-cleanup.test.mjs`의 SIGKILL 시험 | 고치기 전 구조에는 끊김을 아는 정리가 없다(아래 실제 spec으로 비교) |
 
 실제 m13 시험(`claude_thread_states_questions_and_messages`)을 도는 중에 끊어 본 결과, SIGTERM·SIGINT·SIGKILL 모두
 고치기 전에는 5개, 고친 뒤에는 0개가 남았다.
+웹 E2E 13을 도는 중에 끊었을 때도 고치기 전(SIGKILL)에는 host와 agent가 남았고, 고친 뒤에는 세 신호 모두 0개다.
 
 ## 한계
 
