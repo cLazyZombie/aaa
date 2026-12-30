@@ -364,6 +364,15 @@ impl Agent {
                     .map(|c| AgentResponse::Profiles { profiles: threads::profile_views(&c) })
                     .map_err(|e| ErrorBody::new(ErrorCode::BadRequest, format!("{e:#}")))
             }
+            AgentRequest::ThreadRules { work_dir, revision, brief, files } => {
+                tokio::task::spawn_blocking(move || threads::publish_rules(&work_dir, &revision, &brief, files))
+                    .await
+                    .map_err(|e| ErrorBody::new(ErrorCode::Internal, e.to_string()))
+                    .and_then(|r| {
+                        r.map_err(|e| ErrorBody::new(ErrorCode::BadRequest, format!("규칙 게시 실패: {e:#}")))
+                    })
+                    .map(|sha256| AgentResponse::ThreadRulesWritten { sha256 })
+            }
             AgentRequest::ThreadPrepare(p) => {
                 tracing::debug!(target: "aaa::thread_prepare", request = %id, project = %p.project, thread = %p.thread,
                     wait_ms = wait.as_millis() as u64, "thread 준비 실행");

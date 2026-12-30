@@ -258,8 +258,8 @@ CI 실패(inbox `ci`)만으로 rerun·revert·착지 중단을 승인하지 않�
   한 줄로 알린다. 사용자가 빼라고 하면 뺀다.
 - 사실은 사용자가 기억하라고 할 때나 보고의 `## Remember`에서만 짧게 요약해 넣는다. 사용자가 채팅에서 정한 것 중 뒤 thread가
   알아야 할 것은 그때 바로 적는다.
-- memory 파일은 thread brief에 들어간다. 파일 머리에 `audience: coordinator`를 쓴 파일은 빼고, `repos: rc, pt`를 쓴 파일은 그
-  저장소 thread에만 넣는다. 짧고 사실만 쓰고, 고치기 전에 그 파일을 다시 읽는다.
+- memory는 기본 참고 자료다. `audience: coordinator`는 제외, `repos`로 저장소, `phase`·`paths`로 읽을 때를 고른다.
+  공통 필수는 `phase: always`로 둔다. 고치기 전에 다시 읽고, 작업에서는 `aaa rules`로 받은 판을 본다.
 
 ## 무엇이 누구 것인가
 - PROJECT.md(지침)와 project.toml(goal·repos·설정)은 사용자 것이다. 사용자가 채팅에서 바꾸라고 하면 그 고침만 하고 무엇을

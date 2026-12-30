@@ -191,6 +191,7 @@ pub fn hello(agent: &Agent) -> AgentHello {
             // host의 ResolvedProfile과 설치 harness 조회(Harnesses)를 받는다.
             "host_profiles.v1".into(),
             "thread_journal.v1".into(),
+            "thread_rules.v1".into(),
             aaa_proto::THREAD_TEMP_FEATURE.into(),
             aaa_proto::ARTIFACT_FEATURE.into(),
             aaa_proto::THREAD_TEMP_SWEEP_FEATURE.into(),

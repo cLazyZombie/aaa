@@ -421,6 +421,13 @@ pub enum AgentRequest {
     Harnesses,
     /// thread 자리(worktree 또는 작업 폴더)를 만들고 brief.md를 쓰고 profile을 해석한다
     ThreadPrepare(ThreadPrepare),
+    /// thread_rules.v1. 자리를 만든 뒤 규칙 판과 최종 brief를 한꺼번에 게시한다.
+    ThreadRules {
+        work_dir: String,
+        revision: String,
+        brief: String,
+        files: std::collections::BTreeMap<String, String>,
+    },
     /// thread_journal.v1: 준비와 같은 lock에서 기록된 자리를 조회한다(새 자리는 만들지 않는다).
     ThreadPlacement {
         project: String,
@@ -934,6 +941,9 @@ pub enum AgentResponse {
         skipped: bool,
     },
     ThreadReady(ThreadReady),
+    ThreadRulesWritten {
+        sha256: String,
+    },
     ThreadPlacement {
         placement: Option<ThreadPlacement>,
     },

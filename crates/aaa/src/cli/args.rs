@@ -402,6 +402,13 @@ pub(super) enum Cmd {
         #[arg(long)]
         peek: bool,
     },
+    /// 현재 thread가 받은 규칙 목록·절차·경로별 규칙을 읽는다
+    Rules {
+        name: Option<String>,
+        /// 작업할 저장소 상대 경로
+        #[arg(long, conflicts_with = "name")]
+        path: Option<String>,
+    },
     /// 필요할 때 읽는 세부 안내(AGENTS.md·brief에는 매 턴 규칙만 둔다, plan §8.491). 주제 없이 부르면 목록을 보인다
     Guide {
         /// 주제 이름(`aaa guide`가 목록을 보인다)

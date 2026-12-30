@@ -399,7 +399,7 @@ pub struct ProjectsSection {
     /// 보관함 볼륨의 여유가 이만큼(MiB) 아래면 새 보고 판·첨부 사본을 쓰지 않는다. 0 또는 빈 문자열이면 끈다(q-7646 A: 5GiB).
     #[serde(deserialize_with = "retention_limit")]
     pub library_free_stop_mb: u64,
-    /// brief에 넣을 memory(MEMORY.md + memory/*.md) 글자 수 상한
+    /// brief에 넣을 memory 본문 글자 수 상한(조회용 색인 제외)
     pub brief_memory_chars: usize,
     /// host ticker 주기(초). 사건이 오면 주기를 기다리지 않고 바로 돈다.
     pub tick_secs: u64,

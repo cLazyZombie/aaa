@@ -126,7 +126,7 @@ impl Host {
         self.db.audit(actor, "thread_adopt", &format!("{project}/{id} pane {pane} @{}", self.machine_name(&mid)));
         let task = if task.trim().is_empty() { DEFAULT_TASK } else { task };
         write_atomic(&dir.join("threads").join(format!("{id}.task.md")), task.as_bytes()).map_err(internal)?;
-        let brief = self.brief(&dir, &rec, task, false);
+
         self.flow(
             &rec,
             "thread_started",
@@ -134,20 +134,33 @@ impl Host {
             format!("{title}(pane {pane}을 데려옴)"),
         );
 
-        let adopted = match conn
-            .request(AgentRequest::ThreadAdopt(aaa_proto::ThreadAdopt {
-                project: project.to_string(),
-                thread: id.clone(),
-                session: pane.clone(),
-                brief,
-            }))
-            .await
-        {
-            Ok(AgentResponse::ThreadAdopted(a)) => Ok(a),
-            Ok(other) => Err(internal(format!("예상하지 못한 응답: {other:?}"))),
-            Err(e) => Err(e),
-        };
-        let a = match adopted {
+        let adopted = async {
+            let modern = self.machine_feature(&mid, "thread_rules.v1");
+            let initial = if modern { None } else { Some(self.brief(&dir, &rec, task, false)?) };
+            match conn
+                .request(AgentRequest::ThreadAdopt(aaa_proto::ThreadAdopt {
+                    project: project.to_string(),
+                    thread: id.clone(),
+                    session: pane.clone(),
+                    brief: initial.as_ref().map_or_else(String::new, |b| b.initial()),
+                }))
+                .await
+            {
+                Ok(AgentResponse::ThreadAdopted(a)) => {
+                    let placed = ThreadRec { repo: a.repo.clone(), ..rec.clone() };
+                    let prepared = match initial {
+                        Some(b) => b,
+                        None => self.brief(&dir, &placed, task, false)?,
+                    };
+                    let revision = self.publish_brief(&placed, &conn, prepared, &a.work_dir).await?;
+                    Ok((a, revision))
+                }
+                Ok(other) => Err(internal(format!("예상하지 못한 응답: {other:?}"))),
+                Err(e) => Err(e),
+            }
+        }
+        .await;
+        let (a, revision) = match adopted {
             Ok(a) => a,
             Err(e) => {
                 // 참고 `adopt`: brief를 쓰지 못한 thread는 실패로 남긴다(pane은 그대로)
@@ -162,6 +175,7 @@ impl Host {
             }
         };
         let rec = self.update_rec(project, &id, |r| {
+            r.brief_revision = Some(revision);
             r.cwd = Some(a.cwd.clone());
             r.work_dir = Some(a.work_dir.clone());
             r.repo = a.repo.clone();

@@ -1,47 +1,28 @@
 //! thread 시작: brief, 자리 잡기, harness 실행.
 
 use super::*;
+use crate::brief_rules::{self, Prepared};
 
 impl Host {
     /// brief.md(herdr-projects `brief_for`): 프로젝트 설정·지침·memory를 읽어 `compose_brief`로 짓는다.
     /// memory 파일은 `memory/*.md`(이름순, symlink·숨은 파일 제외)다.
-    pub(crate) fn brief(&self, dir: &Path, r: &ThreadRec, task: &str, restart: bool) -> String {
-        use crate::brief_text::{BriefInput, THREAD_GUIDE, compose_brief};
-        let read = |f: &str| {
-            std::fs::read_to_string(dir.join(f))
-                .inspect_err(|error| aaa_common::diagnostic::observe(error, "선택 파일을 읽지 못해 기본값을 쓴다"))
-                .unwrap_or_default()
+    pub(crate) fn brief(&self, dir: &Path, r: &ThreadRec, task: &str, restart: bool) -> Result<Prepared, ErrorBody> {
+        self.prepare_brief(r, self.brief_plan(dir, r, task, restart))
+    }
+
+    fn brief_plan(&self, dir: &Path, r: &ThreadRec, task: &str, restart: bool) -> anyhow::Result<brief_rules::Plan> {
+        use crate::brief_text::{BriefInput, THREAD_GUIDE};
+        let read = |f: &str| -> std::io::Result<String> {
+            match std::fs::read_to_string(dir.join(f)) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+                result => result,
+            }
         };
         let settings = crate::project::ProjectSettings::load(dir);
-        let instructions = read("PROJECT.md");
+        let instructions = read("PROJECT.md")?;
         let title = instructions.lines().find_map(|l| l.strip_prefix("# ")).unwrap_or_default().trim().to_string();
-        let mut mem: Vec<PathBuf> = std::fs::read_dir(dir.join("memory"))
-            .into_iter()
-            .flatten()
-            .filter_map(|e| {
-                e.inspect_err(|error| {
-                    aaa_common::diagnostic::observe(error, "선택 자료를 읽지 못해 기존 fallback을 쓴다")
-                })
-                .ok()
-            })
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|x| x == "md"))
-            .filter(|p| !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')))
-            .collect();
-        mem.sort();
-        let memory_files: Vec<(String, String)> = mem
-            .iter()
-            .filter_map(|f| {
-                let text = std::fs::read_to_string(f)
-                    .inspect_err(|error| {
-                        aaa_common::diagnostic::observe(error, "선택 자료를 읽지 못해 기존 fallback을 쓴다")
-                    })
-                    .ok()?;
-                Some((f.file_name()?.to_string_lossy().to_string(), text))
-            })
-            .collect();
-        let file = read(&format!("threads/{}.summary.md", r.id));
+        let memory_files = brief_rules::memory(dir)?;
+        let file = read(&format!("threads/{}.summary.md", r.id))?;
         let summary = crate::summary::split_meta(&file).1.trim().to_string();
         let mut guide = THREAD_GUIDE.to_string();
         if let Some(review) = &r.review {
@@ -82,26 +63,29 @@ impl Host {
             );
         }
         let machine = self.machine_name(&r.machine_id);
-        compose_brief(&BriefInput {
-            title: &title,
-            project: &r.project,
-            goal: &settings.goal,
-            repos: &settings.repos,
-            uploads_path: &dir.join("uploads").to_string_lossy(),
-            remote: !self.machine_is_local(&r.machine_id),
-            machine: &machine,
-            repo: r.repo.as_deref().map(crate::brief_text::repo_leaf),
-            attachments: r.attachments.len(),
-            guide: &guide,
-            instructions: &instructions,
-            memory_index: &read("MEMORY.md"),
-            memory_files: &memory_files,
-            memory_cap: self.cfg.projects.brief_memory_chars,
-            task,
-            restart,
-            summary: &summary,
-            auto_mode: self.thread_auto_mode(r),
-        })
+        brief_rules::plan(
+            BriefInput {
+                title: &title,
+                project: &r.project,
+                goal: &settings.goal,
+                repos: &settings.repos,
+                uploads_path: &dir.join("uploads").to_string_lossy(),
+                remote: !self.machine_is_local(&r.machine_id),
+                machine: &machine,
+                repo: r.repo.as_deref().map(crate::brief_text::repo_leaf),
+                attachments: r.attachments.len(),
+                guide: &guide,
+                instructions: &instructions,
+                memory_index: "",
+                memory_files: &memory_files,
+                memory_cap: self.cfg.projects.brief_memory_chars,
+                task,
+                restart,
+                summary: &summary,
+                auto_mode: self.thread_auto_mode(r),
+            },
+            self.machine_feature(&r.machine_id, "thread_rules.v1"),
+        )
     }
 
     pub(crate) fn thread_op_lock(&self, project: &str, id: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -537,10 +521,11 @@ impl Host {
         self: &Arc<Self>,
         conn: &crate::AgentConn,
         rec: &mut ThreadRec,
-        brief: String,
+        brief: Result<Prepared, ErrorBody>,
         resolved_profile: Option<aaa_proto::ResolvedProfile>,
         actor: &str,
     ) -> Result<(), ErrorBody> {
+        let brief = brief?;
         let prep = aaa_proto::ThreadPrepare {
             project: rec.project.clone(),
             thread: rec.id.clone(),
@@ -549,7 +534,7 @@ impl Host {
             repo: rec.repo.clone(),
             base: rec.base.clone(),
             profile: rec.profile.clone(),
-            brief,
+            brief: brief.initial(),
             safety: None,
             resolved_profile,
         };
@@ -570,6 +555,8 @@ impl Host {
             r.base = ready.base.clone();
             r.launch = Some(ready.launch.clone());
         })?;
+        let revision = self.publish_brief(rec, conn, brief, &ready.work_dir).await?;
+        *rec = self.update_rec(&rec.project, &rec.id, |r| r.brief_revision = Some(revision))?;
         self.launch_session(rec, &ready.launch.argv, actor, false).await
     }
 

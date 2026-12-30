@@ -186,47 +186,6 @@ pub(crate) fn repo_leaf(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
-/// memory 파일 머리(front matter)의 `키: 값` 줄과 그 뒤 본문. 머리가 없거나 닫히지 않았으면 없음.
-fn front_matter(text: &str) -> Option<(Vec<(&str, &str)>, &str)> {
-    let rest = text.strip_prefix("---\n").or_else(|| text.strip_prefix("---\r\n"))?;
-    let mut fields = Vec::new();
-    let mut at = 0;
-    for line in rest.split_inclusive('\n').take(20) {
-        at += line.len();
-        let t = line.trim();
-        if t == "---" {
-            return Some((fields, &rest[at..]));
-        }
-        if t.is_empty() || t.starts_with('#') {
-            continue;
-        }
-        let (key, value) = t.split_once(':')?;
-        fields.push((key.trim(), value.trim()));
-    }
-    None
-}
-
-/// thread brief에 넣을 memory 본문. 머리 `audience: coordinator`는 빼고, `repos: rc, pt`는 그 저장소 thread에만 넣는다.
-/// 표시가 없으면 지금처럼 넣는다. 머리는 brief에 싣지 않는다.
-pub(crate) fn memory_for_thread<'a>(text: &'a str, repo: Option<&str>) -> Option<&'a str> {
-    let Some((fields, body)) = front_matter(text) else { return Some(text) };
-    for (key, value) in fields {
-        let value = value.trim_matches(['"', '\'']);
-        match key {
-            "audience" if value == "coordinator" => return None,
-            "repos" => {
-                let mut list =
-                    value.trim_matches(['[', ']']).split([',', ' ']).map(|r| r.trim().trim_matches(['"', '\'']));
-                if !repo.is_some_and(|repo| list.any(|r| r == repo)) {
-                    return None;
-                }
-            }
-            _ => {}
-        }
-    }
-    Some(body.trim_start_matches(['\r', '\n']))
-}
-
 /// 다시 시작한 brief의 할 일: 처음 할 일은 그대로, `## Follow-ups`는 최근 것부터 `FOLLOW_UPS_KEEP`까지 싣는다(가장 최근 하나는 늘).
 /// 줄인 것은 개수와 크기를 적는다. 할 일 끝에 붙은 보류 인계도 가장 최근 지시와 함께 남는다.
 pub(crate) fn restart_task(task: &str) -> String {
@@ -324,7 +283,7 @@ pub(crate) fn compose_brief(input: &BriefInput) -> String {
     let mut used = input.memory_index.chars().count();
     let mut left_out = Vec::new();
     for (name, text) in input.memory_files {
-        let Some(text) = memory_for_thread(text, input.repo) else { continue };
+        // 대상과 머리말은 brief_rules에서 이미 판정했다. 본문의 구분선을 다시 해석하지 않는다.
         let size = text.chars().count();
         if used + size <= input.memory_cap {
             used += size;
@@ -525,21 +484,10 @@ mod tests {
         assert!(compose_brief(&BriefInput { attachments: 1, task: clip, ..input }).contains("사용자가 올린 영상 보기"));
     }
 
-    /// memory 머리 표시(plan §8.535): coordinator 전용은 thread에 넣지 않고, 저장소를 적은 것은 그 저장소 thread에만 넣는다.
-    /// 머리는 brief에 싣지 않고, 뺀 파일은 상한 계산에도 들지 않는다. 표시가 없거나 닫히지 않은 머리는 지금처럼 넣는다.
+    /// 범위 밖의 본문과 머리말은 내보내지 않고 상한에도 세지 않는다.
     #[test]
     fn memory_front_matter_picks_the_threads_that_read_it() {
-        let rules = "---\naudience: coordinator\n---\n운영 규칙 본문\n";
         let games = "---\nrepos: [rc, pt]\n---\n\n게임 규칙 본문\n";
-        let plain = "평소 규칙 본문\n";
-        let open = "---\naudience: coordinator\n열린 머리\n";
-        assert_eq!(memory_for_thread(rules, Some("aaa")), None);
-        assert_eq!(memory_for_thread(games, Some("pt")), Some("게임 규칙 본문\n"));
-        assert_eq!(memory_for_thread(games, Some("aaa")), None);
-        assert_eq!(memory_for_thread(games, None), None, "작업 폴더 thread는 저장소 표시 파일을 받지 않는다");
-        assert_eq!(memory_for_thread(plain, None), Some(plain));
-        assert_eq!(memory_for_thread(open, Some("aaa")), Some(open), "닫히지 않은 머리는 표시가 아니다");
-        assert_eq!(memory_for_thread("---\r\nrepos: rc\r\n---\r\n본문\r\n", Some("rc")), Some("본문\r\n"));
         let files = vec![
             ("coordinator.md".to_string(), format!("---\naudience: coordinator\n---\n{}", "가".repeat(100))),
             ("rules.md".to_string(), "---\naudience: all\n---\n공통 규칙\n".to_string()),
@@ -565,11 +513,16 @@ mod tests {
             summary: "",
             auto_mode: false,
         };
-        let brief = compose_brief(&input);
+        let brief = crate::brief_rules::plan(BriefInput { ..input }, false).unwrap().text;
         assert!(brief.contains("## memory/rules.md\n\n공통 규칙\n"), "{brief}");
         assert!(!brief.contains("audience") && !brief.contains("운영 규칙") && !brief.contains("게임 규칙"), "{brief}");
         assert!(!brief.contains("넣지 않은 것"), "뺀 파일은 상한을 넘은 파일이 아니다: {brief}");
-        assert!(compose_brief(&BriefInput { repo: Some("rc"), memory_cap: 100, ..input }).contains("게임 규칙 본문"));
+        assert!(
+            crate::brief_rules::plan(BriefInput { repo: Some("rc"), memory_cap: 100, ..input }, false)
+                .unwrap()
+                .text
+                .contains("게임 규칙 본문")
+        );
     }
 
     /// 다시 시작한 brief의 Follow-ups는 최근 것부터 상한까지 싣고, 처음 할 일과 가장 최근 지시(보류 인계 포함)는 늘 남는다

@@ -132,6 +132,7 @@ pub(crate) fn thread_rec(
         over_limit: None,
         park: None,
         brief_line: None,
+        brief_revision: None,
         left_places: Vec::new(),
         design: None,
         launch_sent: true,

@@ -111,6 +111,7 @@ pub fn aaa_group(f: &Facts, now_s: i64) -> ThreadGroup {
         over_limit: None,
         park: None,
         brief_line: None,
+        brief_revision: None,
         left_places: Vec::new(),
         design: None,
         launch_sent: true,

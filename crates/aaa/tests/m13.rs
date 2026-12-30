@@ -45,6 +45,8 @@ mod resolve_followups;
 mod restart_resume;
 #[path = "m13/review.rs"]
 mod review;
+#[path = "m13/rules.rs"]
+mod rules;
 #[path = "m13/secret_k0.rs"]
 mod secret_k0;
 #[path = "m13/ssh_install.rs"]
@@ -833,7 +835,7 @@ fn worktree_thread_round_trip() {
         v["report_hash"].is_string() && v["brief"] == "delivered"
     });
     assert_entries(&cwd, &[".git", ".aaa", "README.md"]);
-    assert_entries(&work, &["brief.md", "report.md", "library"]);
+    assert_entries(&work, &["brief.md", "report.md", "library", "rules"]);
     assert_eq!(v["next"], serde_json::json!(["결과 확인", "다음 단계"]));
     assert_eq!(v["group"], "ready_for_review");
     // symlink는 복사하지 않아 사본은 partial이다
@@ -1112,7 +1114,7 @@ fn remote_dir_thread_survives_host_restart() {
     assert_eq!(v["machine"], "labB");
     let cwd = PathBuf::from(v["cwd"].as_str().unwrap());
     assert_entries(&cwd, &[".aaa"]);
-    assert_entries(&cwd.join(".aaa").join(format!("demo-{id}")), &["brief.md", "report.md", "library"]);
+    assert_entries(&cwd.join(".aaa").join(format!("demo-{id}")), &["brief.md", "report.md", "library", "rules"]);
     assert!(std::fs::read_to_string(w.projects.join("demo/threads").join(format!("{id}.md"))).unwrap().contains("R-7"));
     let pane = v["pane"].as_str().unwrap().to_string();
     // thread 세션은 worker 역할이다

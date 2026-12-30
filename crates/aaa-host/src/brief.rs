@@ -223,6 +223,7 @@ impl Host {
             }
         }) && delivered
         {
+            self.brief_receipt(&rec);
             let evidence = rec.work_dir.as_ref().map(|w| format!("{w}/brief.md"));
             self.flow(&rec, "brief_delivered", evidence, "agy PreInvocation이 안내를 받았다");
             self.thread_changed(&ev.session);
@@ -303,6 +304,7 @@ impl Host {
                     r.brief = BriefState::Delivered;
                     r.delivered_at_ms = Some(aaa_common::util::now_ms());
                 })?;
+                self.brief_receipt(&rec);
                 let evidence = rec.work_dir.as_ref().map(|w| format!("{w}/brief.md"));
                 self.flow(&rec, "brief_delivered", evidence, format!("{how}(시도 {}번)", rec.brief_attempts));
             }

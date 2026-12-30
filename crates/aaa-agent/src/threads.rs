@@ -163,6 +163,70 @@ pub fn builtin_views(cfg: &ThreadsConfig) -> Vec<ProfileView> {
     detected.iter().filter_map(|name| aaa_config::profile_edit::builtin(name).map(|p| view(name, &p, true))).collect()
 }
 
+/// thread_rules.v1에서는 별도 게시를 기다린다. 재시작 준비가 취소되면 이전 판을 유지한다.
+fn initial_brief(dir: &Path, text: &str, exe: &Path) -> Result<()> {
+    if !text.is_empty() {
+        std::fs::write(dir.join("brief.md"), fill_brief(text, &dir.to_string_lossy(), &exe.to_string_lossy()))
+            .context("thread brief 쓰기")?;
+    }
+    Ok(())
+}
+
+pub(crate) fn publish_rules(
+    work_dir: &str,
+    revision: &str,
+    brief: &str,
+    files: BTreeMap<String, String>,
+) -> Result<String> {
+    use aaa_common::private_file;
+    use std::io::Write;
+    let dir = check_work_dir(work_dir)?;
+    if !aaa_proto::valid_rule_revision(revision)
+        || !files.contains_key("index")
+        || !files.contains_key("resume")
+        || !brief.contains(&format!("rules/{revision}/index.md"))
+        || files.keys().any(|k| !aaa_proto::valid_rule_key(k))
+    {
+        bail!("규칙 판이나 이름이 올바르지 않다");
+    }
+    let root = dir.join("rules");
+    private_file::directory(&root)?;
+    let version = root.join(revision);
+    match private_file::new_directory(&version) {
+        Ok(()) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => private_file::verify_directory(&version)?,
+        Err(e) => return Err(e.into()),
+    }
+    // 같은 판의 재전송은 같은 내용일 때만 허용한다. 새 판은 brief 교체 전까지 보이지 않는다.
+    let seal = version.join(".content");
+    let identity = Sha256::digest(serde_json::to_vec(&(brief, &files))?);
+    if !seal.try_exists()? {
+        private_file::write(&seal, &identity)?;
+    }
+    if private_file::read(&seal, 32)?[..] != identity[..] {
+        bail!("같은 규칙 판에 다른 내용을 쓸 수 없다");
+    }
+    for (name, text) in files {
+        let path = version.join(format!("{name}.md"));
+        if !path.try_exists()? {
+            private_file::write(&path, text.as_bytes())?;
+        }
+        if private_file::read(&path, aaa_proto::MAX_FRAME as u64)? != text.as_bytes() {
+            bail!("규칙 사본 불일치: {name}");
+        }
+    }
+    let path = dir.join("brief.md");
+    // 이전 판의 일반 파일(0644)도 권한을 바꾸지 않고 새 private 파일로 교체한다.
+    let staged = version.join(format!(".{}.tmp", aaa_common::util::new_id()));
+    let mut file = private_file::new_file(&staged)?;
+    file.write_all(brief.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(staged, &path)?;
+    private_file::sync_parent(&path)?;
+    sha256_file(&path)
+}
+
 /// 있는 작업 폴더에 brief.md를 다시 쓰고, 새 대화로 띄울 launch를 만든다(claude는 새 session ID).
 /// brief의 작업 폴더·aaa 실행 파일 자리는 이 머신 값으로 채운다(`fill_brief`).
 pub fn rebrief(
@@ -176,7 +240,7 @@ pub fn rebrief(
 ) -> Result<Launch> {
     cfg.check_path(Path::new(work_dir))?;
     let dir = check_work_dir(work_dir)?;
-    std::fs::write(dir.join("brief.md"), fill_brief(brief, &dir.to_string_lossy(), &cfg.exe.to_string_lossy()))?;
+    initial_brief(&dir, brief, &cfg.exe)?;
     if let Some(name) = profile {
         // profile이 모든 설정을 가진다: 옛 model·args는 쓰지 않는다(herdr-projects threads.rs `restart`)
         return match resolved {
@@ -311,11 +375,7 @@ async fn prepare_inner(cfg: &ThreadsConfig, p: ThreadPrepare, wait: Duration) ->
     cfg.check_path(&work_dir)?;
     std::fs::create_dir_all(work_dir.join("library"))
         .with_context(|| format!("thread 자료 폴더 생성: {}", work_dir.join("library").display()))?;
-    std::fs::write(
-        work_dir.join("brief.md"),
-        fill_brief(&p.brief, &work_dir.to_string_lossy(), &cfg.exe.to_string_lossy()),
-    )
-    .with_context(|| format!("thread brief 쓰기: {}", work_dir.join("brief.md").display()))?;
+    initial_brief(&work_dir, &p.brief, &cfg.exe)?;
     let launch = with_hooks(cfg, launch, &work_dir, profile.command.len().max(1)).context("thread hook 준비")?;
     Ok(ThreadReady {
         cwd: cwd.to_string_lossy().to_string(),
@@ -357,10 +417,7 @@ pub async fn adopt(exe: &Path, p: ThreadAdopt, cwd: &Path) -> Result<ThreadAdopt
         exclude_work_dirs(Path::new(top)).await?;
     }
     std::fs::create_dir_all(work_dir.join("library"))?;
-    std::fs::write(
-        work_dir.join("brief.md"),
-        fill_brief(&p.brief, &work_dir.to_string_lossy(), &exe.to_string_lossy()),
-    )?;
+    initial_brief(&work_dir, &p.brief, exe)?;
     Ok(ThreadAdopted {
         cwd: cwd.to_string_lossy().to_string(),
         work_dir: work_dir.to_string_lossy().to_string(),
@@ -973,6 +1030,31 @@ subprocess.run(config['notify'] + [payload], check=True)
         let x = resolve("p", &profile("codex")).unwrap();
         assert_eq!(&x.resume_argv[..3], ["codex", "resume", "{session}"]);
         assert!(x.argv.contains(&"model_reasoning_effort=high".to_string()));
+    }
+
+    #[test]
+    fn rules_reject_traversal_and_changed_replays_before_replacing_brief() {
+        let root = std::env::temp_dir().join(format!("aaa-rules-{}", aaa_common::util::new_id()));
+        let wd = root.join(".aaa/demo-t-0001");
+        std::fs::create_dir_all(&wd).unwrap();
+        let work = wd.to_str().unwrap();
+        let rev = aaa_common::util::new_id();
+        let brief = format!("rules/{rev}/index.md");
+        let files =
+            BTreeMap::from([("index".to_string(), "목록".to_string()), ("resume".to_string(), "복귀".to_string())]);
+        let mut bad = files.clone();
+        bad.insert("../outside".to_string(), "escape".to_string());
+        assert!(publish_rules(work, &rev, &brief, bad).is_err());
+        assert!(!wd.join("brief.md").exists());
+        let saved = publish_rules(work, &rev, &brief, files.clone()).unwrap();
+        assert_eq!(saved, aaa_common::util::sha256_file(&wd.join("brief.md")).unwrap());
+        assert_eq!(saved, publish_rules(work, &rev, &brief, files.clone()).unwrap());
+        assert!(publish_rules(work, &rev, &format!("{brief} 다른 지시"), files.clone()).is_err());
+        let mut changed = files;
+        changed.insert("resume".to_string(), "바뀐 판".to_string());
+        assert!(publish_rules(work, &rev, &format!("{brief} 변경"), changed).is_err());
+        assert_eq!(std::fs::read_to_string(wd.join("brief.md")).unwrap(), brief);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

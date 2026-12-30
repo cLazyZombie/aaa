@@ -546,17 +546,36 @@ CLI `aaa thread resolve <id>`는 정리 전용 외 미처리 후속이 있으면
 
 ### 프로젝트 memory
 
-프로젝트 폴더의 `MEMORY.md`(색인)와 `memory/*.md`는 thread를 시작할 때 brief에 들어간다. 이름순으로 host.toml `[projects] brief_memory_chars`(기본 32,000자)까지 넣고, 넘친 파일은 이름만 적는다. coordinator는 세션을 시작하거나 compaction한 뒤 직접 읽는다. 파일 맨 앞에 머리를 두면 받는 thread를 고른다.
+시작 안내에는 안전·승인·보고의 최소 규칙, PROJECT.md, 현재 단계의 절차와 할 일이 들어간다. MEMORY.md는 coordinator용 색인이다. 작업마다 허용된 memory 본문과 자세한 절차를 작업 폴더 `rules/<판>/`에 따로 받는다. 다음 단계·경로로 넘어가기 전에 읽는다.
 
+```sh
+aaa rules                      # 받은 목록
+aaa rules ask                  # 질문 형식과 예시
+aaa rules --path src/model.rs  # 경로별 추가 규칙
+aaa rules resume               # 압축 뒤 현재 범위와 복귀 순서
 ```
+
+도구를 못 쓰는 세션은 brief.md에 적힌 폴더의 index.md와 해당 이름의 md를 직접 읽는다. 같은 대화를 이으면 기존 판을 쓰고, 새 대화로 다시 시작하면 최신 자료로 새 판을 만든다. 단계를 명시하려면 할 일에 `aaa-phase: research` 한 줄을 둔다. 생략하면 최근 후속 지시·요약·과제 첫 줄에서 판단하고 모르면 build를 쓴다. 단계는 ask, report, land, tools, build, visual, research, design, review다. 단계 선택은 권한이나 착지 승인을 바꾸지 않는다.
+
+프로젝트의 `memory/*.md`는 머리말로 범위를 정한다. 아래 예시는 lib 저장소에서 빌드할 때 또는 src 아래를 다룰 때 읽는다.
+
+```md
 ---
-audience: coordinator
+repos: lib
+phase: build
+paths: src/
+required: true
+description: 빌드 전 확인
 ---
 ```
 
-- `audience: coordinator`: thread brief에 넣지 않는다(coordinator 운영 규칙).
-- `repos: rc, pt`: 그 저장소(project.toml repos 경로의 마지막 이름)에서 도는 thread에만 넣는다. 작업 폴더 thread는 받지 않는다.
-- 머리가 없거나 닫히지 않은 파일은 모든 thread에 넣는다. 머리는 brief에 싣지 않고, 뺀 파일은 글자 수 상한에 세지 않는다.
+- `audience: coordinator`는 작업 폴더에도 복사하지 않는다. `repos`는 저장소 경로 끝 이름 목록이다. 저장소 없는 작업은 repos 지정 파일을 받지 않는다.
+- `phase`와 `paths`는 쉼표로 나눈 목록이다. 경로는 파일 하나 또는 폴더 접두사(`src/`, `src/**`)다. `phase: always`는 항상 넣는다. 단계·경로가 없는 일반 자료는 목록에서 찾아 읽는다.
+- `required: true`는 해당 범위에서 필수다. 조건이 없으면 항상 넣는다. 파일 자체의 누락까지 막으려면 PROJECT.md에 `aaa-required: safety.md`처럼 모든 작업에 필요한 파일을 지정한다. 첫 도구 호출 전에 알아야 하는 제약은 여기에 둔다.
+- 머리말은 첫 줄에서 시작해 다음 20줄 안에 닫는다. 대상 표시만 본문에 있거나 키·값이 틀리면 시작을 중단하고 알린다. 기존 자료는 전환 전에 공통 필수·단계별·참고용으로 구분한다.
+- host.toml의 `[projects] brief_memory_chars`는 첫 안내에 넣는 memory 본문 예산이다(기본 32,000자). 호스트는 필수 본문부터 배정한다. 선택 자료가 넘치면 이름과 크기를 알리고 목록에서 읽게 한다. 필수 자료가 비거나 넘치면 시작하지 않는다. 전송 전체가 한 프레임을 넘으면 자료를 나누거나 줄여야 한다.
+
+호스트는 상태 폴더의 `host/briefs/<프로젝트>/<작업 ID>/<판>/`에 비공개로 시작 기록을 남긴다. 매일 점검할 때 시작·재시작 기록과 manifest.json의 판·단계·선택·경고·크기를 대조한다. estimated_tokens는 글자 수의 절반을 올림한 근삿값이다. verified는 에이전트가 쓴 brief.md와 호스트 사본의 SHA-256 일치를 뜻한다. delivered는 안내를 받았다는 별도 표지다. 본문을 읽었는지는 알 수 없다. 비밀 조각이 감지되면 quarantined로 표시하고 본문을 보관하지 않는다. 이전 agent는 기존 안내로 시작하며 legacy-unverified로 표시한다. 사본은 작업 폴더를 정리해도 유지한다.
 
 ## 웹 화면 이동 단축키
 

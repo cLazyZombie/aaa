@@ -38,6 +38,14 @@ pub fn work_git_read_commands(work_dir: &str) -> Vec<String> {
     ]
 }
 
+pub fn valid_rule_revision(s: &str) -> bool {
+    s.len() == 26 && s.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+}
+
+pub fn valid_rule_key(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
 /// brief 자리를 채운다. 실행 파일 경로에 빈칸이 있으면 큰따옴표로 감싼다.
 pub fn fill_brief(brief: &str, work_dir: &str, exe: &str) -> String {
     let exe = if exe.contains(char::is_whitespace) { format!("\"{exe}\"") } else { exe.to_string() };
@@ -49,4 +57,11 @@ pub fn fill_brief(brief: &str, work_dir: &str, exe: &str) -> String {
         .replace(BRIEF_INBOX_LIST, &work_inbox_list_command(work_dir))
         .replace(BRIEF_WORK_DIR, work_dir)
         .replace(BRIEF_EXE, &exe)
+}
+
+/// 저장소 상대 경로 하나 또는 폴더 접두사(`src/`, `src/**`).
+pub fn rule_matches_path(pattern: &str, path: &str) -> bool {
+    let prefix = pattern.strip_suffix("**").unwrap_or(pattern);
+    let path = path.strip_prefix("./").unwrap_or(path);
+    if prefix.ends_with('/') { path.starts_with(prefix) } else { prefix == path }
 }

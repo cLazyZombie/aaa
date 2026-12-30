@@ -465,13 +465,13 @@ impl Host {
                 // 새 대화는 host 정본과 지금 safety를 다시 읽는다. --resume은 위의 저장된 launch를 쓴다.
                 let again = profile.unwrap_or(&rec.profile).clone();
                 let brief_rec = ThreadRec { profile: again.clone(), ..rec.clone() };
-                let brief = self.brief(&dir, &brief_rec, &task, true);
+                let brief = self.brief(&dir, &brief_rec, &task, true)?;
                 let work_dir = rec.work_dir.clone().ok_or_else(|| internal("작업 폴더 기록이 없다"))?;
                 let safety = None;
                 let mut relaunched = match conn
                     .request(AgentRequest::ThreadRebrief {
-                        work_dir,
-                        brief,
+                        work_dir: work_dir.clone(),
+                        brief: brief.initial(),
                         launch: launch.clone(),
                         profile: Some(again),
                         safety,
@@ -521,8 +521,10 @@ impl Host {
                     self.stop_profile_pane(&rec, &conn).await?;
                     self.apply_profile_task(project, r)?;
                 }
+                let revision = self.publish_brief(&brief_rec, &conn, brief, &work_dir).await?;
                 let launch = relaunched.clone();
                 rec = self.update_rec(project, id, |r| {
+                    r.brief_revision = Some(revision);
                     if let Some(change) = &profile_change {
                         record_profile_change(r, change);
                     }

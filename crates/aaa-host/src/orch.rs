@@ -122,6 +122,8 @@ pub(crate) struct ThreadRec {
     /// brief.md 안내 대신 칠 한 줄(보류를 풀고 같은 대화를 이을 때). 화면에서 받았는지도 이 줄로 본다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brief_line: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief_revision: Option<String>,
     /// 다른 머신으로 옮기며 남긴 앞 자리(park.rs). 지우지 않았고, 그 머신으로 돌아가면 다시 쓴다
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left_places: Vec<crate::park::LeftPlace>,
@@ -358,6 +360,7 @@ impl ThreadRec {
             over_limit: None,
             park: None,
             brief_line: None,
+            brief_revision: None,
             left_places: Vec::new(),
             design: None,
             automation: None,

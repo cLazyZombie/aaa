@@ -26,6 +26,7 @@ fn open_thread() -> ThreadRec {
         over_limit: None,
         park: None,
         brief_line: None,
+        brief_revision: None,
         left_places: Vec::new(),
         design: None,
         automation: None,
