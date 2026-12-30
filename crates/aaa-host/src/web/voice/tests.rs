@@ -260,3 +260,76 @@ async fn voice_cannot_open_a_pane_or_widen_permissions() {
         assert_eq!(l.0.call(DeviceRole::Reader, "voice", request).await.unwrap_err().code, ErrorCode::Forbidden);
     }
 }
+
+/// 글만 보낸 옛 형식과 한 요청의 모든 그림을 함께 본다. 파일 참조나 경로가 글만 남기고 통과해선 안 된다.
+#[test]
+fn message_image_limits_and_references() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use serde_json::json;
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+    let gif = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+    let read = |body: serde_json::Value| parse(body.to_string().as_bytes());
+    let message = |images| json!({"conversation_id":"demo","images":images});
+    let rejected = |body| read(body).err().expect("잘못된 첨부가 전송됐다").code;
+    let (_, empty) = read(json!({"conversation_id":"demo","text":"말"})).unwrap();
+    assert!(empty.is_empty());
+    let (body, files) = read(message(json!([png, gif]))).unwrap();
+    assert!(body.text.is_empty());
+    assert_eq!(files, [STANDARD.decode(png).unwrap(), STANDARD.decode(gif).unwrap()]);
+    for value in [
+        json!([]),
+        json!(null),
+        json!(vec![png; 9]),
+        json!([{"path":"../../a.png"}]),
+        json!([{"id":"other/uploads/abcd.png"}]),
+        json!([{"name":"../x.png","bytes":png}]),
+    ] {
+        assert_eq!(rejected(message(value)), "bad_request");
+    }
+    assert_eq!(rejected(json!({"conversation_id":"demo","text":"글","attachments":["foreign"]})), "bad_request");
+    for bad in [
+        "".into(),
+        "../a.png".into(),
+        STANDARD.encode(b"\x89PNG\r\n\x1a\nnot png"),
+        STANDARD.encode(b"\xff\xd8\xff"),
+        STANDARD.encode(b"GIF89a"),
+        STANDARD.encode(b"RIFFxxxxWEBP"),
+        STANDARD.encode(b"\0\0\0\x14ftypmp42"),
+        STANDARD.encode(b"<svg/>"),
+    ] {
+        assert_eq!(rejected(message(json!([png, bad]))), "invalid_image");
+    }
+    assert_eq!(rejected(message(json!([png, png]))), "duplicate_image");
+    let mut text = br#"{"conversation_id":"demo","text":"hello"}"#.to_vec();
+    text.resize(65536, b' ');
+    assert!(parse(&text).is_ok());
+    text.push(b' ');
+    assert_eq!(parse(&text).err().unwrap().status, 413);
+    let too_big = "A".repeat(4 * 5_592_406);
+    assert_eq!(rejected(message(json!([png, too_big]))), "images_too_large");
+}
+
+/// 큰 본문을 읽기 전에 실제 음성 입구에서 토큰과 호출 프로세스를 모두 확인한다.
+#[tokio::test]
+async fn message_images_require_known_caller() {
+    let l = lab();
+    let credential = aaa_common::util::new_id();
+    l.0.db.set_meta("voice_token_hash", &crate::token_hash(&credential)).unwrap();
+    for (token, expected) in [("wrong", "unauthorized"), (credential.as_str(), "aaa_process")] {
+        let mut req = Request::builder()
+            .method("POST")
+            .uri("/api/v1/voice/messages")
+            .header("host", LOOP)
+            .header("x-aaa-voice", "1")
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {token}"))
+            .header("idempotency-key", "k")
+            .body(Body::from(r#"{"conversation_id":"demo","images":["bad"]}"#))
+            .unwrap();
+        req.extensions_mut().insert(ConnectInfo(Peer("127.0.0.1:1".parse().unwrap())));
+        let response = super::super::router(l.0.clone()).oneshot(req).await.unwrap();
+        let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&body).unwrap()["error"]["code"], expected);
+    }
+    assert!(l.0.db.voice_by_key("k").unwrap().is_none());
+}

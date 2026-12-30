@@ -25,8 +25,6 @@ use crate::{Host, err};
 pub(crate) const MAX_BYTES: u64 = 16 << 20;
 /// agent 기능: 작업 폴더 `attachments/` 쓰기
 pub(crate) const FEATURE: &str = "work_attach.v1";
-/// 올리기 한 번에 하나(`task_file_save`)
-static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// thread 작업 폴더로 넘길 파일 하나: 거기 쓸 이름과 host 프로젝트 폴더 안 원본
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,7 +109,58 @@ impl Host {
         if actor.strip_prefix("device:").is_some_and(|d| self.is_revoked(d)) {
             return Err(err(ErrorCode::Unauthorized, "기기가 폐기됐다"));
         }
-        let dir = self.project_dir(project)?.join("uploads");
+        let saved = self.save_uploads(actor, project, kind, &[bytes])?;
+        Ok(saved.into_iter().next().unwrap())
+    }
+
+    /// 인증된 음성 메시지에 한정한다. 음성 호출자에게 웹 조작 기기 역할이나 문서 쓰기를 주지 않는다.
+    pub(crate) fn save_voice_images(&self, project: &str, files: &[&[u8]]) -> Result<Vec<String>, ErrorBody> {
+        self.save_uploads("voice", project, None, files)
+    }
+
+    /// 한 메시지의 그림들을 같은 백업·저장 잠금 안에서 쓴다. 실패하면 이번에 새로 쓴 것만 거둔다.
+    fn save_uploads(
+        &self,
+        actor: &str,
+        project: &str,
+        kind: Option<&str>,
+        files: &[&[u8]],
+    ) -> Result<Vec<String>, ErrorBody> {
+        let project_dir = self.project_dir(project)?;
+        let dir = project_dir.join("uploads");
+        let _w = self.files_writing()?;
+        if project_dir.is_symlink() || dir.is_symlink() {
+            return Err(err(ErrorCode::Forbidden, "첨부 폴더는 링크일 수 없다"));
+        }
+        let mut created = Vec::new();
+        let mut saved = Vec::new();
+        for &bytes in files {
+            let result = Self::upload_name(kind, bytes).and_then(|name| {
+                if Self::upload_store(&dir, &name, bytes)? {
+                    created.push(dir.join(&name));
+                }
+                Ok(name)
+            });
+            match result {
+                Ok(name) => saved.push(format!("uploads/{name}")),
+                Err(error) => {
+                    for path in created {
+                        if let Err(e) = std::fs::remove_file(path) {
+                            tracing::error!(%e, "실패한 첨부 묶음의 새 파일 정리 실패");
+                        }
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        for (relative, bytes) in saved.iter().zip(files) {
+            let name = relative.trim_start_matches("uploads/");
+            self.db.audit(actor, "task_file", &format!("{project} {name} {} bytes", bytes.len()));
+        }
+        Ok(saved)
+    }
+
+    fn upload_name(kind: Option<&str>, bytes: &[u8]) -> Result<String, ErrorBody> {
         if bytes.is_empty() || bytes.len() as u64 > MAX_BYTES {
             return Err(err(ErrorCode::BadRequest, "파일은 1바이트부터 16MiB까지 첨부한다"));
         }
@@ -131,18 +180,12 @@ impl Host {
                 ext
             }
         };
-        let name = format!("{}.{ext}", &hex::encode(Sha256::digest(bytes))[..16]);
-        self.upload_store(&dir, &name, bytes)?;
-        self.db.audit(actor, "task_file", &format!("{project} {name} {} bytes", bytes.len()));
-        Ok(format!("uploads/{name}"))
+        Ok(format!("{}.{ext}", &hex::encode(Sha256::digest(bytes))[..16]))
     }
 
-    /// `uploads/<이름>`에 쓴다(이름은 내용 hash). 같은 이름의 다른 내용·symlink는 덮지 않는다
-    pub(crate) fn upload_store(&self, dir: &std::path::Path, name: &str, bytes: &[u8]) -> Result<(), ErrorBody> {
+    /// 새 파일이면 true. 같은 이름의 다른 내용·symlink는 덮지 않는다.
+    fn upload_store(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Result<bool, ErrorBody> {
         let path = dir.join(name);
-        let _w = self.files_writing()?;
-        // 같은 내용을 함께 올리면(빠른 두 번 붙이기·두 기기) 같은 임시 파일을 다투지 않게 한 번에 하나씩 쓴다
-        let _saving = SAVING.lock().unwrap_or_else(|e| e.into_inner());
         // 이름은 hash의 일부이므로 기존 바이트도 확인한다. 바뀐 파일·충돌·symlink는 덮지 않는다.
         match path.symlink_metadata() {
             Ok(m) if m.is_file() => {
@@ -158,14 +201,15 @@ impl Host {
                 }
             }
             Ok(_) => return Err(err(ErrorCode::Internal, format!("uploads/{name}가 일반 파일이 아니다"))),
-            Err(source_error) => {
-                aaa_common::diagnostic::observe(&source_error, "오류 뒤 기존 복구·거부 분기를 따른다");
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 std::fs::create_dir_all(dir)
-                    .and_then(|_| aaa_common::util::write_private(&path, bytes))
-                    .map_err(|e| err(ErrorCode::Internal, e.to_string()))?
+                    .and_then(|_| aaa_common::private_file::write(&path, bytes))
+                    .map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
+                return Ok(true);
             }
+            Err(e) => return Err(err(ErrorCode::Internal, e.to_string())),
         }
-        Ok(())
+        Ok(false)
     }
 
     /// 화면이 재생할 영상의 경로. 읽는 조건은 `task_file_read`와 같다

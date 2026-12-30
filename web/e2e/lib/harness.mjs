@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import { token as fixtureToken } from "../../../scripts/fixture-secret.mjs";
 // 웹 E2E 공통 준비: 실험실(host·agent·가짜 push·구독 서버·시험 프로그램)과 Chromium, 단계·기다림·화면·IME·push 도우미.
 // spec(web/e2e/specs/*.mjs) 하나를 한 프로세스에서 돈다(lib/child.mjs). 이 파일을 불러오면 실험실을 만든다: 입구(web.e2e.mjs)는
@@ -97,6 +98,28 @@ function track(tag, p) {
   procs.set(tag, p);
   labProcesses.own(p.pid);
   return p;
+}
+
+async function startRemote() {
+  const address = aaa("status").agent_listen;
+  const remote = { AAA_CONFIG_DIR: `${root}/remote/c`, AAA_STATE_DIR: `${root}/remote/s` };
+  fs.mkdirSync(remote.AAA_CONFIG_DIR, { recursive: true });
+  fs.writeFileSync(`${remote.AAA_CONFIG_DIR}/agent.toml`, `schema = 1\n[health]\nmin_free_gb = 0\n[agent]\nwork_root = "${root}/remote/work"\n`);
+  aaa("machine", "enroll", "--open", "5m");
+  const enrolled = once(start("media-enroll", remote, "agent", "enroll", address, "--name", "labB"), "exit");
+  const code = await until("원격 agent 승인 코드", () => /--code\s+(\S+)/.exec(fs.readFileSync(`${root}/media-enroll.log`, "utf8"))?.[1]);
+  aaa("machine", "approve", "labB", "--code", code);
+  if ((await inTime(enrolled, 20_000, "원격 등록 종료"))[0] !== 0) throw new Error("원격 agent 등록 실패");
+  const running = specCleanup.own(
+    () => start("media-remote", remote, "agent", "--host", address, "--name", "labB"),
+    async () => {
+      await stop("media-remote");
+      await terminateSessionHosts(`${remote.AAA_STATE_DIR}/agent/sessions`);
+    },
+  );
+  await running.value;
+  await until("TLS agent 연결", () => aaa("machine", "list").machines.some(m => m.name === "labB" && m.connection === "connected"));
+  return running.close;
 }
 
 async function stop(tag) {
@@ -1169,7 +1192,7 @@ export {
   inTime,
   STEP_LIMIT_MS,
   paneHash,
-  require, chromium, webkit, repo, AA, shots, root, env, procs, labProcesses, track, sleep, aaa, finishFixtureFollowups, waitOutput, start, stop, until, domIs,
+  require, chromium, webkit, repo, AA, shots, root, env, procs, labProcesses, track, sleep, aaa, finishFixtureFollowups, waitOutput, start, startRemote, stop, until, domIs,
   hashIs, killSessionHosts, screenText, termDiag, shot, termFont, fontOk, imeType,
   safariEdit, safariSyllable, iphoneKey, IPAD_KEYCODES, ipadKey, ipadFresh, fakeViewport, softKeyboard,
   ipadReplace, pairPage, pushes, pushServer, pushPort, pushOrigin, b64u, pushDevice, decryptPush, checkVapid,

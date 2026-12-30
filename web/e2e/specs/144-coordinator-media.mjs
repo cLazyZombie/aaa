@@ -1,10 +1,8 @@
 // 실제 TLS agent의 보고 사본과 coordinator 대화 기록 양쪽을 통과시킨다.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { once } from "node:events";
 import fs from "node:fs";
-import { root, AA, aaa, base, browser, inTime, pairPage, specCleanup, start, step, stop, until, waitOutput, webkit } from "../lib/harness.mjs";
-import { terminateSessionHosts } from "../lib/session-cleanup.mjs";
+import { root, AA, aaa, base, browser, inTime, pairPage, startRemote, step, until, waitOutput, webkit } from "../lib/harness.mjs";
 
 const config = `${root}/c/host.toml`;
 const transcript = `${root}/claude/projects/-lab-media/chat.jsonl`;
@@ -21,28 +19,6 @@ ${quote(AA)} hook --agent claude ${quote(JSON.stringify(hook))} > ${quote(`${roo
 printf 'media-ready> '
 while IFS= read -r line; do printf 'media-ready> '; done
 `);
-
-async function startRemote() {
-  const address = aaa("status").agent_listen;
-  const remote = { AAA_CONFIG_DIR: `${root}/remote/c`, AAA_STATE_DIR: `${root}/remote/s` };
-  fs.mkdirSync(remote.AAA_CONFIG_DIR, { recursive: true });
-  fs.writeFileSync(`${remote.AAA_CONFIG_DIR}/agent.toml`, `schema = 1\n[health]\nmin_free_gb = 0\n[agent]\nwork_root = "${root}/remote/work"\n`);
-  aaa("machine", "enroll", "--open", "5m");
-  const enrolled = once(start("media-enroll", remote, "agent", "enroll", address, "--name", "labB"), "exit");
-  const code = await until("원격 agent 승인 코드", () => /--code\s+(\S+)/.exec(fs.readFileSync(`${root}/media-enroll.log`, "utf8"))?.[1]);
-  aaa("machine", "approve", "labB", "--code", code);
-  assert.equal((await inTime(enrolled, 20_000, "원격 등록 종료"))[0], 0);
-  const running = specCleanup.own(
-    () => start("media-remote", remote, "agent", "--host", address, "--name", "labB"),
-    async () => {
-      await stop("media-remote");
-      await terminateSessionHosts(`${remote.AAA_STATE_DIR}/agent/sessions`);
-    },
-  );
-  await running.value;
-  await until("TLS agent 연결", () => aaa("machine", "list").machines.some(m => m.name === "labB" && m.connection === "connected"));
-  return running.close;
-}
 
 const readyImage = async (locator) => {
   await locator.scrollIntoViewIfNeeded();

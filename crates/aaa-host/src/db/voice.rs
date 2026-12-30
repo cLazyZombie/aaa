@@ -76,8 +76,8 @@ impl Db {
         let mut spent = Vec::new();
         for (id, updated) in asked {
             let hit = tx.execute(
-                "UPDATE voice_requests SET heard=2 WHERE id=?1 AND state='needs_user' AND heard=1 AND updated_ms=?2",
-                params![id, updated],
+                "UPDATE voice_requests SET heard=2 WHERE id=?1 AND state='needs_user' AND heard=1 AND updated_ms=?2 AND project=?3",
+                params![id, updated, new.project],
             )?;
             if hit == 1 {
                 spent.push(id.clone());
@@ -143,14 +143,15 @@ impl Db {
         Ok(())
     }
 
+    /// 본문과 프로젝트를 읽기 전에 찍는다. voice_insert가 해당 프로젝트만 쓴다.
     /// 읽어 간 뒤 아직 다음 말이 없던 되읽기와 그 글을 적은 때(새것부터)
-    pub(crate) fn voice_awaiting(&self, project: &str) -> Result<Vec<(String, u64)>> {
+    pub(crate) fn voice_awaiting(&self) -> Result<Vec<(String, u64)>> {
         let c = self.conn.lock().unwrap();
         let mut q = c.prepare(
-            "SELECT id,updated_ms FROM voice_requests WHERE project=?1 AND state='needs_user' AND heard=1
+            "SELECT id,updated_ms FROM voice_requests WHERE state='needs_user' AND heard=1
              ORDER BY updated_ms DESC",
         )?;
-        Ok(q.query_map([project], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
+        Ok(q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
     }
 
     /// 이 pane의 coordinator가 음성 답을 적은 적이 있다(안내를 안다)

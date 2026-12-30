@@ -107,23 +107,29 @@ async fn only_a_signed_in_controller_turns_it_on() {
 #[tokio::test]
 async fn refused_sends_leave_nothing_and_replies_need_the_coordinator() {
     let l = lab();
+    let token = aaa_common::util::new_id();
+    l.0.db.set_meta(TOKEN_KEY, &token_hash(&token)).unwrap();
     for (project, text, key, status, code) in [
         ("demo", "말", "k", 503, "coordinator_off"),
         ("other", "말", "k", 404, "not_found"),
         ("demo", "말\u{1b}[201~\r", "k", 400, "bad_request"),
         ("demo", "  ", "k", 400, "bad_request"),
+        ("demo", "그림 @../other/uploads/0123456789abcdef.PNG", "k", 400, "bad_request"),
         ("demo", "말", "", 400, "bad_request"),
     ] {
-        let e = l.0.voice_send(project, text, key, &[]).await.unwrap_err();
+        let e = l.0.voice_send(project, text, key, &[], vec![], &token).await.unwrap_err();
         assert_eq!((e.status, e.code), (status, code), "{project} {text:?}");
     }
     assert!(l.0.db.voice_by_key("k").unwrap().is_none());
     let sha = hex::encode(sha2::Sha256::digest("demo\0말".as_bytes()));
     let new = NewVoice { id: "v-1", key: "k", project: "demo", sha: &sha, pane: "p", now: 1 };
     l.0.db.voice_insert(&new, &[]).unwrap();
-    let (again, duplicate) = l.0.voice_send("demo", "말", "k", &[]).await.unwrap();
+    let (again, duplicate) = l.0.voice_send("demo", "말", "k", &[], vec![], &token).await.unwrap();
     assert!(duplicate && again["request_id"] == "v-1", "같은 key·같은 글은 다시 치지 않는다");
-    assert_eq!(l.0.voice_send("demo", "다른 말", "k", &[]).await.unwrap_err().code, "idempotency_conflict");
+    assert_eq!(
+        l.0.voice_send("demo", "다른 말", "k", &[], vec![], &token).await.unwrap_err().code,
+        "idempotency_conflict"
+    );
     for actor in ["local:cli", "worker:p", "voice", "device:phone"] {
         assert_eq!(
             l.0.voice_reply("v-1", VoiceReplyState::Done, "답", None, actor).unwrap_err().code,
@@ -139,7 +145,7 @@ async fn refused_sends_leave_nothing_and_replies_need_the_coordinator() {
 async fn only_the_next_message_after_a_read_question_can_confirm() {
     let l = lab();
     let db = &l.0.db;
-    let waiting = || db.voice_awaiting("demo").unwrap();
+    let waiting = || db.voice_awaiting().unwrap();
     let send = |id: &str, asked: &[(String, u64)]| {
         db.voice_insert(&NewVoice { id, key: id, project: "demo", sha: "", pane: "p", now: 1 }, asked).unwrap()
     };
@@ -189,4 +195,39 @@ fn seen_jobs_last_until_reboot() {
     l.0.db.set_meta("voice_jobs", r#"["다른 부팅",["9"]]"#).unwrap();
     assert_eq!(l.0.remember_jobs(vec!["1".into(), "2".into()]).unwrap(), ["1", "2"]);
     assert_eq!(l.0.remember_jobs(vec!["1".into(), "3".into()]).unwrap(), ["1", "2", "3"]);
+}
+
+/// 요청이 도착했을 때 읽힌 확인은 본문을 받은 뒤 같은 프로젝트에서만 쓸 수 있다.
+#[test]
+fn another_project_cannot_spend_a_readback() {
+    let l = lab();
+    let db = &l.0.db;
+    let send = |id, project| {
+        db.voice_insert(&NewVoice { id, key: id, project, sha: "", pane: "p", now: 10 }, &db.voice_awaiting().unwrap())
+            .unwrap()
+    };
+    send("v-1", "demo");
+    db.voice_answer("v-1", "needs_user", "맞을까요?", None, 11).unwrap();
+    db.voice_heard("v-1", 11).unwrap();
+    assert!(send("v-2", "other").is_empty());
+    assert_eq!(send("v-3", "demo"), ["v-1"]);
+}
+
+/// 뒤 파일의 저장이 거절되면 묶음 앞의 새 파일은 거두고 이미 있던 공유 파일은 보존한다.
+#[test]
+fn failed_batch_preserves_only_existing_uploads() {
+    let l = lab();
+    let h = &l.0;
+    let dir = h.project_dir("demo").unwrap();
+    let saved = |bytes: &[u8]| h.task_file_save(DeviceRole::Controller, "voice", "demo", None, bytes).unwrap();
+    let old = b"GIF89a-old";
+    let conflict = b"GIF89a-conflict";
+    let existing = dir.join(saved(old));
+    let other = dir.join(saved(conflict));
+    std::fs::write(&other, b"changed").unwrap();
+    let files: &[&[u8]] = &[old, b"GIF89a-new", conflict];
+    assert_eq!(h.save_voice_images("demo", files).unwrap_err().code, ErrorCode::BadRequest);
+    assert_eq!(std::fs::read_dir(dir.join("uploads")).unwrap().count(), 2);
+    assert_eq!(std::fs::read(existing).unwrap(), old);
+    assert_eq!(std::fs::read(other).unwrap(), b"changed");
 }

@@ -21,3 +21,18 @@ test("안내의 토큰 읽기는 경로를 바꾸지 않고 토큰 값을 싣지
     }
   } finally { fs.rmSync(dir, { recursive: true }); }
 });
+
+test("붙여 넣는 음성 그림 예시는 이름 대신 두 파일의 바이트를 순서대로 한 번 보낸다", { skip: process.platform === "win32" }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "voice images "));
+  try {
+    const text = voiceGuide("http://127.0.0.1:7000/api/v1/voice", "fixture");
+    assert.match(text, /message_images/);
+    const command = text.split("\n").find(line => line.startsWith("python3 -c "));
+    const files = ["a.png", "b.jpg"];
+    files.forEach((name, i) => fs.writeFileSync(path.join(dir, name), Buffer.from([0, 255, i])));
+    const json = execFileSync("/bin/sh", ["-c", `key=sample; cat() { :; }; curl() { /bin/cat; }; ${command}`], { cwd: dir, encoding: "utf8" });
+    assert.deepEqual(JSON.parse(json), { conversation_id: "이름", text: "내 말", images: ["AP8A", "AP8B"] });
+    assert.match(command, /Idempotency-Key: \$key/);
+    assert.match(command, /--data-binary @- .*\/messages$/);
+  } finally { fs.rmSync(dir, { recursive: true }); }
+});

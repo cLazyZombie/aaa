@@ -17,6 +17,8 @@ use sha2::Digest;
 
 mod changes;
 mod conversation;
+mod images;
+pub(crate) use images::{BODY_MAX as MESSAGE_MAX, Message};
 mod mask;
 mod page;
 mod read;
@@ -39,7 +41,7 @@ pub(crate) struct VoiceError {
     pub message: String,
 }
 
-fn fail(status: u16, code: &'static str, message: impl Into<String>) -> VoiceError {
+pub(crate) fn fail(status: u16, code: &'static str, message: impl Into<String>) -> VoiceError {
     VoiceError { status, code, message: message.into() }
 }
 
@@ -217,7 +219,9 @@ impl Host {
                 json!({ "conversation_id": p.name, "coordinator": pane.as_ref().map_or("off", activity) })
             })
             .collect();
-        json!({ "ok": true, "api": 2, "features": features(), "conversations": conversations })
+        let mut available = features();
+        available.push("message_images");
+        json!({ "ok": true, "api": 2, "features": available, "conversations": conversations })
     }
 
     async fn voice_chat(self: &Arc<Self>, pane: &str) -> Result<Vec<ChatMessage>, VoiceError> {
@@ -243,25 +247,50 @@ impl Host {
         text: &str,
         key: &str,
         asked: &[(String, u64)],
+        images: Vec<Vec<u8>>,
+        auth: &str,
     ) -> Result<(Value, bool), VoiceError> {
         let text = text.trim();
         if key.is_empty() || key.len() > 200 {
             return Err(fail(400, "bad_request", "`Idempotency-Key` 머리가 필요하다(200자까지)"));
         }
-        if text.is_empty() || text.len() > TEXT_MAX {
+        if (text.is_empty() && images.is_empty()) || text.len() > TEXT_MAX {
             return Err(fail(400, "bad_request", "글이 비었거나 너무 길다(16 KiB까지)"));
         }
         // 제어 문자는 붙여넣기를 끝내고 키를 누를 수 있다
         if text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t')) {
             return Err(fail(400, "bad_request", "글에 제어 문자를 넣을 수 없다"));
         }
-        let sha = hex::encode(sha2::Sha256::digest(format!("{project}\0{text}").as_bytes()));
+        // 웹의 imagePaths가 글에 적힌 @경로를 실제 파일로 연다. 첨부 표시는 저장 뒤에만 만든다.
+        if text.split_whitespace().any(|word| {
+            word.starts_with('@')
+                && word.rsplit_once('.').is_some_and(|(_, ext)| {
+                    matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpeg" | "jpg" | "gif" | "webp")
+                })
+        }) {
+            return Err(fail(400, "bad_request", "그림 경로를 글에 넣을 수 없다. images에 원본을 보낸다"));
+        }
+        // 글만 보낸 옛 요청의 해시는 유지한다. 글에 NUL은 없고 그림 해시는 고정 길이다.
+        let mut digest = sha2::Sha256::new();
+        digest.update(format!("{project}\0{text}"));
+        for bytes in &images {
+            digest.update([0]);
+            digest.update(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref());
+        }
+        let sha = hex::encode(digest.finalize());
         let _one = self.voice_send.lock().await;
+        let check_auth = || {
+            if !self.voice_token_ok(auth) {
+                return Err(fail(401, "unauthorized", "보내는 동안 음성 인증이 바뀌었다"));
+            }
+            Ok(())
+        };
+        check_auth()?;
         if let Some(row) = self.db.voice_by_key(key).map_err(broken)? {
-            return if row.sha == sha {
-                Ok((json!({ "request_id": row.id, "duplicate": true }), true))
+            return if row.sha == sha && row.project == project {
+                Ok((json!({ "request_id": row.id, "duplicate": true, "confirmed": row.delivery == "sent" }), true))
             } else {
-                Err(fail(409, "idempotency_conflict", "같은 key로 다른 글을 보냈다"))
+                Err(fail(409, "idempotency_conflict", "같은 key로 다른 대화·글·그림을 보냈다"))
             };
         }
         let off = || fail(503, "coordinator_off", "coordinator가 꺼져 있다. 보내지 않았다");
@@ -269,13 +298,33 @@ impl Host {
         if activity(&pane) == "question" {
             return Err(fail(409, "coordinator_question", "coordinator 화면에 확인창이 떠 있다. 보내지 않았다"));
         }
+        let mut mentions = String::new();
+        if !images.is_empty() {
+            let host = self.clone();
+            let name = project.to_owned();
+            let saved = tokio::task::spawn_blocking(move || {
+                let files = images.iter().map(Vec::as_slice).collect::<Vec<_>>();
+                host.save_voice_images(&name, &files)
+            })
+            .await
+            .map_err(broken)?
+            .map_err(|e| {
+                tracing::warn!(code=?e.code, "음성 그림 저장 실패");
+                fail(500, "image_save_failed", "그림을 모두 저장하지 못해 보내지 않았다")
+            })?;
+            // coordinator는 프로젝트에서 열린다. @상대경로는 공백 있는 상위 폴더에도 한 단어다.
+            for path in saved {
+                mentions.push_str(&format!(" @{path}"));
+            }
+            check_auth()?;
+        }
         let id = format!("v-{}", hex::encode(rand::random::<[u8; 4]>()));
         let versed = self.db.voice_versed(&pane.id).map_err(broken)?;
         let new = NewVoice { id: &id, key, project, sha: &sha, pane: &pane.id, now: now_ms() };
         let heard = self.db.voice_insert(&new, asked).map_err(broken)?;
         // 글은 남기지 않고 길이만 남긴다
         self.db.audit("voice", "voice_send", &format!("{id} {project} {} bytes", text.len()));
-        let typed = format!("{} {text}", mark(&id, &heard, versed));
+        let typed = format!("{}{mentions} {text}", mark(&id, &heard, versed)).trim_end().to_owned();
         let delivery = match self.send_voice(&pane.machine_id, &pane.id, &typed).await {
             Ok(true) => "sent",
             Ok(false) => "unknown",

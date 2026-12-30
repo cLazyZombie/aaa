@@ -19,12 +19,12 @@
 
 | 요청 | 하는 일 |
 | --- | --- |
-| `GET /health` | 프로젝트(`conversation_id`)와 coordinator 상태(`idle`·`working`·`question`·`off`·`unknown`). `api`(판, 지금 2)와 `features`(되는 조회의 이름) |
-| `POST /messages` | 말을 전한다. JSON `{"conversation_id","text"}`, `Idempotency-Key` 필수. 답은 `request_id`·`duplicate`·`confirmed` |
+| `GET /health` | 프로젝트(`conversation_id`)와 coordinator 상태(`idle`·`working`·`question`·`off`·`unknown`). `api`(판, 지금 2)와 `features`(지원하는 기능 이름) |
+| `POST /messages` | 말을 전한다. JSON에 `conversation_id`와 `text` 또는 [그림](#그림-보내기) `images`, `Idempotency-Key` 필수. 답은 `request_id`·`duplicate`·`confirmed` |
 | `GET /requests/{request_id}` | 상태와 답 |
 | `GET /conversations/{id}/messages?after=…` | 대화 글. `next`를 `after`에 넣어 이어 읽는다 |
 
-글은 16 KiB까지이고 줄바꿈·탭 말고는 제어 문자를 받지 않는다. 같은 key와 같은 글은 다시 치지 않고 앞 요청을 돌려준다(200). 새 요청은 202다.
+글은 16 KiB까지이고 줄바꿈·탭 말고는 제어 문자를 받지 않는다. 같은 key로 같은 대화에 같은 글과 그림을 보내면 다시 치지 않고 앞 요청을 돌려준다(200). 새 요청은 202다.
 요청 기록은 30일 동안 둔다.
 
 | `state` | 뜻 |
@@ -47,9 +47,47 @@
 | 403 | `aaa_process` | aaa가 띄운 프로세스이거나 부른 프로세스를 가를 수 없다 |
 | 409 | `input_busy` | 입력창에 쓰던 글이 있거나 입력창을 읽지 못했다. 보내지 않았다 |
 | 409 | `coordinator_question` | coordinator 화면에 확인창이 떠 있다. 보내지 않았다 |
-| 409 | `idempotency_conflict` | 같은 key로 다른 글을 보냈다 |
+| 400 | `bad_request` | 글·키·JSON이 잘못됐거나, 그림이 1~8장이 아니거나, 모르는 필드가 있다 |
+| 400 | `invalid_image`·`duplicate_image` | base64나 그림 형식이 잘못됐거나 같은 그림이 한 요청에 두 번 있다 |
+| 409 | `idempotency_conflict` | 같은 key로 대화, 글, 그림 내용 또는 순서를 바꿨다 |
+| 413 | `body_too_large`·`images_too_large` | 본문을 끝까지 받지 못했거나, 본문 또는 그림 합계가 상한을 넘었다 |
+| 429 | `busy` | 동시에 처리 중인 전송이 4건이다. 이 요청은 받지 않았다 |
+| 500 | `image_save_failed` | 그림을 모두 저장하지 못해 대화에 보내지 않았다 |
 | 410 | `cursor_expired` | `after` 자리가 대화에 없다. `after` 없이 다시 읽는다 |
 | 503 | `coordinator_off`·`coordinator_unreadable` | coordinator가 꺼졌거나 대화를 읽지 못했다 |
+
+## 그림 보내기
+
+먼저 `GET /health`의 `features`에 `message_images`가 있는지 확인한다. 구판은 모르는 필드를 무시해 글만 보낼 수 있다.
+`POST /messages` 한 번에 `images`로 **표준 base64 문자열 배열**을 보낸다. 그림만 보내면 `text`를 생략해도 된다.
+글만 보낼 때는 `images`를 생략한다. 같은 그림을 한 요청에 두 번 넣지 않는다.
+
+- PNG·JPEG·GIF·WebP 1~8장, 원본 합계 16 MiB까지다. 글은 16 KiB, JSON 전체는 글만 있으면 64 KiB, 그림이 있으면 22,435,160바이트까지다.
+- 클라이언트가 지정한 원본만 읽는다. 보고서 그림도 통화에서 지정한 원본을 받아 같은 방식으로 보낸다. 서버는 파일명, 경로, URL, 첨부 ID, data URL을 받지 않는다.
+  웹이 첨부로 여는 `@경로.png` 같은 표시는 글에 직접 넣을 수 없다. 그림의 서명과 주요 블록·길이를 검사한다.
+  픽셀 전체를 풀어 보지는 않으므로 일부 손상은 그림을 열 때에만 드러날 수 있다.
+
+예를 들어 웹 설정에서 복사한 주소를 `api`, 토큰 파일 경로를 `token_file`에 두고, 새 메시지마다 `key`를 한 번 만든다.
+아래 명령에서 프로젝트 이름, 말, 그림 파일 두 개를 바꾼다. 그림만 전하려면 두 번째 인자로 빈 문자열을 준다.
+
+```sh
+key=$(uuidgen)
+python3 -c '
+import base64, json, pathlib, sys
+images = [base64.b64encode(pathlib.Path(p).read_bytes()).decode() for p in sys.argv[3:]]
+print(json.dumps(dict(conversation_id=sys.argv[1], text=sys.argv[2], images=images)))
+' demo '두 시안을 비교해 줘' 'a.png' 'b.jpg' | curl -sS --data-binary @- \
+  -H "Authorization: Bearer $(cat "$token_file")" -H 'X-AAA-Voice: 1' \
+  -H "Idempotency-Key: $key" -H 'Content-Type: application/json' "$api/messages"
+```
+
+- 202는 새 요청, 200과 `duplicate: true`는 앞 요청이다. 응답을 놓치면 같은 키와 같은 내용으로 다시 보낸다.
+  `confirmed: true`는 입력 수락을 확인했다는 뜻이다. `false`면 새 키로 보내지 말고 `GET /requests/{request_id}`에서 확인한다.
+- 한 장이라도 검사에 실패하면 저장도 전송도 하지 않는다. 묶음을 저장하다가 실패하면 이번에 만든 파일만 거둔다.
+  모두 저장한 뒤 입력이 거절되거나 전달이 불확실하면 웹의 다른 첨부와 공유하는 원본은 남긴다. 입력 전 거절은 같은 키로 다시 보낼 수 있다.
+  같은 바이트는 프로젝트마다 한 파일을 재사용한다. 웹 그림처럼 자동 만료하지 않는다. 30일은 요청 기록의 보존 기간이다.
+- coordinator는 대화에서 `@uploads/파일명`으로 그림을 연다. 다른 머신의 작업에 넘길 때는 기존대로 해당 할 일 메모에
+  `![그림](uploads/파일명)`을 넣고 `--from-task`로 시작한다. thread는 작업 폴더의 `attachments/`에서 사본을 읽는다.
 
 ## 조회
 

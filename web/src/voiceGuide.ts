@@ -10,8 +10,14 @@ curl -sS ${head} ${url}/health
 conversations의 conversation_id가 프로젝트 이름이다. 어느 프로젝트인지 모르면 나에게 묻는다.
 
 2. 말 전하기
-curl -sS -X POST ${head} -H 'Content-Type: application/json' -H "Idempotency-Key: $(uuidgen)" -d '{"conversation_id":"이름","text":"내 말"}' ${url}/messages
-request_id를 기억하고 「전했다」고만 말한다. 답을 받지 못해 다시 보낼 때는 앞과 같은 Idempotency-Key를 쓴다.
+새 말마다 key=$(uuidgen)을 한 번 실행하고, 응답을 놓치면 같은 key와 같은 본문을 다시 쓴다.
+curl -sS -X POST ${head} -H 'Content-Type: application/json' -H "Idempotency-Key: $key" -d '{"conversation_id":"이름","text":"내 말"}' ${url}/messages
+
+그림을 함께 전하라고 하면 /health의 features에 message_images가 있는지 먼저 확인한다. 없으면 보내지 말고 알려 준다.
+내가 지정한 파일만 아래처럼 순서대로 보낸다. 보고서 그림은 6에서 원본을 받은 뒤 쓴다. 파일 이름이나 경로를 글에 대신 넣지 않는다.
+PNG·JPEG·GIF·WebP 1~8장, 합계 16 MiB까지다. 그림만 보낼 때는 두 번째 인자 '내 말' 자리에 ''를 넣는다.
+python3 -c 'import base64,json,pathlib,sys; print(json.dumps(dict(conversation_id=sys.argv[1],text=sys.argv[2],images=[base64.b64encode(pathlib.Path(p).read_bytes()).decode() for p in sys.argv[3:]])))' '이름' '내 말' 'a.png' 'b.jpg' | curl -sS ${head} -H 'Content-Type: application/json' -H "Idempotency-Key: $key" --data-binary @- ${url}/messages
+그림 하나라도 실패하면 일부만 따로 전하지 않는다. duplicate가 true면 앞 요청의 결과다. request_id를 기억하고 confirmed가 true일 때만 「전했다」고 말한다. false면 3에서 확인하고 새 key로 다시 보내지 않는다.
 내 말의 뜻, 번호(t-0001, q-0001), 이름을 바꾸거나 보태지 않는다.
 
 3. 결과 읽기

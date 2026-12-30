@@ -12,7 +12,7 @@ use axum::extract::connect_info::Connected;
 use axum::serve::IncomingStream;
 
 use super::*;
-use crate::voice::VoiceError;
+use crate::voice::{MESSAGE_MAX, Message, VoiceError};
 
 /// 연결한 쪽의 주소
 #[derive(Clone, Copy)]
@@ -75,11 +75,31 @@ fn direct(host: &Host, h: &HeaderMap, peer: Option<Peer>) -> Result<SocketAddr, 
     Ok(peer)
 }
 
+fn bearer(h: &HeaderMap) -> &str {
+    h.get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or("")
+        .trim()
+}
+
 /// 문을 차례로 본다. 거절하면 그 답이다
 async fn refused(host: &Arc<Host>, h: &HeaderMap, peer: Option<Extension<ConnectInfo<Peer>>>) -> Option<Response> {
+    let peer = match authenticated(host, h, peer) {
+        Ok(peer) => peer,
+        Err(e) => return Some(answer(Err(e))),
+    };
+    process_refused(host, peer).await
+}
+
+fn authenticated(
+    host: &Host,
+    h: &HeaderMap,
+    peer: Option<Extension<ConnectInfo<Peer>>>,
+) -> Result<SocketAddr, VoiceError> {
     let deny = |code, message| {
         tracing::warn!(code, "음성 API 거절");
-        Some(refuse(StatusCode::FORBIDDEN, code, message))
+        Err(crate::voice::fail(403, code, message))
     };
     let peer = match direct(host, h, peer.map(|Extension(ConnectInfo(p))| p)) {
         Ok(peer) => peer,
@@ -88,14 +108,17 @@ async fn refused(host: &Arc<Host>, h: &HeaderMap, peer: Option<Extension<Connect
     if !host.voice_on() {
         return deny("voice_off", "음성 API가 꺼져 있다. aaa 웹 설정 → 음성에서 켠다");
     }
-    let token = h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
-    if !token.is_some_and(|t| host.voice_token_ok(t.trim())) {
-        tracing::warn!(code = "unauthorized", "음성 API 거절");
-        return Some(refuse(StatusCode::UNAUTHORIZED, "unauthorized", "토큰이 없거나 틀렸거나 버린 것이다"));
+    if !host.voice_token_ok(bearer(h)) {
+        tracing::warn!(code = "unauthorized", "토큰이 없거나 틀렸거나 버린 것이다");
+        return Err(crate::voice::fail(401, "unauthorized", "토큰이 없거나 틀렸거나 버린 것이다"));
     }
+    Ok(peer)
+}
+
+async fn process_refused(host: &Arc<Host>, peer: SocketAddr) -> Option<Response> {
     let (_, why) = judged(host, peer, false).await.err()?;
     host.db.audit("voice", "voice_refused", why);
-    deny("aaa_process", why)
+    Some(refuse(StatusCode::FORBIDDEN, "aaa_process", why))
 }
 
 /// 연결한 프로세스가 aaa 밖인가. 아니면 (그 프로세스를 찾았는가, 까닭)
@@ -168,30 +191,36 @@ async fn messages(
     answer(host.voice_messages(&project, q.after.as_deref()).await)
 }
 
-#[derive(Deserialize)]
-struct Send {
-    conversation_id: String,
-    text: String,
+// 인증 전에는 큰 본문을 모으지 않는다. 연결을 끊어도 전송 작업이 끝날 때까지 한 자리를 차지한다.
+static RECEIVING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+fn parse(body: &[u8]) -> Result<(Message, Vec<Vec<u8>>), VoiceError> {
+    let mut message = serde_json::from_slice::<Message>(body).map_err(|_| {
+        crate::voice::fail(400, "bad_request", "conversation_id와 text 또는 images(1~8장)가 든 JSON이 필요하다")
+    })?;
+    if !message.has_images() && body.len() > BODY_MAX {
+        return Err(crate::voice::fail(413, "body_too_large", "글만 보낼 때 본문은 64 KiB까지다"));
+    }
+    let images = message.decode()?;
+    Ok((message, images))
 }
 
-async fn send(
-    State(host): State<Arc<Host>>,
-    peer: Option<Extension<ConnectInfo<Peer>>>,
-    headers: HeaderMap,
-    body: axum::body::Bytes,
-) -> Response {
-    let body = serde_json::from_slice::<Send>(&body);
-    let asked = body.as_ref().ok().map(|body| host.db.voice_awaiting(&body.conversation_id));
-    if let Some(refused) = refused(&host, &headers, peer).await {
+async fn send(State(host): State<Arc<Host>>, peer: Option<Extension<ConnectInfo<Peer>>>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let headers = parts.headers;
+    let peer = match authenticated(&host, &headers, peer) {
+        Ok(peer) => peer,
+        Err(e) => return answer(Err(e)),
+    };
+    // 부른 쪽 확인과 큰 본문 수신 중에 새로 들은 확인을 이 말에 쓰지 않는다.
+    let asked = host.db.voice_awaiting();
+    if let Some(refused) = process_refused(&host, peer).await {
         return refused;
     }
     let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or("");
     if text("content-type").split(';').next().is_none_or(|t| !t.trim().eq_ignore_ascii_case("application/json")) {
         return refuse(StatusCode::UNSUPPORTED_MEDIA_TYPE, "bad_request", "JSON 본문이 필요하다");
     }
-    let (Ok(body), Some(asked)) = (body, asked) else {
-        return refuse(StatusCode::BAD_REQUEST, "bad_request", "`conversation_id`와 `text`가 든 JSON이 필요하다");
-    };
     let Ok(asked) = asked else {
         return refuse(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -200,8 +229,24 @@ async fn send(
         );
     };
     let key = text("idempotency-key").trim().to_string();
+    let Ok(slot) = RECEIVING.try_acquire() else {
+        return refuse(StatusCode::TOO_MANY_REQUESTS, "busy", "받는 요청이 많아 보내지 않았다");
+    };
+    let Ok(body) = axum::body::to_bytes(body, MESSAGE_MAX).await else {
+        return refuse(StatusCode::PAYLOAD_TOO_LARGE, "body_too_large", "본문이 너무 크거나 끝까지 받지 못했다");
+    };
+    // 긴 수신 도중 소켓을 넘긴 경우도 기존처럼 본문 도착 시점의 소유자로 거른다.
+    if let Some(refused) = process_refused(&host, peer).await {
+        return refused;
+    }
     // 부른 쪽이 기다리다 끊어도 치던 글을 반쯤 남기지 않는다
-    let work = tokio::spawn(async move { host.voice_send(&body.conversation_id, &body.text, &key, &asked).await });
+    let work = tokio::spawn(async move {
+        let _slot = slot;
+        let (message, images) = tokio::task::spawn_blocking(move || parse(&body))
+            .await
+            .map_err(|_| crate::voice::fail(500, "internal", "본문을 처리하지 못했다"))??;
+        host.voice_send(&message.conversation_id, &message.text, &key, &asked, images, bearer(&headers)).await
+    });
     match work.await {
         Ok(Ok((value, duplicate))) => {
             (if duplicate { StatusCode::OK } else { StatusCode::ACCEPTED }, Json(value)).into_response()

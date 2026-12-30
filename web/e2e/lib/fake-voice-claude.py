@@ -2,7 +2,7 @@
 
 말에 든 낱말로 움직인다: 「잡아」는 release 파일이 생길 때까지 작업하고, 「표시없이」는 답만 하고 적지 않는다. 「지워」는 되읽는다.
 「불러」는 이 pane 안에서, 「달아나」는 부모를 끊은 새 세션에서 음성 API를 부른다. 그 밖은 바로 답하고 적는다."""
-import json, os, re, select, subprocess, sys, termios, tty, uuid
+import hashlib, json, os, re, select, subprocess, sys, termios, tty, uuid
 
 if "--version" in sys.argv:
     print("Claude Code test")
@@ -78,6 +78,12 @@ def call_api(name, detached):
 def turn(text):
     found = re.match(r"\[음성 (v-\w+)[^]]*\] (.*)", text, re.S)
     body = found[2] if found else text
+    pictures = re.findall(r"(?:^|\s)@(uploads/[0-9a-f]{16}\.(?:png|jpg|webp|gif))(?=\s|$)", body)
+    if pictures:
+        with open(f"{DIR}/{found[1]}.pictures", "w") as out:
+            for name in pictures:
+                with open(name, "rb") as image:
+                    print(hashlib.sha256(image.read()).hexdigest(), file=out)
     if "잡아" in body:
         while not os.path.exists(f"{DIR}/release"):
             for m in read(0.05):

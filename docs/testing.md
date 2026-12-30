@@ -1,3 +1,4 @@
+- t-3730 [음성 그림 첨부 검증](testing-voice-images-t-3730.md)
 - t-3717 [시작 단계의 규칙 선별과 전달본 보관 검증](testing-brief-rules-t-3717.md)
 - t-3578 [음성 조회 검증](testing-voice-read-t-3578.md)
 - t-3299 [빨간 점의 근거 검증](testing-coordinator-dot-t-3299.md)
