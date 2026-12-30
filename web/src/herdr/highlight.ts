@@ -30,6 +30,8 @@ import { vue } from "@tanstack/highlight/languages/vue";
 import { yaml } from "@tanstack/highlight/languages/yaml";
 
 import { pathParts } from "./filePaths.ts";
+import { n2 } from "./n2Highlight.ts";
+import { rust } from "./rustHighlight.ts";
 
 /** What a token means, independent of any theme; CSS maps each role to a token color. */
 export type SyntaxRole =
@@ -98,7 +100,7 @@ export function countLines(source: string): number {
 
 // the languages an agent's files and replies are likely to hold; TSRX (Octane) and plain text are left out
 const highlighter = createHighlighter({
-  languages: [apache, cmake, cpp, css, diff, dockerfile, ejs, env, go, html, http, js, json, jsx, markdown, mermaid, nginx, php, python, scheme, shell, sql, svelte, toml, ts, tsx, vue, yaml],
+  languages: [apache, cmake, cpp, css, diff, dockerfile, ejs, env, go, html, http, js, json, jsx, markdown, mermaid, n2, nginx, php, python, rust, scheme, shell, sql, svelte, toml, ts, tsx, vue, yaml],
 });
 const REGISTERED = new Set(highlighter.listLanguages());
 

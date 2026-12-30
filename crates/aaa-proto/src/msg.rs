@@ -596,10 +596,9 @@ pub fn mime_of(name: &str) -> Option<&'static str> {
         "toml" => "application/toml",
         "sh" => "application/x-sh",
         "sql" => "application/sql",
-        "txt" | "log" | "rs" | "ts" | "tsx" | "jsx" | "py" | "go" | "rb" | "java" | "kt" | "swift" | "c" | "h"
-        | "cc" | "cpp" | "hpp" | "cs" | "php" | "lua" | "zig" | "diff" | "patch" | "ini" | "conf" | "env" | "lock" => {
-            "text/plain"
-        }
+        "txt" | "log" | "rs" | "n2" | "ts" | "tsx" | "jsx" | "py" | "go" | "rb" | "java" | "kt" | "swift" | "c"
+        | "h" | "cc" | "cpp" | "hpp" | "cs" | "php" | "lua" | "zig" | "diff" | "patch" | "ini" | "conf" | "env"
+        | "lock" => "text/plain",
         "zip" | "gz" | "tgz" | "tar" | "7z" | "bz2" | "xz" => "application/octet-stream",
         "wasm" | "so" | "dylib" | "dll" | "exe" | "bin" | "o" | "a" => "application/octet-stream",
         _ => return None,

@@ -1,4 +1,6 @@
-import { createCSSVariablesTheme, registerCustomTheme } from "@pierre/diffs";
+import { createCSSVariablesTheme, registerCustomLanguage, registerCustomTheme } from "@pierre/diffs";
+
+import { N2_GRAMMAR } from "./n2Highlight.ts";
 
 /**
  * What the virtualized source (components/VirtualSource.tsx) and the repository diff
@@ -18,9 +20,14 @@ registerCustomTheme(SOURCE_THEME, async () => {
     tokenColors: [...(theme.tokenColors ?? []), {
       scope: ["markup.heading", "punctuation.definition.heading", "punctuation.definition.list.begin.markdown"],
       settings: { foreground: "var(--herdr-code-token-link)" },
-    }],
+    },
+    // n2(n2Highlight.ts)는 짧은 글의 색과 같게: 타입과 표시에 제 색을 주고, 글 속에 끼운 식은 글 색을 벗는다
+    { scope: "entity.name.type.n2", settings: { foreground: "var(--herdr-code-token-type)" } },
+    { scope: "meta.annotation.n2", settings: { foreground: "var(--herdr-code-token-link)" } },
+    { scope: "meta.embedded.n2", settings: { foreground: "var(--herdr-code-foreground)" } }],
   };
 });
+registerCustomLanguage("n2", async () => ({ default: [N2_GRAMMAR] }), ["n2"]);
 
 /**
  * The app's tokens for the rows inside the virtualizer's shadow root, where the document's rules do
@@ -37,6 +44,7 @@ export const SHADOW_CSS = `
   --herdr-code-token-string: var(--syntax-string);
   --herdr-code-token-string-expression: var(--syntax-string);
   --herdr-code-token-function: var(--syntax-function);
+  --herdr-code-token-type: var(--syntax-type);
   --herdr-code-token-parameter: var(--syntax-variable);
   --herdr-code-token-punctuation: var(--text);
   --herdr-code-token-link: var(--syntax-meta);

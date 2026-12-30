@@ -17,7 +17,7 @@ export type FolderIconKind = "folder" | "git";
 const EXTENSIONS: Record<Exclude<FileIconKind, "file">, string[]> = {
   code: [
     "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "vue", "svelte", "astro",
-    "py", "pyi", "rb", "rs", "go", "java", "kt", "kts", "swift", "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "m", "mm",
+    "py", "pyi", "rb", "rs", "n2", "go", "java", "kt", "kts", "swift", "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "m", "mm",
     "cs", "php", "lua", "dart", "scala", "ex", "exs", "erl", "hs", "zig", "r", "pl", "pm", "clj", "cljs", "elm", "ml", "mli",
     "fs", "nim", "cr", "jl", "sol", "sql", "html", "htm", "xhtml", "xml", "css", "scss", "sass", "less", "styl", "graphql", "gql", "proto",
   ],

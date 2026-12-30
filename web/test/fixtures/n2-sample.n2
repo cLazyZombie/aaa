@@ -1,0 +1,49 @@
+import lab;
+import asset;
+
+/* 등대 예제 /* 겹친 주석 */ 여기까지 주석 */
+type Name = text<24>;
+struct Lamp { name: Name = "", bright: f32 = 0.5, near: list<entity, 8> }
+component Boat { x: i32, speed: vec2, port: option<entity> }
+resource Tide { age: f32 = 0.0, at: i32 = 0x1f_a0 }
+enum Signal { Dark, Flash(u8) }
+
+const STEP: f32 = 1.0e-2;
+
+/// 불빛이 닿는 배의 수
+fn seen(lamp: &Lamp, from: i32, test: bool) -> i32 {
+    let list = 0;
+    let text: str = "값 {list} / {lamp.bright:.2} {{글자}} \"끝\"";
+    for i in 0..len(lamp.near) {
+        if test && i >= from { list += 1; } else { continue; }
+    }
+    return list;
+}
+
+impl Lamp {
+    fn at(&self) -> f32 { return self.bright; }
+    fn dim(&mut self) { self.bright *= 0.5; }
+}
+
+system drift(tide: &mut Tide) {
+    tide.age += STEP;
+    parallel query e(b: &mut Boat) where with(Boat), without(lab::Wreck) {
+        b.x += bits::with(3, 1, true);
+    }
+    query one(b: &Boat) at tide.at { assert b.x != none; }
+    frame count: i32;
+    frame[0] = tide.at;
+}
+
+schedule tick { drift }
+migrate Boat from 1 to 2(old) { return old; }
+
+test fn harbor() -> Lamp { return Lamp(name: "항구"); }
+
+@extra("오래 걸림")
+test night_watch {
+    let some(sign) = pick(Signal::Flash(3)) else { return; };
+    match sign { Signal::Dark => {}, _ => assert false, }
+}
+
+e2e lighthouse { let test = harbor(); }
