@@ -85,7 +85,11 @@ pub async fn find(root: BrowseRoot, query: String, roots: Roots) -> Result<Agent
                         let (found, more) = best(names, &query, |n| base.join(n).symlink_metadata().is_ok());
                         return Ok(AgentResponse::BrowseFound { paths: found, truncated: more });
                     }
-                    Err(_) => blocking(move || Ok(walk(&base))).await?,
+                    Err(_) => {
+                        let (names, cut) = blocking(move || Ok(walk(&base, WALK_ENTRIES))).await?;
+                        let (paths, more) = best(names, &query, |_| true);
+                        return Ok(AgentResponse::BrowseFound { paths, truncated: more || cut });
+                    }
                 }
             }
         };
@@ -268,7 +272,7 @@ async fn tree_dir(repo: &str, parts: &[String]) -> Result<BrowseListing> {
     }
     let (entries, truncated) = finish(list);
     let committed_ms = Some(design::committed_ms(&top, &commit).await?);
-    Ok(BrowseListing { entries, truncated, commit: Some(commit), committed_ms })
+    Ok(BrowseListing { entries, truncated, commit: Some(commit), committed_ms, prefix: None })
 }
 
 async fn tree_open(repo: &str, path: &str) -> Result<BrowseFile> {
@@ -315,6 +319,7 @@ fn disk_root(dir: &str, roots: &Roots) -> Result<PathBuf> {
 }
 
 async fn disk_dir(dir: String, parts: Vec<String>, ignored: bool, roots: Roots) -> Result<BrowseListing> {
+    let top = parts.is_empty();
     let (folder, mut entries) = blocking(move || {
         let base = disk_root(&dir, &roots)?;
         let folder = base.join(parts.iter().collect::<PathBuf>());
@@ -356,7 +361,8 @@ async fn disk_dir(dir: String, parts: Vec<String>, ignored: bool, roots: Roots) 
         Ok((folder, list))
     })
     .await?;
-    let skipped = ignored_names(&folder, &entries).await;
+    let (skipped, prefix) =
+        tokio::join!(ignored_names(&folder, &entries), async { if top { repo_prefix(&folder).await } else { None } });
     for e in &mut entries {
         e.ignored = skipped.contains(&e.name);
     }
@@ -364,7 +370,15 @@ async fn disk_dir(dir: String, parts: Vec<String>, ignored: bool, roots: Roots) 
         entries.retain(|e| !e.ignored);
     }
     let (entries, truncated) = finish(entries);
-    Ok(BrowseListing { entries, truncated, commit: None, committed_ms: None })
+    Ok(BrowseListing { entries, truncated, commit: None, committed_ms: None, prefix })
+}
+
+/// 저장소의 아래 폴더면 저장소 기준 경로(`web/`). 저장소 맨 위거나 git 폴더가 아니면 없다
+async fn repo_prefix(folder: &Path) -> Option<String> {
+    let out = git(folder, &["rev-parse", "--show-prefix"]).await.ok()?;
+    let text = String::from_utf8_lossy(&out);
+    let prefix = text.trim_end_matches(['\n', '\r']);
+    (!prefix.is_empty()).then(|| prefix.to_string())
 }
 
 /// `.gitignore`에 걸린 이름. git 저장소가 아니면 비어 있다
@@ -438,8 +452,8 @@ fn disk_open(dir: &str, parts: &[String], roots: &Roots) -> Result<BrowseFile> {
     Ok(BrowseFile { info: files::info(&real, &meta), secret: false, outside: false, commit: None })
 }
 
-/// git이 아닌 폴더의 파일 이름(링크는 따라가지 않는다)
-fn walk(base: &Path) -> Vec<String> {
+/// git이 아닌 폴더의 파일 이름(링크는 따라가지 않는다)과, 상한에서 멈춰 다 보지 못했는지
+fn walk(base: &Path, limit: usize) -> (Vec<String>, bool) {
     let mut out = Vec::new();
     let mut seen = 0;
     let mut stack = vec![base.to_path_buf()];
@@ -447,8 +461,8 @@ fn walk(base: &Path) -> Vec<String> {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         for e in entries.flatten() {
             seen += 1;
-            if seen > WALK_ENTRIES {
-                return out;
+            if seen > limit {
+                return (out, true);
             }
             let Ok(kind) = e.file_type() else { continue };
             if kind.is_dir() {
@@ -460,7 +474,7 @@ fn walk(base: &Path) -> Vec<String> {
             }
         }
     }
-    out
+    (out, false)
 }
 
 #[cfg(test)]
@@ -511,12 +525,14 @@ mod tests {
             std::fs::write(work.join(path), text).unwrap();
         }
         std::fs::write(base.join("밖.txt"), "밖\n").unwrap();
+        std::fs::create_dir_all(base.join("밖")).unwrap();
+        std::fs::write(base.join("밖/hosts"), "밖\n").unwrap();
         #[cfg(unix)]
         for (to, at) in [
             ("README.md", "안.md"),
             ("deploy.pem", "보통이름.txt"),
             ("../밖.txt", "밖링크"),
-            ("../../etc", "밖폴더"),
+            ("../밖", "밖폴더"),
             (".git", "속"),
         ] {
             std::os::unix::fs::symlink(to, work.join(at)).unwrap();
@@ -589,8 +605,12 @@ mod tests {
                 opened(&root, "보통이름.txt", &roots).await.unwrap().secret,
                 "보통 이름의 링크도 가리키는 파일로 본다"
             );
-            assert!(list(&root, "밖폴더", true, &roots).await.is_err());
-            assert!(opened(&root, "밖폴더/hosts", &roots).await.is_err(), "밖 폴더 링크 아래는 있는지도 알리지 않는다");
+            // 링크가 가리키는 폴더와 파일은 실제로 있고 허용 폴더 안이다: 고른 폴더 밖이라서 거절한다
+            let (dir, file) = (list(&root, "밖폴더", true, &roots).await, opened(&root, "밖폴더/hosts", &roots).await);
+            for e in [dir.unwrap_err(), file.unwrap_err()] {
+                let expected = if matches!(root, BrowseRoot::Dir { .. }) { "고른 폴더 밖" } else { "main에 없" };
+                assert!(e.message.contains(expected), "{e:?}");
+            }
             assert!(list(&root, "속", true, &roots).await.is_err(), "git 내부를 가리키는 링크");
         }
     }
@@ -644,5 +664,17 @@ mod tests {
         let roots = Roots::new([t.path().to_path_buf()]);
         assert_eq!(names(&list(&root, "", false, &roots).await.unwrap()), ["uploads"]);
         assert_eq!(search(&root, "메모", &roots).await, ["uploads/메모.md"]);
+        // 다 보지 못하고 멈췄으면 알린다
+        assert_eq!(walk(t.path(), 2), (vec!["uploads/메모.md".to_string()], false));
+        assert_eq!(walk(t.path(), 1), (vec![], true));
+    }
+
+    #[tokio::test]
+    async fn folder_inside_a_repository_tells_where_it_is() {
+        let (_t, work, roots) = lab().await;
+        let at = |dir: PathBuf| BrowseRoot::Dir { dir: dir.to_string_lossy().into_owned() };
+        assert_eq!(list(&at(work.clone()), "", false, &roots).await.unwrap().prefix, None);
+        assert_eq!(list(&at(work.clone()), "src", false, &roots).await.unwrap().prefix, None, "맨 위 단계에만");
+        assert_eq!(list(&at(work.join("src")), "", false, &roots).await.unwrap().prefix.as_deref(), Some("src/"));
     }
 }

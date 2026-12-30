@@ -459,7 +459,7 @@ async fn marks(top: &Path, commit: &str, folder: &str, docs: &[Entry]) -> Option
     Some(out)
 }
 
-/// 표지 수: 웹과 같은 규칙의 `aaa_proto::design_marks`를 센다
+/// 표지 수: `aaa_proto::design_marks`를 센다
 pub(crate) fn count_marks(text: &str) -> Marks {
     let marks = aaa_proto::design_marks(text);
     Marks {
@@ -751,7 +751,7 @@ pub(crate) mod tests {
         assert_eq!((data.0.as_slice(), total), (&b"012"[..], 14));
     }
 
-    /// 웹과 같은 공용 견본(`web/test/fixtures/design-marks.md`)으로 센다. CRLF로 바꾼 판도 같다
+    /// 견본(`web/test/fixtures/design-marks.md`)으로 센다. CRLF로 바꾼 판도 같다
     #[test]
     fn marks_match_the_shared_web_fixture() {
         let raw = include_str!("../../../web/test/fixtures/design-marks.md").replace("\r\n", "\n");

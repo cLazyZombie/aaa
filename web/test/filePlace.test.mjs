@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 
-import { fileTarget, fromDesign, handoffText, parentDirs, parseTarget, splitLine, withLine, withoutDocId } from "../src/filePlace.ts";
+import { fileTarget, fromDesign, handoffText, insidePlace, parentDirs, parseTarget, splitLine, withLine, withoutDocId } from "../src/filePlace.ts";
 
 it("자리와 경로는 주소로 갔다가 그대로 돌아온다", () => {
   for (const [place, path] of [[{ at: "main", repo: "app" }, "docs/a b.md"], [{ at: "thread", thread: "t-0001" }, ""], [{ at: "project" }, "uploads/메모.md"], [{ at: "project" }, ""]])
@@ -12,6 +12,8 @@ it("자리와 경로는 주소로 갔다가 그대로 돌아온다", () => {
 it("경로 끝의 줄 번호를 나눈다", () => {
   assert.deepEqual(splitLine("src/a.rs:44"), { path: "src/a.rs", line: 44 });
   assert.deepEqual(splitLine("src/a:b.rs"), { path: "src/a:b.rs", line: null });
+  // 문서의 링크가 쓰는 꼴도 같은 줄이다. 주소에 다시 적으면 `:줄` 하나만 남는다
+  for (const link of ["src/a.rs#L44", "src/a.rs#L44-L50", "src/a.rs:44:5"]) assert.deepEqual(splitLine(link), { path: "src/a.rs", line: 44 }, link);
   assert.equal(withLine("src/a.rs", 44), "src/a.rs:44");
   assert.equal(withLine("src/a.rs", null), "src/a.rs");
 });
@@ -24,6 +26,11 @@ it("같은 thread에는 경로만, 다른 대화에는 어디의 파일인지 �
   assert.equal(handoffText(at, "a.rs:4", "t-0001"), "a.rs:4");
   assert.equal(handoffText(at, "a.rs:4", null), "t-0001 a.rs:4");
   assert.equal(handoffText({ at: "main", repo: "app" }, "a.rs", "t-0001"), "app a.rs");
+});
+it("diff의 저장소 기준 경로를 고른 폴더 기준으로 바꾼다", () => {
+  assert.equal(insidePlace("web/src/a.ts", "web/"), "src/a.ts");
+  assert.equal(insidePlace("website/a.ts", "web/"), null);
+  assert.equal(insidePlace("web/src/a.ts", ""), "web/src/a.ts");
 });
 it("옛 기획서 주소는 저장소 main의 그 문서다", () => {
   assert.deepEqual(parseTarget(fromDesign("app/docs/loop.md")), { place: { at: "main", repo: "app" }, path: "docs/loop.md" });

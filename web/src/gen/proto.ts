@@ -1640,7 +1640,11 @@ export type BrowseListing = { entries: Array<BrowseEntry>, truncated: boolean,
 /**
  * main이면 읽은 commit과 그 시각
  */
-commit?: string, committed_ms?: number, };
+commit?: string, committed_ms?: number,
+/**
+ * 디스크 폴더의 맨 위 단계에만: 이 폴더가 git 저장소의 아래 폴더면 저장소 기준 경로(`web/`). thread diff의 경로가 저장소 기준이다
+ */
+prefix?: string, };
 
 export type BrowseFile = { info: FileInfo, secret: boolean, outside: boolean,
 /**

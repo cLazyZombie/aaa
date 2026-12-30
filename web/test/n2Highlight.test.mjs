@@ -22,6 +22,7 @@ const roleAt = (lines, line, needle) => {
   let seen = 0;
   for (const [t, role] of lines[line]) if ((seen += t.length) > at) return role;
 };
+const FILLS = 'let a = "{x/*}";\nlet b = "{x//y}"; let c = 1;';
 const lineOf = (needle) => sample.split("\n").findIndex((l) => l.includes(needle));
 
 describe("n2 색", () => {
@@ -69,6 +70,11 @@ describe("n2 색", () => {
     assert.equal(role("let text: str", "글자"), "string");
     assert.equal(role("let text: str", "끝"), "string");
   });
+  it("끼운 식 안의 주석 표시는 식을 넘지 않는다", () => {
+    const lines = short(FILLS);
+    assert.equal(roleAt(lines, 1, "let"), "keyword");
+    assert.equal(roleAt(lines, 1, "let c"), "keyword");
+  });
   it("닫히지 않은 글과 주석도 끝난다", () => {
     const open = short('let a = "열림 {x\nlet b = 1; /* 끝 없음');
     assert.equal(roleAt(open, 0, "열림"), "string");
@@ -78,7 +84,7 @@ describe("n2 색", () => {
   it("긴 파일·diff의 강조기도 글자마다 같은 종류를 준다", async () => {
     const shiki = await createHighlighterCore({ engine: createJavaScriptRegexEngine(), langs: [N2_GRAMMAR], themes: [{ name: "t", type: "dark", settings: [] }] });
     const KINDS = [["comment", "comment"], ["string", "string"], ["meta.annotation", "meta"], ["constant.numeric", "number"], ["entity.name.type", "type"], ["keyword", "keyword"], ["entity.name.function", "function"], ["meta.embedded", null], ["source", null]];
-    for (const code of [sample, 'let a = "열림 {x\nlet b = 1; /* 끝 없음']) {
+    for (const code of [sample, FILLS, 'let a = "열림 {x\nlet b = 1; /* 끝 없음']) {
       const long = shiki.codeToTokensBase(code, { lang: "n2", theme: "t", includeExplanation: true });
       const chars = (parts) => parts.flatMap(([text, role]) => [...text].map((c) => [c, c.trim() === "" ? null : role]));
       short(code).forEach((line, i) => {

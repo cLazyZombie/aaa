@@ -437,11 +437,11 @@ fn fence_closes(line: &str, (c, len): (char, usize)) -> bool {
     fence_of(line).is_some_and(|(c2, len2)| c2 == c && len2 >= len) && design_trim(line).chars().all(|x| x == c)
 }
 
-/// 문서의 표지 블록(나온 차례). 웹(`designModel.ts`의 `mdBlocks`·`calloutOf`)과 같은 규칙이다: CRLF도 같고,
+/// 문서의 표지 블록(나온 차례). 규칙은 CRLF도 같고,
 /// 빈 줄·제목·코드 울타리로 나눈 덩어리 중 모든 줄이 인용(`>`)이고 첫 줄이 `> [!계획]`·`> [!미정]`인 것만 표지다.
-/// 울타리 안의 표기 예시는 표지가 아니고, d-ID는 `[!계획]` 뒤만 읽는다. 두 쪽은 공용 견본(`web/test/fixtures/design-marks.md`)으로 맞춘다
+/// 울타리 안의 표기 예시는 표지가 아니고, d-ID는 `[!계획]` 뒤만 읽는다. 견본은 `web/test/fixtures/design-marks.md`다
 pub fn design_marks(text: &str) -> Vec<DesignMark> {
-    /// 제목 줄의 글(닫는 `#`은 뺀다, 웹 `headingOf`와 같다)
+    /// 제목 줄의 글(닫는 `#`은 뺀다)
     fn heading(line: &str) -> Option<String> {
         let n = line.chars().take_while(|c| *c == '#').count();
         if !(1..=6).contains(&n) || !line[n..].chars().next().is_some_and(js_space) {

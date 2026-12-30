@@ -35,11 +35,43 @@ fn editing_commands_leave_main_for_regular_landing() {
     let w = design_world("tick_secs=3600\n", "[]");
     let head = origin_ref(&w, "refs/heads/main");
     assert!(head.is_some());
-    for op in ["new", "save", "attach", "ids", "say", "discard", "list", "show", "log", "links"] {
-        assert!(w.h.json(&["plan", op, "repo"]).is_err());
+    // 예전에 받던 인자 그대로 부른다: 인자가 아니라 명령이 없어서 거절해야 한다
+    for args in [
+        &["new", "repo"][..],
+        &["save", "repo"],
+        &["attach", "repo"],
+        &["ids"],
+        &["say", "repo"],
+        &["discard", "repo"],
+        &["list"],
+        &["links"],
+        &["show", "repo", "docs/README.md"],
+        &["log", "repo", "docs/README.md"],
+    ] {
+        let out = w.h.cmd(&[&["plan"], args].concat()).capture_output().unwrap();
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && error.contains("unrecognized subcommand"), "{args:?}: {error}");
     }
     assert_eq!(origin_ref(&w, "refs/heads/main"), head);
     assert!(!w.lab.root.join("workA/repo/demo-design-main").exists());
+}
+
+/// 기획 폴더가 있는 저장소에서 띄운 thread의 brief에는 그 저장소의 그림 자리와 문서 검사가 실린다
+#[test]
+fn thread_brief_carries_the_document_rules_of_its_repo() {
+    let w = design_world("tick_secs=3600\n", r#"["git","diff","--quiet"]"#);
+    let file = w.projects.join("demo/project.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace("design = \"docs\"\n", "design = \"docs\"\ndesign_media = \"mockups\"\n"))
+        .unwrap();
+    let task = w.task("docs.md", "문서 고치기");
+    let v = w.start(&["--title", "문서", "--profile", "fake", "--repo", path_str(&w.repo), "--task-file", &task]);
+    let id = v["id"].as_str().unwrap();
+    let t = w.wait_show("brief 받음", id, |v| v["brief"] == "delivered");
+    let brief = std::fs::read_to_string(PathBuf::from(t["work_dir"].as_str().unwrap()).join("brief.md")).unwrap();
+    for part in ["## 기획 문서 편집과 착지", "`mockups`", r#"design_check: ["git","diff","--quiet"]"#] {
+        assert!(brief.contains(part), "{part}: {brief}");
+    }
 }
 
 #[test]

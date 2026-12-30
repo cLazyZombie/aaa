@@ -44,6 +44,8 @@ const RULES: { className: HighlightTokenClass; scope: string; match: string }[] 
 const FILL = '\\{(?=[^{}"\\n]*\\})';
 
 const TOKEN = new RegExp(`(\\/\\*)|(\\/\\/[^\\n]*)|(")|${RULES.map((r) => `(${r.match})`).join("|")}`, "gm");
+/** 끼운 식 안: 주석과 글은 없다 */
+const CODE = new RegExp(RULES.map((r) => `(${r.match})`).join("|"), "gm");
 const STRING_PART = new RegExp(`\\\\.|\\{\\{|\\}\\}|(${FILL})|(")|$`, "gm");
 
 /** 블록 주석은 겹친다. 닫히지 않으면 끝까지다 */
@@ -55,10 +57,16 @@ function commentEnd(code: string, start: number): number {
   return code.length;
 }
 
-function scan(code: string, from: number, to: number, out: TokenRange[]): void {
-  const token = new RegExp(TOKEN);
+function scanFill(code: string, from: number, to: number, out: TokenRange[]): void {
+  const token = new RegExp(CODE);
   token.lastIndex = from;
-  for (let m = token.exec(code); m && m.index < to; m = token.exec(code)) {
+  for (let m = token.exec(code); m && m.index < to; m = token.exec(code))
+    out.push({ className: RULES[RULES.findIndex((_, i) => m![i + 1] !== undefined)]!.className, start: m.index, end: token.lastIndex });
+}
+
+function scan(code: string, out: TokenRange[]): void {
+  const token = new RegExp(TOKEN);
+  for (let m = token.exec(code); m; m = token.exec(code)) {
     const start = m.index;
     if (m[1] !== undefined) token.lastIndex = commentEnd(code, start);
     if (m[3] === undefined) {
@@ -74,7 +82,7 @@ function scan(code: string, from: number, to: number, out: TokenRange[]): void {
       if (p[1] !== undefined) {
         const end = code.indexOf("}", p.index);
         out.push({ className: "string", start: open, end: p.index + 1 });
-        scan(code, p.index + 1, end, out);
+        scanFill(code, p.index + 1, end, out);
         open = end;
         part.lastIndex = end + 1;
       } else if (p[2] !== undefined || p[0] === "") {
@@ -90,7 +98,7 @@ export const n2 = defineLanguage({
   name: "n2",
   tokenize: (code) => {
     const out: TokenRange[] = [];
-    scan(code, 0, code.length, out);
+    scan(code, out);
     return out;
   },
 });

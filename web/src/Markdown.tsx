@@ -45,8 +45,6 @@ export const OpenLinkContext = createContext<((href: string) => boolean) | null>
 export const OpenDocContext = createContext<((href: string) => boolean) | null>(null);
 /** 문서 안 절 링크로 간다. 없으면(대화·보고 글) 글자로 둔다 */
 export const MarkdownAnchorContext = createContext<((hash: string) => void) | null>(null);
-/** 글 속 짧은 ID를 다른 칩으로 그리는 곳(기획 화면의 `d-NNNN` 상태 칩). null을 돌려주면 기본 링크다 */
-export const AppIdChipContext = createContext<((id: AppId) => ReactNode | null) | null>(null);
 
 /**
  * An image that holds its box until it decodes (lib/imageBox.ts). With `slot`, the wrapper is the
@@ -145,9 +143,7 @@ function InlineContent({ nodes, interactive = true, standalone = false, refs }: 
   const openLink = useContext(OpenLinkContext);
   const openDoc = useContext(OpenDocContext);
   const toAnchor = useContext(MarkdownAnchorContext);
-  const chipOf = useContext(AppIdChipContext);
-  const exists = refs === null ? null : chipOf === null ? refs.exists : (id: AppId) => chipOf(id) !== null || refs.exists(id);
-  const idNode = (id: AppId, key: number | string) => <Fragment key={key}>{chipOf?.(id) ?? <AppIdLink at={id} refs={refs!} />}</Fragment>;
+  const exists = refs === null ? null : refs.exists;
   const attachment = useContext(MarkdownAttachmentContext);
   const media = useContext(MarkdownMediaContext);
   const captions = useContext(MarkdownCaptionContext);
@@ -165,7 +161,7 @@ function InlineContent({ nodes, interactive = true, standalone = false, refs }: 
               open === null ? text : splitFilePaths(text).map((part, n) => (typeof part === "string" ? <Fragment key={n}>{part}</Fragment> : <FilePathLink key={n} path={part.path} code={false} open={open} />));
             if (refs === null) return <span key={key}>{paths(node.value)}</span>;
             const ids = (text: string) => splitAppIds(text, exists!).map((part, n) => typeof part === "string"
-              ? <Fragment key={n}>{paths(part)}</Fragment> : idNode(part, n));
+              ? <Fragment key={n}>{paths(part)}</Fragment> : <AppIdLink key={n} at={part} refs={refs} />);
             return (
               <span key={key}>
                 {splitAppRefs(node.value).map((part, n) => (typeof part === "string" ? <Fragment key={n}>{ids(part)}</Fragment> : <AppRefChip key={n} at={part} refs={refs} />))}
@@ -175,7 +171,7 @@ function InlineContent({ nodes, interactive = true, standalone = false, refs }: 
           case "code": {
             const ids = exists === null ? [] : splitAppIds(node.value, exists);
             if (ids.length === 1 && typeof ids[0] !== "string")
-              return chipOf?.(ids[0]) ? idNode(ids[0], key) : <code key={key}><AppIdLink at={ids[0]!} refs={refs!} /></code>;
+              return <code key={key}><AppIdLink at={ids[0]!} refs={refs!} /></code>;
             const ref = refs === null ? null : appRefOf(node.value);
             if (ref !== null) return <AppRefChip key={key} at={ref} refs={refs!} />;
             const file = fileUriPath(node.value);

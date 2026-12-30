@@ -106,6 +106,35 @@ export default async function () {
       });
     }
 
+    await step("저장소의 아래 폴더에서 일하는 thread도 바뀐 파일을 연다", async () => {
+      // 데려오는 pane은 agent여야 하고, 띄운 프로그램의 이름으로 알아본다
+      fs.mkdirSync(`${root}/bin`, { recursive: true });
+      fs.writeFileSync(`${root}/bin/claude`, "#!/bin/sh\nexec cat\n", { mode: 0o755 });
+      aaa("tab", "create", "--label", "sub", "--machine", "labA", "--cwd", `${cwd}/src`, "--", `${root}/bin/claude`);
+      const sub = aaa("thread", "adopt", "--pane", "sub", "--title", "아래 폴더");
+      const { page: p } = await pairPage(browser, aaa("web", "pair").code, { width: 1280, height: 860 }, { hash: `#files=thread/${sub.id}` });
+      try {
+        await row(p, "pay").locator(".files-dot").waitFor();
+        await p.getByTestId("files-changed").click();
+        await row(p, "src/pay/order.rs").click();
+        await hash(p, `#files=thread/${sub.id}/pay/order.rs`);
+        await p.getByTestId("files-diff").click();
+        await p.getByTestId("diff-panel").getByText("{ 90 }").first().waitFor();
+        // 고른 폴더 밖의 바뀐 파일은 diff로 연다
+        await p.getByTestId("activity-files").click();
+        await row(p, "새 메모.md").click();
+        await p.getByTestId("diff-panel").getByText("# 메모").first().waitFor();
+      } finally { await p.context().close(); }
+    });
+
+    await step("자리를 고르지 않은 주소도 새로 고치면 파일 화면이다", async () => {
+      const { page: p } = await pairPage(browser, aaa("web", "pair").code, { width: 1280, height: 860 }, { hash: "#files=" });
+      try {
+        await row(p, "README.md").waitFor();
+        await p.getByTestId("files-view").waitFor();
+      } finally { await p.context().close(); }
+    });
+
     await step("비밀 파일은 이름만 보이고 폴더 밖은 열리지 않는다", async () => {
       const { page: p } = await pairPage(browser, aaa("web", "pair").code, { width: 1280, height: 860 }, { hash: `#files=thread/${thread.short_id ?? thread.id}` });
       try {
@@ -140,6 +169,14 @@ export default async function () {
       const { page: p } = await pairPage(browser, aaa("web", "pair").code, { width: 390, height: 844 });
       try {
         await inList(p, "activity-files");
+        // 자리만 고르면 목록은 열린 채다
+        await p.getByTestId("files-from").click();
+        await p.getByTestId("files-places").getByText("결제 고치기").click();
+        await row(p, "새 메모.md").waitFor();
+        await drawerSettled(p);
+        assert.ok(await p.locator("#workspace-drawer.is-open").count(), "목록이 닫혔다");
+        await p.getByTestId("files-from").click();
+        await p.getByTestId("files-places").getByRole("menuitemradio", { name: /^app/ }).click();
         await inList(p, row(p, "docs"));
         await row(p, "docs/flow.md").click();
         await p.getByTestId("files-view").getByRole("heading", { name: "결제 흐름" }).waitFor();

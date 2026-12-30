@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperti
 import { createPortal } from "react-dom";
 import { ApiError, call } from "./api";
 import { buildDiffTree, visibleRows } from "./diffTree";
-import { fileTarget, placeKey } from "./filePlace";
+import { fileTarget, insidePlace, placeKey } from "./filePlace";
 import type { BrowseEntry, FilePlace, ThreadView } from "./gen/proto";
 import { FileGlyph } from "./herdr/FileGlyph";
 import { ago } from "./machineDetail";
@@ -135,7 +135,9 @@ function ChangedTree({ files, onOpen, onDeleted }: { files: Files; onOpen: (path
       return <Row key={`d:${node.path}`} path={node.path} name={node.name} depth={depth} open={open} icon={open ? <FolderOpen /> : <Folder />} onClick={() => setClosed({ ...closed, [node.path]: !open })} />;
     }
     const mark = marks.get(node.path) ?? "M";
-    return <Row key={node.path} path={node.path} name={node.name} depth={depth} icon={<FileGlyph name={node.name} />} selected={files.file === node.path} mark={mark} onClick={() => (mark === "D" ? onDeleted : onOpen)(node.path)} />;
+    // 지웠거나 고른 폴더 밖의 파일은 여기서 열 수 없다: diff로 연다
+    const inside = mark === "D" ? null : insidePlace(node.path, files.prefix);
+    return <Row key={node.path} path={node.path} name={node.name} depth={depth} icon={<FileGlyph name={node.name} />} selected={files.file === inside} mark={mark} onClick={() => (inside === null ? onDeleted(node.path) : onOpen(inside))} />;
   });
 }
 
@@ -154,7 +156,7 @@ function useFind(files: Files, query: string): Found | null {
       );
     }, 120);
     return () => { live = false; clearTimeout(timer); };
-  }, [query, files.key, files.rev]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [query, files.key, files.rev, files.commit]); // eslint-disable-line react-hooks/exhaustive-deps
   return found;
 }
 
@@ -162,7 +164,7 @@ export function FilesPanel({ files, threads, visible, onGo, onDeleted }: {
   files: Files; threads: ThreadView[]; visible: boolean;
   /** 주소(`filePlace.ts`)를 연다. 자리만 고르면 파일이 없다 */
   onGo: (target: string, file: boolean) => void;
-  /** 지운 파일은 thread diff로 연다 */
+  /** 지운 파일과 고른 폴더 밖의 바뀐 파일은 thread diff로 연다 */
   onDeleted: (thread: string, path: string) => void;
 }) {
   const [menu, setMenu] = useState<HTMLElement | null>(null);

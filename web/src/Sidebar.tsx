@@ -227,7 +227,7 @@ export interface SidebarProps {
   workspaces?: ReactNode;
   /** 「답할 것」을 연다(알림함이 사용자가 답할 요청을 그리로 보낸다) */
   onAsks?: () => void;
-  /** 「기획」 트리(App이 그린다, t-1894) */
+  /** 「파일」 트리(App이 그린다, t-3706) */
   files?: ReactNode;
   /** 특수 패널: 임무·사후 평가자(App이 읽는다) */
   /** 임무 동작 뒤 다시 읽기 */

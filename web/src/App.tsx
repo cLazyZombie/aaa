@@ -316,6 +316,7 @@ function selectedFromHash(): string | null {
   if (location.hash === "#tasks") return "tasks:";
   if (location.hash === "#workspace" || location.hash === "#workspace=") return "workspace:";
   if (location.hash === "#asks") return "asks:";
+  if (location.hash === "#files" || location.hash === "#files=") return "files:";
   const r = /^#report=(.+)$/.exec(location.hash);
   if (r) return `reports:${decodeURIComponent(r[1])}`;
   const m = /^#(pane|thread|task|question|ask|automation|workspace|machine|idea|design|files)=(.+)$/.exec(location.hash);
@@ -332,6 +333,7 @@ function hashOf(sel: string | null): string {
   if (sel === "reports:") return "reports";
   if (sel === "tasks:") return "tasks";
   if (sel === "asks:") return "asks";
+  if (sel === "files:") return "files";
   if (sel.startsWith("files:")) return `files=${encodeURI(sel.slice(6)).replace(/#/g, "%23")}`;
   if (sel.startsWith("reports:")) return `report=${encodeURIComponent(sel.slice(8))}`;
   if (sel.startsWith("thread:")) {
@@ -424,7 +426,8 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
   const machineRoute = sel?.startsWith("machine:") === true;
   const beforeMachine = useRef<string | null>(null);
   const selectedMachine = machines.find(m => m.id === (machineRoute ? sel!.slice(8) : machineInfo));
-  const [panel, setPanel] = useState<SidebarPanel>(storedPanel);
+  // 보기 권한에는 파일 화면이 없다
+  const [panel, setPanel] = useState<SidebarPanel>(() => { const last = storedPanel(); return last === "files" && role === "reader" ? "work" : last; });
   const [collapsed, setCollapsed] = useState(storedCollapsed);
   useEffect(() => storeSidebar(panel, collapsed), [panel, collapsed]);
   const panelRef = useRef(panel);
@@ -1043,7 +1046,14 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
   // 옛 아이디어 주소(`#idea=n-NNNN`, 알림·글 링크): 아이디어는 지웠다(t-1959). n-ID 링크 표가 오면 옮긴 기획 문서로, 표에 없으면
   // 처음 화면으로 바꾼다
   const ideaRoute = sel?.startsWith("idea:") === true;
-  const ideaLinks = useIdeaLinks(up);
+  // 보기 권한에는 파일 화면이 없다: 옛 번호는 글자로 두고, 주소로 들어오면 처음 화면이다
+  const canFiles = role !== "reader";
+  const ideaLinks = useIdeaLinks(up && canFiles);
+  useEffect(() => {
+    if (canFiles || !/^(?:files|design|idea):/.test(sel ?? "")) return;
+    goHash(hashOf(null), true);
+    setSel(null);
+  }, [canFiles, sel]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!ideaRoute || ideaLinks === null) return;
     const doc = ideaLinks.get(sel!.slice("idea:".length));
@@ -1052,7 +1062,7 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
     setSel(next);
   }, [ideaRoute, sel, ideaLinks]); // eslint-disable-line react-hooks/exhaustive-deps
   // 파일 화면(t-3706): 사이드바 「파일」 트리가 고르고 본문은 파일 하나다(`files:<자리>/<경로>`). 한 번 연 뒤에는 숨긴 채 그려 둔다
-  const filesShown = sel?.startsWith("files:") === true;
+  const filesShown = canFiles && sel?.startsWith("files:") === true;
   const [filesOpened, setFilesOpened] = useState(filesShown);
   useEffect(() => { if (filesShown) setFilesOpened(true); }, [filesShown]);
   const automationShown = sel?.startsWith("automation:") === true;
@@ -1384,11 +1394,11 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
   const askThreads = allThreads.filter(inSidebar);
   const chatPanes = new Set(allThreads.flatMap((t) => (chatOnly(t) && t.pane ? [t.pane] : [])));
   const sidebarPanes = chatPanes.size === 0 ? panes : panes.filter((p) => !chatPanes.has(p.id));
-  const files = useFiles({ up: up && role !== "reader", wanted: panel === "files" || filesShown, target: filesShown ? sel!.slice("files:".length) : null });
-  const designIds = useDesignIds(up);
+  const files = useFiles({ up: up && canFiles, wanted: panel === "files" || filesShown, target: filesShown ? sel!.slice("files:".length) : null });
+  const designIds = useDesignIds(up && canFiles);
   // 옛 기획서 주소(`#design=<저장소>/<경로>`, `#design=k-0012`)는 파일 화면의 그 문서로 바꾼다. 모르는 번호면 처음 화면이다
   useEffect(() => {
-    if (!sel?.startsWith("design:")) return;
+    if (!canFiles || !sel?.startsWith("design:")) return;
     const old = sel.slice("design:".length);
     const numbered = old.startsWith("k-");
     if (numbered && designIds === null) return;
@@ -1770,7 +1780,7 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
           automationSelected={automationShown && automationOpen?.name ? `${automationOpen.project}/${automationOpen.name}` : null}
           onAsks={() => showPanel("asks")}
           files={<FilesPanel files={files} threads={shownThreads} visible={wideScreen ? sidebarShown && !settingsOpen : drawerOpen}
-            onGo={(target, file) => { goSel(`files:${target}`); if (file) setDrawerOpen(false); }}
+            onGo={(target, file) => { goSel(`files:${target}`); if (!file && !wideScreen) setDrawerOpen(true); }}
             onDeleted={(thread, path) => { setDrawerOpen(false); openThreadDiff(thread, path); }} />}
           workspaces={<WorkspaceList state={workspaceData} selected={workspaceData.data?.workspace_id ?? null} onSelect={(id) => { goSel(workspaceRoute(workspaceShown ? sel : null, { ws: id, run: null })); setDrawerOpen(false); }} />}
           asks={
@@ -1912,7 +1922,7 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
             }}
           />
         )}
-        {filesOpened && canControl && (
+        {filesOpened && canFiles && (
           <FilesView shown={filesShown} files={files} threads={allThreads} receivers={fileReceivers} onGo={(target) => goSel(`files:${target}`)} onDiff={openThreadDiff} />
         )}
         {automationAt !== null && (

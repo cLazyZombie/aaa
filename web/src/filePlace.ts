@@ -1,5 +1,6 @@
 // 파일 화면(t-3706)의 주소 규칙: `main/<저장소>/<경로>`, `thread/<번호>/<경로>`, `project/<경로>`. 경로 끝에 `:줄`이 붙을 수 있다
 import type { FilePlace } from "./gen/proto";
+import { fileLineTarget } from "./herdr/filePaths.ts";
 
 export const placeKey = (p: FilePlace): string => (p.at === "main" ? `main/${p.repo}` : p.at === "thread" ? `thread/${p.thread}` : "project");
 export const fileTarget = (p: FilePlace, path = ""): string => (path ? `${placeKey(p)}/${path}` : placeKey(p));
@@ -14,10 +15,8 @@ export function parseTarget(value: string): { place: FilePlace; path: string } |
   return null;
 }
 
-export const splitLine = (path: string): { path: string; line: number | null } => {
-  const m = /^(.*):(\d+)$/.exec(path);
-  return m ? { path: m[1]!, line: Number(m[2]) } : { path, line: null };
-};
+/** 문서의 링크는 `#L12`, `:12:5`로도 줄을 적는다. 주소에는 `:줄`만 남긴다 */
+export const splitLine = fileLineTarget;
 export const withLine = (path: string, line: number | null): string => (line === null ? path : `${path}:${line}`);
 
 /** 그 파일까지 펼칠 폴더(위에서부터) */
@@ -25,6 +24,9 @@ export function parentDirs(path: string): string[] {
   const parts = path.split("/").slice(0, -1);
   return parts.map((_, i) => parts.slice(0, i + 1).join("/"));
 }
+
+/** 저장소 기준 경로를 고른 폴더 기준으로. 그 폴더 밖이면 null(`prefix`는 저장소 안의 자리, `web/`) */
+export const insidePlace = (path: string, prefix: string): string | null => (path.startsWith(prefix) ? path.slice(prefix.length) : null);
 
 /** 다른 대화에 넘길 글: 같은 thread면 경로만, 아니면 어디의 파일인지 앞에 붙인다 */
 export function handoffText(place: FilePlace, address: string, thread: string | null): string {

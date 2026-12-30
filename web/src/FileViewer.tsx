@@ -60,7 +60,7 @@ export type FileSource = { pane: string } | { project: string; thread: string } 
 /** 내용을 보이지 않는 까닭: 비밀값 파일, 고른 폴더 밖을 가리키는 링크, 글·그림이 아닌 파일(파일 화면) */
 type Shut = "secret" | "outside" | "binary";
 /** 찾은 파일과 그 읽기 경로, 또는 같은 이름의 후보들 */
-type Found = { info: FileInfo; url: string | null; shut?: Shut } | { candidates: string[] };
+type Found = { info: FileInfo; url: string | null; shut?: Shut; commit?: string } | { candidates: string[] };
 /** 결과물 목록: 보기 경로 맨 위와 상대 경로별 파일 */
 type Library = { base: string; files: Map<string, LibraryFile> };
 
@@ -177,7 +177,8 @@ export type ViewerParts = {
   lines: number | null;
   modes: ReactNode; notes: string[]; body: ReactNode; virtual: boolean;
 };
-export type ViewerEmbed = { draw: (parts: ViewerParts) => ReactNode; /** 줄 번호를 눌렀다 */ onLine: (line: number) => void; /** 긴 줄을 늘 접는다(좁은 화면) */ wrap?: boolean };
+export type ViewerEmbed = { draw: (parts: ViewerParts) => ReactNode; /** 줄 번호를 눌렀다 */ onLine: (line: number) => void; /** 긴 줄을 늘 접는다(좁은 화면) */ wrap?: boolean;
+  /** 트리가 읽은 main의 판. 이보다 앞서 읽은 다른 판이면 다시 읽는다 */ commit?: string | null; /** 이 파일을 읽은 판 */ onCommit?: (commit: string) => void };
 
 /** 누른 자리가 줄 번호면 그 줄(번호는 `.hl-line::before`라 자리로 가른다) */
 function pressedLine(e: React.MouseEvent): number | null {
@@ -224,7 +225,7 @@ export function FileViewer({ path: asked, source: from, place, onClose, onOpen: 
         if (r.kind !== "files_open") throw new Error("files_open");
         const shut = r.file.secret ? "secret" : r.file.outside ? "outside" : undefined;
         // 문서 안 상대 링크는 자리 맨 위를 `/`로 두고 푼다(머신의 실제 경로는 쓰지 않는다)
-        return { info: { ...r.file.info, path: `/${rel}` }, url: r.url, ...(shut ? { shut } : {}) };
+        return { info: { ...r.file.info, path: `/${rel}` }, url: r.url, ...(shut ? { shut } : {}), ...(r.file.commit ? { commit: r.file.commit } : {}) };
       }
       if (viewBase !== null) return viewFile(viewBase, path);
       library.current ??= call({ op: "thread_library", project: project ?? "", thread: thread ?? "" }).then((r) => {
@@ -268,7 +269,12 @@ export function FileViewer({ path: asked, source: from, place, onClose, onOpen: 
   useEffect(() => closeLightbox(), [path, closeLightbox]);
   useEffect(() => setSource(target.line !== null), [path, target.line]);
 
+  const treeCommit = embed?.commit ?? null;
+  const onCommit = embed?.onCommit;
+  const readAt = useRef<{ tree: string | null; commit: string | null }>({ tree: null, commit: null });
+  const [again, setAgain] = useState(0);
   useEffect(() => {
+    readAt.current = { tree: treeCommit, commit: null };
     setInfo(null);
     setUrl(null);
     setCandidates(null);
@@ -293,6 +299,10 @@ export function FileViewer({ path: asked, source: from, place, onClose, onOpen: 
         if ("candidates" in r) {
           setCandidates(r.candidates);
           return;
+        }
+        if (r.commit) {
+          readAt.current.commit = r.commit;
+          onCommit?.(r.commit);
         }
         setInfo(r.info);
         setUrl(r.url);
@@ -344,7 +354,11 @@ export function FileViewer({ path: asked, source: from, place, onClose, onOpen: 
       clearTimeout(deadline);
       abort.abort();
     };
-  }, [image, locate, pane, target.path]);
+  }, [image, locate, pane, target.path, again]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 위 읽기보다 뒤에 둔다: 처음 그릴 때는 방금 적은 판과 견준다
+  useEffect(() => {
+    if (treeCommit !== null && readAt.current.tree !== treeCommit && readAt.current.commit !== treeCommit) setAgain((n) => n + 1);
+  }, [treeCommit]);
 
   const embedded = embed !== undefined;
   useLayoutEffect(() => {
@@ -367,16 +381,25 @@ export function FileViewer({ path: asked, source: from, place, onClose, onOpen: 
   const documentPath = info?.path ?? null;
   const toAnchor = useCallback((hash: string) => scrollToHeading(scroller.current, hash), []);
   const onOpenRef = useRef(onOpen);
+  const documentRef = useRef(documentPath);
   useLayoutEffect(() => {
+    documentRef.current = documentPath;
     onOpenRef.current = onOpen;
   });
   const openLink = useCallback((href: string) => {
     if (documentPath === null) return;
     // 결과물 문서의 링크는 주소라 `%20`을 푼다. pane 파일은 디스크 경로 그대로다
     let target = href;
-    if (isLibrary) try { target = decodeURIComponent(href); } catch { /* 깨진 %는 글자 그대로 찾는다 */ }
-    onOpenRef.current(resolveFromDocument(documentPath, target));
-  }, [documentPath, isLibrary]);
+    if (isLibrary || browse !== null) try { target = decodeURIComponent(href); } catch { /* 깨진 %는 글자 그대로 찾는다 */ }
+    const near = resolveFromDocument(documentPath, target);
+    if (browse === null || /^[./~]/.test(target)) return onOpenRef.current(near);
+    // 저장소 문서는 맨 위 기준으로도 적는다(`docs/b.md`): 문서 폴더에 없고 맨 위에 있을 때만 그 파일이다
+    const read = (path: string) => locate(fileLineTarget(path).path).then(() => true, (e: unknown) => !(e instanceof ApiError && e.body.code === "not_found"));
+    const from = documentPath;
+    void read(near).then(async (here) => here || !(await read(`/${target}`))).then((here) => {
+      if (documentRef.current === from) onOpenRef.current(here ? near : `/${target}`);
+    });
+  }, [documentPath, isLibrary, browse, locate]);
   // Markdown의 그림도 파일처럼 이 pane의 파일 보기로 읽는다(허용 폴더 안만). 읽기 경로는 그림마다 받는다
   const imagePreview = useCallback((src: string) => {
     if (documentPath === null) return Promise.resolve(null);

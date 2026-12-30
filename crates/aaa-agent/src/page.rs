@@ -85,7 +85,10 @@ fn page_file(reference: &str, folder: &Path, roots: &Roots) -> Option<PathBuf> {
     if inside.as_os_str().is_empty() || inside.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.')) {
         return None;
     }
+    // 직접 열 수 없는 비밀값 파일은 페이지에 넣지도 않는다
     (roots.allows(&file)
+        && !crate::files::secret(&target)
+        && !crate::files::secret(&file)
         && std::fs::metadata(&file)
             .inspect_err(|error| aaa_common::diagnostic::observe(error, "선택 자료를 읽지 못해 기존 fallback을 쓴다"))
             .ok()?
@@ -337,6 +340,7 @@ mod tests {
         std::fs::write(site.join(".env"), "KEY=1").unwrap();
         std::fs::write(site.join(".hidden/pic.png"), [9]).unwrap();
         std::fs::write(site.join("notes.txt"), "글").unwrap();
+        std::fs::write(site.join("credentials.js"), "k=1").unwrap();
         std::fs::write(base.join("up.png"), [7]).unwrap();
         let roots = Roots::new([base.clone()]);
         (base.canonicalize().unwrap(), site.canonicalize().unwrap(), roots)
@@ -394,6 +398,8 @@ mod tests {
             r#"<img src="nope.png">"#,
             r#"<img src="%E0%A4.png">"#,
             r#"<img src="notes.txt">"#,
+            // 종류는 맞지만 비밀값 파일의 이름이다
+            r#"<script src="credentials.js"></script>"#,
         ] {
             assert_eq!(page(kept), kept);
         }

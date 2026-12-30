@@ -76,6 +76,10 @@ pub struct BrowseListing {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub committed_ms: Option<u64>,
+    /// 디스크 폴더의 맨 위 단계에만: 이 폴더가 git 저장소의 아래 폴더면 저장소 기준 경로(`web/`). thread diff의 경로가 저장소 기준이다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub prefix: Option<String>,
 }
 
 /// 연 파일. `secret`·`outside`면 크기와 이름뿐이고 읽기 경로가 없다

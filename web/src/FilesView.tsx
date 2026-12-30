@@ -54,6 +54,8 @@ export function FilesView({ shown, files, threads, receivers, onGo, onDiff }: {
   const name = parts.at(-1)!;
   const mark = files.marks.get(path);
   const address = withLine(path, line);
+  // diff의 경로는 저장소 기준이다
+  const showDiff = () => { if (place.at === "thread") onDiff(place.thread, files.prefix + path); };
   const setLine = (next: number | null) => onGo(fileTarget(place, withLine(path, next)));
   const where = place.at === "main" ? [`${place.repo} main`, files.commit?.slice(0, 7)] : place.at === "project" ? ["project 폴더"] : [threads.find((t) => t.id === place.thread)?.title ?? place.thread];
   const openSend = (el: HTMLElement) => setMenu((m) => (m?.kind === "send" ? null : { el, kind: "send" }));
@@ -61,7 +63,7 @@ export function FilesView({ shown, files, threads, receivers, onGo, onDiff }: {
   const draw = ({ info, shut, lines, modes, url, notes, body, virtual }: ViewerParts) => {
     const facts = [lines === null ? null : `${lines.toLocaleString("ko")}줄`, info ? formatBytes(info.size) : null, ...where, info && info.modified_ms > 0 && place.at !== "main" ? `${ago(info.modified_ms, Date.now())} 고침` : null].filter(Boolean);
     const more: RowMenuItem[] = url === null ? [] : [
-      ...(narrow && mark && place.at === "thread" ? [{ id: "diff", label: "diff", icon: FileDiff, run: () => onDiff(place.thread, path) }] : []),
+      ...(narrow && mark && place.at === "thread" ? [{ id: "diff", label: "diff", icon: FileDiff, run: showDiff }] : []),
       { id: "tab", label: "새 탭에서 열기", icon: ExternalLink, run: () => { window.open(url, "_blank", "noopener"); } },
       { id: "down", label: "내려받기", icon: Download, run: () => { const a = document.createElement("a"); a.href = `${url}?download=1`; a.download = name; a.click(); } },
     ];
@@ -76,7 +78,7 @@ export function FilesView({ shown, files, threads, receivers, onGo, onDiff }: {
             {mark && <span className={`files-git is-${mark}`}>{mark}</span>}
           </div>
           {!narrow && modes}
-          {mark && place.at === "thread" && !narrow && <button type="button" className="btn files-act" data-testid="files-diff" onClick={() => onDiff(place.thread, path)}><FileDiff aria-hidden="true" />diff</button>}
+          {mark && place.at === "thread" && !narrow && <button type="button" className="btn files-act" data-testid="files-diff" onClick={showDiff}><FileDiff aria-hidden="true" />diff</button>}
           <CopyAddress text={address} label="주소" />
           {receivers.length > 0 && (
             <button type="button" className={`btn files-act${menu?.kind === "send" ? " is-on" : ""}`} aria-label="넘기기" aria-haspopup="menu" aria-expanded={menu?.kind === "send"} data-testid="files-send" onClick={(e) => openSend(e.currentTarget)}>
@@ -109,7 +111,8 @@ export function FilesView({ shown, files, threads, receivers, onGo, onDiff }: {
     );
   };
   return (
-    <FileViewer key={`${files.key}\n${files.rev}`} path={at.path} source={{ place }} place={{ raw, onRaw: setRaw, onBack: close }} onClose={close}
-      onOpen={(next) => onGo(fileTarget(place, next.replace(/^\/+/, "")))} embed={{ draw, onLine: setLine, wrap: narrow }} />
+    <FileViewer key={`${files.key}\n${files.rev}`} path={address} source={{ place }} place={{ raw, onRaw: setRaw, onBack: close }} onClose={close}
+      onOpen={(next) => { const to = splitLine(next.replace(/^\/+/, "")); onGo(fileTarget(place, withLine(to.path, to.line))); }}
+      embed={{ draw, onLine: setLine, wrap: narrow, commit: files.commit, onCommit: files.onCommit }} />
   );
 }
