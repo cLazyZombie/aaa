@@ -393,7 +393,8 @@ pub const AGENT_LINK: Version = Version { major: 1, minor: 11 };
 //        progress_since_ms)을 뺐다. 옛 쪽은 없는 칸을 빈 값으로 읽고, 옛 agent가 보내는 진행 보고는 host가 버린다(agent link는 그대로).
 // 1.217: 예약의 한도 무시 시작과 미완료 선행 확인(thread_start.confirm_after).
 // 1.218: 파일 화면 `files_places`·`files_dir`·`files_find`·`files_open`(t-3706). 옛 host는 모르는 요청으로 거절한다.
-pub const FRONT_API: Version = Version { major: 1, minor: 218 };
+// 1.219: 규칙 미리 보기 rules_check (t-3717). 옛 host는 모르는 요청으로 거절한다.
+pub const FRONT_API: Version = Version { major: 1, minor: 219 };
 /// agent ↔ session host(내부). 세션이 몇 주 이어질 수 있으므로 이전 session host와 호환해야 한다.
 /// 1.1: `SessionRequest::Detect`(harness 상태 감지 입력). agent는 1.0 session host에 보내지 않고 `Screen`을 쓴다.
 /// 1.2: `SessionRequest::Colors`(색 질의에 답할 화면 색, plan §8.187). agent는 1.1 이하 session host에 보내지 않는다.

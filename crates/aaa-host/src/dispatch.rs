@@ -729,6 +729,11 @@ impl Host {
             FrontRequest::ThreadNext { project, thread, line, add } => {
                 self.thread_next(&project, &thread, line, add, actor).await
             }
+            FrontRequest::RulesCheck { project, task, cursor } => {
+                let check = self.rules_check(&project, task.as_deref())?;
+                let (json, next) = crate::front::json_page(&check, cursor.as_deref(), "규칙 검사")?;
+                Ok(FrontResponse::JsonPage { json, next })
+            }
             FrontRequest::Context { project, peek, page } => {
                 let mark_seen = !peek && self.inbox_seen_by(&project, actor);
                 let mut context = self.context(&project, page.is_some() || !mark_seen).await?;

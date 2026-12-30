@@ -1842,7 +1842,7 @@ omit_task?: boolean, } | { "op": "thread_adopt", project?: string, pane: string,
 /**
  * 할 일. 비면 「하던 일을 이어 하되 이제 이 프로젝트 thread다」
  */
-task: string, } | { "op": "thread_next", project?: string, thread: string, line: number | null, add: string | null, } | { "op": "thread_followup", project?: string, thread: string, id: string, task: string | null, reason: string | null, } | { "op": "context", project?: string, peek: boolean, page?: JsonPageQuery, } | { "op": "assignable", project?: string, check: string | null, } | { "op": "tasks", project?: string, page?: JsonPageQuery, } | { "op": "task_queue", project?: string, action: QueueOp,
+task: string, } | { "op": "thread_next", project?: string, thread: string, line: number | null, add: string | null, } | { "op": "thread_followup", project?: string, thread: string, id: string, task: string | null, reason: string | null, } | { "op": "rules_check", project?: string, task: string | null, cursor: string | null, } | { "op": "context", project?: string, peek: boolean, page?: JsonPageQuery, } | { "op": "assignable", project?: string, check: string | null, } | { "op": "tasks", project?: string, page?: JsonPageQuery, } | { "op": "task_queue", project?: string, action: QueueOp,
 /**
  * 목록을 같은 판의 JSON 페이지로 받는다. 예약 변경에는 쓰지 않는다.
  */

@@ -388,7 +388,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
             "`aaa decision`은 없어졌다. 뒤 thread가 알아야 할 결정은 coordinator가 프로젝트 memory(MEMORY.md 색인과 \
              memory/ 파일)에 적는다. thread에서는 aaa rules로 해당 규칙을 읽는다"
         ),
-        Cmd::Rules { name, path } => rules::run(json, name.as_deref(), path.as_deref()),
+        Cmd::Rules { name, path, task } => {
+            if name.as_deref() == Some("check") {
+                rules::check(json, project_or_here(None)?, task)
+            } else {
+                anyhow::ensure!(task.is_none(), "--task는 rules check에서만 쓴다");
+                rules::run(json, name.as_deref(), path.as_deref())
+            }
+        }
         Cmd::Guide { topic, all } => guide(json, topic.as_deref(), all),
         Cmd::Context { project, peek } => {
             let project = project_or_here(project)?;

@@ -8833,3 +8833,9 @@ rc·no2-engine·pt의 검증 셸은 동일한 `scripts/workspace_record.py`로 �
 - **섞인 판.** `attach_video.v1`이 없는 agent에는 영상만 보내기 전에 거절한다. 새 agent와 옛 host는 그대로 된다.
 - **계약.** FRONT_API·AGENT_LINK 판은 그대로다. HTTP 길 `/api/v1/videos`를 더했다.
 - **검증.** [사용자 영상 올리기 측정·검증](testing-user-video-t-3539.md).
+
+### 8.580 시작 규칙을 저장한 자리에서 확인한다(12-30, t-3717)
+
+- FRONT_API 1.219의 읽기 요청 `rules_check`는 프로젝트와 선택한 할 일 ID, 페이지 커서를 받는다. 이전 호스트는 모르는 요청으로 거절한다. `JsonPage`로 파일명과 판정만 보내고 원문은 보내지 않는다.
+- 새 작업과 같은 선별 함수로 저장소별 아홉 단계와 저장소 없는 작업을 검사한다. 할 일은 기존 표시 ID만 조회한다. 작업·할 일 식별자·시작 사본·알림을 만들지 않는다. 현재 실행의 고정 사본은 기존 `aaa rules`로 읽는다.
+- [사용법](usage.md#프로젝트-memory) · [검증](testing-brief-rules-t-3717.md)

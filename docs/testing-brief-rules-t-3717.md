@@ -12,3 +12,9 @@
 원격 시험의 첫 작성 때 호스트 상태 경로 한 단계를 빠뜨렸다. 실험실의 실제 저장 경로와 두 사본, 해시, 안내 수신 표지를 확인해 시험의 조회 위치를 바로잡았다. 판별식이나 시한은 완화하지 않았다. 시험은 셸 fixture의 보고·안내 전달·pane 종료 사건을 기다린다. 실제 모델의 규칙 이해와 유료 호출은 이 계약의 범위 밖이다.
 
 구조는 [herdr의 필요한 명령 조회](https://github.com/herdrdev/herdr/blob/v0.9.5/skills/herdr/SKILL.md)(Apache-2.0), [projects의 시작 안내 조합](https://github.com/eliasstravik/shepherdr/blob/v0.2.35/src/thread.rs#L363-L436)(MIT), [web-ui의 명령 색인](https://github.com/ovis-sh/ovis/blob/aa624cb56f550f9a7dd8bf4d59ed99ffc3921741/server/commands.ts#L46-L78)(MIT)을 참고했다. 외부 소스를 추가하지 않았다.
+
+## 전환 전 규칙 검사
+
+- `rules_check_reads_live_files_and_existing_task_without_launching`은 실제 호스트에 저장소와 할 일을 등록한 뒤 현재 파일을 읽는다. 9단계씩 두 벌과 할 일의 경로·메모를 비교한다. 필수 파일, 목록 전용 파일, 선택 파일 넘침과 본문 글자 수, 본문 비공개, 사람이 읽는 출력과 JSON을 확인한다.
+- 같은 호스트에서 머리말 두 개를 잘못 쓰고 필수 파일을 빠뜨린 뒤 세 오류를 함께 확인한다. 실패 종료와 함께 JSON이 남고 할 일 파일·작업 폴더·사본·실패 알림은 변하지 않아야 한다.
+- 단위 시험은 명시적 단계·첫 구절·기본값·최근 후속 지시, 빈 필수 선언을 다룬다. 기본 표는 가짜 할 일을 만들지 않으므로 단계 이름과 같은 경로가 자동으로 선택되지 않는다.

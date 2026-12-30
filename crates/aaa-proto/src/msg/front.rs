@@ -956,6 +956,14 @@ pub enum FrontRequest {
         task: Option<String>,
         reason: Option<String>,
     },
+    /// FRONT_API 1.219. 현재 파일로 새 thread의 규칙 선별을 미리 본다. JsonPage로만 돌려준다.
+    RulesCheck {
+        #[serde(default)]
+        #[ts(optional, as = "Option<String>")]
+        project: String,
+        task: Option<String>,
+        cursor: Option<String>,
+    },
     /// coordinator용 프로젝트 요약. 보인 inbox 항목은 「봤다」가 된다(`peek`이면 그대로).
     Context {
         #[serde(default)]
@@ -2129,6 +2137,7 @@ impl FrontRequest {
             | FrontRequest::ThreadAdopt { project, .. }
             | FrontRequest::ThreadNext { project, .. }
             | FrontRequest::ThreadFollowup { project, .. }
+            | FrontRequest::RulesCheck { project, .. }
             | FrontRequest::Context { project, .. }
             | FrontRequest::Assignable { project, .. }
             | FrontRequest::RecordOpen { project, .. }
@@ -2314,6 +2323,7 @@ impl FrontRequest {
                 | FrontRequest::LibraryUsage
                 | FrontRequest::LibraryPrunePreview { .. }
                 | FrontRequest::ThreadNext { line: None, add: None, .. }
+                | FrontRequest::RulesCheck { .. }
                 | FrontRequest::Context { peek: true, .. }
                 | FrontRequest::Assignable { .. }
                 | FrontRequest::Tasks { .. }

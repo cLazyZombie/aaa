@@ -55,3 +55,61 @@ fn read(dir: &Path, topic: Option<&str>, path: Option<&str>) -> Result<(String, 
     }
     Ok((rev.to_string(), out))
 }
+
+/// check는 세션의 고정 사본이 아닌 호스트 프로젝트의 저장 직후 상태를 읽는다.
+pub(super) fn check(json: bool, project: String, task: Option<String>) -> Result<ExitCode> {
+    use aaa_proto::{FrontRequest, FrontResponse};
+    let mut cursor = None;
+    let mut text = String::new();
+    loop {
+        match super::front_call(FrontRequest::RulesCheck {
+            project: project.clone(),
+            task: task.clone(),
+            cursor: cursor.clone(),
+        })? {
+            Ok(FrontResponse::JsonPage { json: chunk, next }) => {
+                text.push_str(&chunk);
+                let Some(next) = next else { break };
+                ensure!(!chunk.is_empty() && cursor.as_ref() != Some(&next), "규칙 검사 페이지가 나아가지 않았다");
+                cursor = Some(next);
+            }
+            Err(e) => return super::front_print(json, Err(e)),
+            _ => anyhow::bail!("규칙 검사 응답 형식 오류"),
+        }
+    }
+    let check: aaa_host::RulesCheck = serde_json::from_str(&text)?;
+    if json {
+        println!("{text}");
+    } else {
+        println!("memory 본문 상한 {}자", check.cap);
+        for e in &check.errors {
+            println!("오류 · {e}");
+        }
+        if let (Some(id), Some(reason)) = (&check.task, &check.why) {
+            println!("할 일 {id} · {reason}");
+        }
+        let sizes = |items: &std::collections::BTreeMap<String, usize>| {
+            items.iter().map(|(n, v)| format!("{n}({v}자)")).collect::<Vec<_>>().join(", ")
+        };
+        for r in check.preview.iter().chain(check.rows.iter()) {
+            println!(
+                "{} · {} · 처음 {}자 {}",
+                r.repo.as_deref().unwrap_or("작업 폴더"),
+                r.phase,
+                r.chars,
+                sizes(&r.selected)
+            );
+            for (label, values) in
+                [("목록만", &r.reference), ("단계가 없어 처음에 안 실림", &r.no_phase), ("중복", &r.duplicate)]
+            {
+                if !values.is_empty() {
+                    println!("  {label} · {}", values.join(", "));
+                }
+            }
+            if !r.overflow.is_empty() {
+                println!("  넘침 · {}", sizes(&r.overflow));
+            }
+        }
+    }
+    Ok(if check.errors.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}

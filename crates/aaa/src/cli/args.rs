@@ -404,7 +404,11 @@ pub(super) enum Cmd {
     },
     /// 현재 thread가 받은 규칙 목록·절차·경로별 규칙을 읽는다
     Rules {
+        /// 절차 이름. check는 프로젝트 규칙 미리 보기
         name: Option<String>,
+        /// check에서 처음 시작할 할 일 ID
+        #[arg(long, requires = "name")]
+        task: Option<String>,
         /// 작업할 저장소 상대 경로
         #[arg(long, conflicts_with = "name")]
         path: Option<String>,

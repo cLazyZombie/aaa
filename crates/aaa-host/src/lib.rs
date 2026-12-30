@@ -36,6 +36,7 @@ pub mod backup;
 mod bgwait;
 mod brief;
 mod brief_rules;
+pub use brief_rules::check::RulesCheck;
 mod brief_text;
 mod browse;
 mod caller;
