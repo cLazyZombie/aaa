@@ -177,22 +177,6 @@ pub(super) fn local_repo_path(arg: &str) -> String {
     std::path::absolute(arg).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| arg.to_string())
 }
 
-/// 기획서 ID(`k-NNNN`)의 저장소·경로: host 원장의 지금 main 트리 목록에서 찾는다(t-1957)
-pub(super) fn design_id_target(project: &str, id: &str) -> Result<(String, String)> {
-    let Some(want) = aaa_proto::canonical_short_id(id, aaa_proto::DESIGN_ID_PREFIX) else {
-        anyhow::bail!("문서 경로를 준다: `aaa plan show <저장소> <경로>` 또는 `aaa plan show k-NNNN`");
-    };
-    match front_call(FrontRequest::DesignIds { project: project.to_string() })? {
-        Ok(FrontResponse::DesignIds { ids }) => {
-            ids.into_iter().find(|i| i.id == want).map(|i| (i.repo, i.path)).ok_or_else(|| {
-                anyhow::anyhow!("지금 기획 트리에 없는 ID다: {want}(`aaa plan list`로 트리를 새로 읽는다)")
-            })
-        }
-        Ok(_) => anyhow::bail!("예상하지 못한 응답"),
-        Err(e) => anyhow::bail!("{}", e.message),
-    }
-}
-
 /// host가 아는 프로젝트(이름, 보관 여부). 프로젝트 인자를 생략한 명령이 한 번 묻는다(plan §8.285)
 pub(super) fn known_projects() -> Result<&'static [(String, bool)]> {
     static KNOWN: std::sync::OnceLock<Vec<(String, bool)>> = std::sync::OnceLock::new();

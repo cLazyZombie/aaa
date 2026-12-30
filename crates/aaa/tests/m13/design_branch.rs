@@ -1,4 +1,4 @@
-//! 기획서 열람과 일반 편집 작업의 경계.
+//! 기획 문서의 편집은 일반 작업 branch에서 하고, CLI에는 검토 페이지와 착지 검사만 있다.
 use super::*;
 
 /// 저장소 기획 폴더 `docs`를 origin main에 올리고 프로젝트 저장소 항목에 `design = "docs"`를 단다. 올리기 전 검사 `check`는
@@ -35,9 +35,7 @@ fn editing_commands_leave_main_for_regular_landing() {
     let w = design_world("tick_secs=3600\n", "[]");
     let head = origin_ref(&w, "refs/heads/main");
     assert!(head.is_some());
-    assert_eq!(w.h.ok(&["plan", "show", "repo", "docs/README.md"])["doc"]["text"], "# 개요\n");
-    assert!(!w.h.ok(&["plan", "log", "repo", "docs/README.md"])["entries"].as_array().unwrap().is_empty());
-    for op in ["new", "save", "attach", "ids", "say", "discard"] {
+    for op in ["new", "save", "attach", "ids", "say", "discard", "list", "show", "log", "links"] {
         assert!(w.h.json(&["plan", op, "repo"]).is_err());
     }
     assert_eq!(origin_ref(&w, "refs/heads/main"), head);

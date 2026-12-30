@@ -883,7 +883,7 @@ auto mode가 켜진 thread에 관해 coordinator가 스스로 정한 일은 `aaa
 /// 기획 편집은 저장소를 지정한 일반 할 일로 맡긴다.
 const PLAN: &str = r#"# 기획서 편집
 
-`aaa plan list`에서 저장소와 문서를 확인한다. 문서·절·기준 판·사용자의 요청을 메모에 담고 저장소를 지정한 일반 할 일과 worktree thread로 맡긴다. 웹에서는 기획서의 「편집 요청」이 할 일과 시작 예약을 만든다. 후속 수정은 같은 thread에 보낸다.
+저장소의 기획 문서를 확인한다. 문서·절·기준 판·사용자의 요청을 메모에 담고 저장소를 지정한 일반 할 일과 worktree thread로 맡긴다. 후속 수정은 같은 thread에 보낸다.
 
 thread는 문서·그림을 자기 branch에 커밋한다. 저장소 루트에서 `aaa plan preview <문서 경로> --base <요청 기준 commit> --output <library 아래 새 폴더>`로 웹 페이지를 만들고 보고에서 그 index.html을 연결한다. 같은 이름으로 다시 수정하면 새 폴더와 새 보고 판을 쓴다.
 
@@ -892,7 +892,7 @@ thread는 문서·그림을 자기 branch에 커밋한다. 저장소 루트에�
 - **기획 문서·그림만 변경**. `aaa verify -- aaa plan check <문서 경로> --base <착지 시작 main SHA> --head <최종 통합 SHA> --command-json <검사 인자 배열>`에 brief의 design_check JSON 배열을 인자 하나로 넘긴다. design_media가 있으면 `--media <설정값>`도 준다. 문서 전용 검사기는 `.json`처럼 저장소가 허용한 문서·그림 범위 밖의 파일이 들어오면 중단한다.
 - **코드와 기획 문서를 함께 변경**. 저장소 안내에 따라 손으로 고친 문서·그림을 골라 `aaa verify -- <저장소 문서 검사 명령과 인자>`로 직접 검사한다. 상대 링크가 가리키는 자료를 확인하고, design_media가 있으면 새 그림이 문서 폴더 아래 지정된 위치에 있는지도 확인한다. 생성물은 저장소 절차로 검증한 뒤 저장소 전체 검증을 실행한다.
 
-이력은 `aaa plan log <저장소> <경로>`, 옛 판은 `aaa plan show <저장소> <경로> --at <commit>`으로 본다. 표지가 없는 문서는 트리의 ID를 작업 branch에서 첫 제목 아래에 붙인다. 옛 아이디어 링크는 `aaa plan links`로 읽는다.
+이력과 옛 판은 저장소의 git으로 본다. 기획서 번호(`k-NNNN`)는 새로 만들지 않는다. 문서에 있는 번호 표지는 그대로 둔다.
 "#;
 
 /// thread가 웹 보고서를 만들 때(brief의 「보고」 절이 가리킨다). 자세한 예시는 aaa 저장소 docs/library.md에 있다.

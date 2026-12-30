@@ -423,8 +423,7 @@ pub(super) enum Cmd {
         #[command(subcommand)]
         cmd: TaskCmd,
     },
-    /// 기획서: 프로젝트 저장소마다 기획 폴더(aaa.toml의 design)의 문서 목록·보기. origin 기본 branch에서 읽는다(웹 「기획」 화면과 같다).
-    /// 수정본은 작업 branch에서 웹 보고서로 발행한다.
+    /// 기획 문서: 작업 branch의 수정본을 검토 페이지로 만들고 착지 때 검사한다. 문서는 저장소와 웹 「파일」에서 읽는다
     Plan {
         #[command(subcommand)]
         cmd: PlanCmd,
@@ -683,29 +682,6 @@ pub(super) enum InboxCmd {
 
 #[derive(Subcommand)]
 pub(super) enum PlanCmd {
-    /// 저장소마다 기획 폴더와 문서(경로·제목)와 기획 대화
-    List,
-    /// 지운 옛 아이디어의 n-ID가 가리키는 기획 문서(줄마다 n-ID와 `<저장소>/<경로>`, 프로젝트 `idea-links.toml`)
-    Links,
-    /// 문서 글. 첫 줄에 저장소·경로·ID·commit·blob(저장의 기준 판), 빈 줄 뒤에 글이다. `aaa plan show k-0012`처럼 기획서 ID로도 연다
-    Show {
-        /// 저장소 이름(경로 끝 폴더 이름), 또는 기획서 ID(`k-NNNN`)
-        repo: String,
-        /// 저장소 기준 문서 경로(기획 폴더 안). 기획서 ID로 열면 주지 않는다
-        path: Option<String>,
-        /// 옛 main 판(commit, `aaa plan log`의 첫 칸)에서 읽는다
-        #[arg(long)]
-        at: Option<String>,
-        /// 옛 기획 branch 주제(t-2002부터 늘 main을 읽는다: 주면 무시하고 알린다)
-        #[arg(long, hide = true)]
-        branch: Option<String>,
-    },
-    /// 문서 이력: main이 실제로 가졌던 판을 새것부터(commit·때·누가·요약)
-    Log {
-        repo: String,
-        /// 저장소 기준 문서·그림 경로(기획 폴더 안)
-        path: String,
-    },
     /// 착지할 최종 통합 worktree에서 저장소 문서 검사와 새 그림 경로를 확인한다
     Check {
         path: String,

@@ -416,25 +416,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Cmd::Plan { cmd } => {
-            let project = project_or_here(None)?;
-            match cmd {
-                PlanCmd::Preview { .. } | PlanCmd::Check { .. } => unreachable!(),
-                PlanCmd::List => front(json, FrontRequest::DesignTree { project, repo: None, cached: false }),
-                PlanCmd::Links => front(json, FrontRequest::IdeaLinks { project }),
-                PlanCmd::Show { repo, path, at, branch } => {
-                    if branch.is_some() {
-                        eprintln!("알림: 기획 branch는 없어졌다(t-2002). main을 읽는다");
-                    }
-                    let (repo, path) = match path {
-                        Some(path) => (repo, path),
-                        None => design_id_target(&project, &repo)?,
-                    };
-                    front(json, FrontRequest::DesignRead { project, repo, path, branch: None, at })
-                }
-                PlanCmd::Log { repo, path } => front(json, FrontRequest::DesignLog { project, repo, path }),
-            }
-        }
         Cmd::Task { cmd: TaskCmd::Queue } => {
             let project = project_or_here(None)?;
             paged_front(json, "예약 대기열", |page| FrontRequest::TaskQueue {
