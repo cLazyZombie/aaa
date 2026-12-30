@@ -36,6 +36,7 @@ pub mod backup;
 mod bgwait;
 mod brief;
 mod brief_text;
+mod browse;
 mod caller;
 mod chat_rest;
 mod chatwatch;

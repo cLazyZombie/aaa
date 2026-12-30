@@ -20,7 +20,7 @@ import { browserClick } from "./reportLinks.ts";
 import { appLinkOf, appRefOf, splitAppRefs } from "./appRef.ts";
 import { AppIdLink, AppRefChip, AppRefContext, type AppRefs } from "./AppRefChip.tsx";
 import { appIdHash, splitAppIds, type AppId } from "./appIds";
-import { ideaLinkId } from "./designModel";
+import { ideaLinkId } from "./appIds.ts";
 import { isVideoPath } from "./reportMedia";
 import { ReportVideo } from "./ReportVideo";
 import { ReportMediaStatus } from "./ReportMediaStatus";

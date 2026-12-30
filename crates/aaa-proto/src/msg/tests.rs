@@ -81,6 +81,16 @@ fn control_classification() {
         FrontRequest::LibraryLink { project: "p".into(), thread: "t-0001".into(), days: None },
         FrontRequest::LibraryLinks { project: None },
         FrontRequest::LibraryLinkRevoke { id: "id".into() },
+        // 파일 화면은 소스를 보이므로 읽기여도 조작 기기만이다
+        FrontRequest::FilesPlaces { project: "p".into() },
+        FrontRequest::FilesDir {
+            project: "p".into(),
+            place: crate::FilePlace::Project,
+            path: String::new(),
+            ignored: false,
+        },
+        FrontRequest::FilesFind { project: "p".into(), place: crate::FilePlace::Project, query: "a".into() },
+        FrontRequest::FilesOpen { project: "p".into(), place: crate::FilePlace::Project, path: "a".into() },
     ] {
         assert!(req.needs_control());
     }

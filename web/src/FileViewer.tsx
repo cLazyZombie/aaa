@@ -9,15 +9,16 @@
 // 안 상대 경로다. 문서 안 링크·그림은 결과물 맨 위를 `/`로 두고 풀어 결과물 밖으로 나가지 않는다(plan §8.168).
 // 대화 글의 보고서 주소(`/v/<cap>/…`, plan §8.300)도 같은 보기 경로라 목록 없이 그 주소의 HEAD(종류·크기)로 연다.
 // md는 꾸민 모습과 원문을 글자 단추로 바꾸고, 문서에서 연 다른 파일은 머리의 돌아가기로 앞 문서·보던 자리로 온다(plan §8.575).
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, Check, Copy, Download, Ellipsis, ExternalLink, TriangleAlert, X } from "lucide-react";
 
 import { ApiError, call } from "./api.ts";
 import { DirectoryBrowser } from "./DirectoryBrowser.tsx";
-import type { FileInfo, LibraryFile } from "./gen/proto.ts";
+import type { FileInfo, FilePlace, LibraryFile } from "./gen/proto.ts";
 import { Markdown, MarkdownAnchorContext, MarkdownImageContext } from "./Markdown.tsx";
 import { isMarkdownPath, scrollToHeading } from "./markdownDoc.ts";
 import { ModeSwitch } from "./ModeSwitch.tsx";
+import { withoutDocId } from "./filePlace.ts";
 import { formatBytes } from "./formatBytes.ts";
 import { CodeLines, useHighlightedLines } from "./HighlightedCode.tsx";
 import { type MarkdownWidth, useMarkdownWidth, useTerminalToggle } from "./settings";
@@ -55,9 +56,11 @@ const MARKDOWN_CLASS: Record<MarkdownWidth, string> = {
  * 파일 보기가 읽는 곳: pane의 파일(허용 폴더 안), thread 결과물, thread 작업 폴더의 파일(보고서 안 링크, plan §8.171),
  * 보기 경로 맨 위(`/v/<cap>/`, 대화의 보고서 주소, plan §8.300), 아직 올리는 대화 첨부 그림
  */
-export type FileSource = { pane: string } | { project: string; thread: string } | { worktree: { project: string; thread: string } } | { view: string } | { image: File };
+export type FileSource = { pane: string } | { project: string; thread: string } | { worktree: { project: string; thread: string } } | { view: string } | { image: File } | { place: FilePlace };
+/** 내용을 보이지 않는 까닭: 비밀값 파일, 고른 폴더 밖을 가리키는 링크, 글·그림이 아닌 파일(파일 화면) */
+type Shut = "secret" | "outside" | "binary";
 /** 찾은 파일과 그 읽기 경로, 또는 같은 이름의 후보들 */
-type Found = { info: FileInfo; url: string | null } | { candidates: string[] };
+type Found = { info: FileInfo; url: string | null; shut?: Shut } | { candidates: string[] };
 /** 결과물 목록: 보기 경로 맨 위와 상대 경로별 파일 */
 type Library = { base: string; files: Map<string, LibraryFile> };
 
@@ -167,8 +170,27 @@ function MoreActions({ href, download, name, text }: { href: string; download: s
 /** 이 보기를 연 자리: 기록 칸에 남은 앞 파일 이름·굴린 자리·절, 문서를 넘겨도 이어지는 md 「원문」 선택(useFileViewer) */
 export type FileViewerPlace = { from?: string; top?: number; anchor?: string; raw: boolean; onRaw: (raw: boolean) => void; onBack: () => void };
 
+/** 창 대신 화면 본문에 놓을 때(파일 화면, t-3706) 머리를 그리는 쪽이 받는 것 */
+export type ViewerParts = {
+  info: FileInfo | null; shut: Shut | null; url: string | null;
+  /** 보이는 글의 줄 수(글로 볼 때만) */
+  lines: number | null;
+  modes: ReactNode; notes: string[]; body: ReactNode; virtual: boolean;
+};
+export type ViewerEmbed = { draw: (parts: ViewerParts) => ReactNode; /** 줄 번호를 눌렀다 */ onLine: (line: number) => void; /** 긴 줄을 늘 접는다(좁은 화면) */ wrap?: boolean };
+
+/** 누른 자리가 줄 번호면 그 줄(번호는 `.hl-line::before`라 자리로 가른다) */
+function pressedLine(e: React.MouseEvent): number | null {
+  const line = e.target instanceof Element ? e.target.closest<HTMLElement>(".hl-line") : null;
+  const code = line?.closest("code");
+  if (!line || !code) return null;
+  // 번호 칸은 code의 왼쪽 안여백이다. 옆으로 굴리면 code와 함께 움직인다
+  const left = code.getBoundingClientRect().left + Number.parseFloat(getComputedStyle(code).paddingLeft);
+  return e.clientX < left ? Number(line.dataset.line) : null;
+}
+
 /** 파일 보기 안에서 고른 다른 파일(Markdown의 링크·경로)은 `onOpen`으로 연다. `top`은 지금 파일의 굴린 자리다 */
-export function FileViewer({ path: asked, source: from, place, onClose, onOpen: openAt }: { path: string; source: FileSource; place: FileViewerPlace; onClose: () => void; onOpen: (path: string, top: number) => void }) {
+export function FileViewer({ path: asked, source: from, place, onClose, onOpen: openAt, embed }: { path: string; source: FileSource; place: FileViewerPlace; onClose: () => void; onOpen: (path: string, top: number) => void; embed?: ViewerEmbed }) {
   const scroller = useRef<HTMLDivElement>(null);
   const onOpen = (path: string) => openAt(path, Math.round(scroller.current?.scrollTop ?? 0));
   const narrow = useMediaQuery("(max-width: 600px)");
@@ -179,6 +201,8 @@ export function FileViewer({ path: asked, source: from, place, onClose, onOpen: 
   const worktree = "worktree" in from ? from.worktree : null;
   const viewBase = "view" in from ? from.view : null;
   const image = "image" in from ? from.image : null;
+  // 자리는 이 보기가 사는 동안 그대로다(부르는 쪽이 key로 가른다). 경로는 자리 맨 위 기준이다
+  const [browse] = useState<FilePlace | null>("place" in from ? from.place : null);
   const isLibrary = project !== null || viewBase !== null;
   // 결과물 목록은 한 번 받는다(보기 경로는 2시간 산다)
   const library = useRef<Promise<Library> | null>(null);
@@ -194,6 +218,14 @@ export function FileViewer({ path: asked, source: from, place, onClose, onOpen: 
         if (r.kind !== "pane_file") throw new Error("thread_file");
         return r.info === null ? { candidates: r.candidates } : { info: r.info, url: r.url };
       }
+      if (browse !== null) {
+        const rel = path.replace(/^\/+/, "");
+        const r = await call({ op: "files_open", place: browse, path: rel });
+        if (r.kind !== "files_open") throw new Error("files_open");
+        const shut = r.file.secret ? "secret" : r.file.outside ? "outside" : undefined;
+        // 문서 안 상대 링크는 자리 맨 위를 `/`로 두고 푼다(머신의 실제 경로는 쓰지 않는다)
+        return { info: { ...r.file.info, path: `/${rel}` }, url: r.url, ...(shut ? { shut } : {}) };
+      }
       if (viewBase !== null) return viewFile(viewBase, path);
       library.current ??= call({ op: "thread_library", project: project ?? "", thread: thread ?? "" }).then((r) => {
         if (r.kind !== "library") throw new Error("thread_library");
@@ -205,19 +237,20 @@ export function FileViewer({ path: asked, source: from, place, onClose, onOpen: 
       if (f === undefined) throw notFound(rel);
       return { info: libraryInfo(f), url: lib.base + encodePath(rel) };
     },
-    [pane, project, thread, worktree?.project, worktree?.thread, viewBase],
+    [pane, project, thread, worktree?.project, worktree?.thread, viewBase, browse],
   );
   // 후보에서 고른 경로. 다른 파일을 열면(asked가 바뀌면) 같은 그림에서 바로 버린다
   const [picked, setPicked] = useState<{ asked: string; path: string } | null>(null);
   const path = picked?.asked === asked ? picked.path : asked;
   const target = useMemo(() => image ? { path: image.name, line: null } : fileLineTarget(path), [image, path]);
-  const wrapCode = useTerminalToggle("wrapCode");
+  const wrapCode = useTerminalToggle("wrapCode") || embed?.wrap === true;
   const markdownWidth = useMarkdownWidth();
   const { resolvedTheme } = useAppearance();
   const [info, setInfo] = useState<FileInfo | null>(null);
   const [url, setUrl] = useState<string | null>(null);
   const [candidates, setCandidates] = useState<string[] | null>(null);
   const [problem, setProblem] = useState<Problem | null>(null);
+  const [shut, setShut] = useState<Shut | null>(null);
   // 폴더 경로였으면 그 폴더(실제 경로): 파일 대신 폴더 목록을 그린다
   const [directory, setDirectory] = useState<string | null>(null);
   const [loaded, setLoaded] = useState<FilePreviewText | null>(null);
@@ -226,7 +259,7 @@ export function FileViewer({ path: asked, source: from, place, onClose, onOpen: 
   const mode = chosen !== path && target.line !== null ? "code" : place.raw ? "code" : "preview";
   // HTML 파일은 페이지로 보이고, 고르면 소스로. 줄 참조면 소스로 연다
   const [source, setSource] = useState(false);
-  const surface = useFocusTrap<HTMLElement>(true);
+  const surface = useFocusTrap<HTMLElement>(embed === undefined);
   useSheetSwipe(surface, onClose);
   // 결과물 페이지(보기 경로)·Markdown의 그림을 누르면 크게(plan §8.353)
   const lightbox = useLightbox();
@@ -240,6 +273,7 @@ export function FileViewer({ path: asked, source: from, place, onClose, onOpen: 
     setUrl(null);
     setCandidates(null);
     setProblem(null);
+    setShut(null);
     setLoaded(null);
     setDirectory(null);
     if (image !== null) {
@@ -262,6 +296,7 @@ export function FileViewer({ path: asked, source: from, place, onClose, onOpen: 
         }
         setInfo(r.info);
         setUrl(r.url);
+        setShut(r.shut ?? null);
         if (r.info.kind !== "text" || r.url === null) return;
         // 글은 정한 만큼만 오간다: 크기와 상관없는 Range와 줄 상한(readBudget: Markdown은 미리보기 예산, 더 큰 소스는 소스 예산).
         // 시한은 요청에 걸고 읽기는 그 남은 시간을 쓴다. 느린 연결이면 그때까지 온 것을 잘린 앞부분으로 보인다(참고 FileViewer)
@@ -311,7 +346,9 @@ export function FileViewer({ path: asked, source: from, place, onClose, onOpen: 
     };
   }, [image, locate, pane, target.path]);
 
+  const embedded = embed !== undefined;
   useLayoutEffect(() => {
+    if (embedded) return;
     // 첫 focus rAF 전이나 터미널 재부착 뒤에도 Escape는 파일 보기 몫이다.
     // xterm의 target 처리보다 먼저 받되, window capture의 상위 창·그림 크게 보기·native dialog는 먼저 둔다.
     const onKey = (event: KeyboardEvent): void => {
@@ -323,7 +360,7 @@ export function FileViewer({ path: asked, source: from, place, onClose, onOpen: 
     };
     document.addEventListener("keydown", onKey, true);
     return () => document.removeEventListener("keydown", onKey, true);
-  }, [onClose, surface, lightbox.shown]);
+  }, [onClose, surface, lightbox.shown, embedded]);
 
   // Markdown의 링크는 그 문서가 있는 폴더 기준이다(참고 TextFileView openLink). 앱은 다시 그릴 때마다 새 onOpen을 주므로
   // ref로 읽어, 문맥 값은 파일이 바뀔 때만 바뀌고 memo한 Markdown은 그대로 둔다
@@ -413,7 +450,13 @@ export function FileViewer({ path: asked, source: from, place, onClose, onOpen: 
   // 표시한 줄을 가운데로. worker의 색은 자리를 바꾸지 않으니 줄·보기·글이 바뀔 때만 굴린다(참고 TextFileView). 가상화한 줄은
   // VirtualSource가 제 줄에 맞춰 굴린다
   useLayoutEffect(() => {
-    if (virtual === null && marked !== null) sourceRef.current?.querySelector(".hl-line.is-marked")?.scrollIntoView({ block: "center", inline: "nearest" });
+    if (virtual !== null || marked === null) return;
+    const line = sourceRef.current?.querySelector(".hl-line.is-marked");
+    // 본문에서 줄 번호를 눌러 고른 줄은 이미 보인다: 화면을 옮기지 않는다
+    const view = embedded ? scroller.current?.getBoundingClientRect() : undefined;
+    const at = line?.getBoundingClientRect();
+    if (view && at && at.top >= view.top && at.bottom <= view.bottom) return;
+    line?.scrollIntoView({ block: "center", inline: "nearest" });
   }, [path, view, source, virtual, marked, loaded]);
 
   // 처음 자리: 돌아온 문서는 보던 자리, 절을 가리킨 링크는 그 제목. 그림이 늦게 자라면 사람이 굴리기 전까지 다시 맞춘다
@@ -529,6 +572,8 @@ export function FileViewer({ path: asked, source: from, place, onClose, onOpen: 
               className={virtual !== null && view === "code" ? "file-viewer-content file-viewer-content-virtual" : "file-viewer-content"}
               data-testid={view === "markdown" ? "file-viewer-markdown" : "file-viewer-code"}
               onClick={(e) => {
+                const line = embed && view === "code" ? pressedLine(e) : null;
+                if (line !== null) return embed!.onLine(line);
                 const got = view === "markdown" ? markdownImages(e.currentTarget, e.target) : null;
                 if (!got) return;
                 e.preventDefault();
@@ -539,7 +584,7 @@ export function FileViewer({ path: asked, source: from, place, onClose, onOpen: 
                 <OpenFileContext.Provider value={openLink}>
                   <MarkdownImageContext.Provider value={imagePreview}>
                     <MarkdownAnchorContext.Provider value={toAnchor}>
-                      <Markdown className={MARKDOWN_CLASS[markdownWidth]}>{loaded.text}</Markdown>
+                      <Markdown className={MARKDOWN_CLASS[markdownWidth]}>{withoutDocId(loaded.text)}</Markdown>
                     </MarkdownAnchorContext.Provider>
                   </MarkdownImageContext.Provider>
                 </OpenFileContext.Provider>
@@ -547,7 +592,7 @@ export function FileViewer({ path: asked, source: from, place, onClose, onOpen: 
                 <CodeLines ref={sourceRef} className="file-viewer-text" lines={code.lines} open={null} lineNumbers wrap={wrapCode} markedLine={marked} />
               ) : (
                 <Suspense fallback={<p className="file-viewer-note">여는 중…</p>}>
-                  <VirtualSource name={info.path} text={virtual.text} colored={virtual.colored} wrap={wrapCode} theme={resolvedTheme} markedLine={marked} />
+                  <VirtualSource name={info.path} text={virtual.text} colored={virtual.colored} wrap={wrapCode} theme={resolvedTheme} markedLine={marked} onLineNumber={embed?.onLine} />
                 </Suspense>
               )}
             </div>
@@ -564,6 +609,24 @@ export function FileViewer({ path: asked, source: from, place, onClose, onOpen: 
 
   // 가상화한 소스는 보기를 채운다: 그 줄은 굴려 보는 창이라, 몸은 글을 따라 자라지 않고 정한 높이를 scroll root에 준다
   const virtualBody = virtual !== null && view === "code";
+  const modes = (docShape || htmlPage) && (
+    <ModeSwitch raw={docShape ? mode === "code" : source} rich={docShape ? undefined : "페이지"}
+      onRaw={(raw) => {
+        if (!docShape) return setSource(raw);
+        setChosen(path);
+        place.onRaw(raw);
+      }} />
+  );
+  if (embed)
+    return (
+      <>
+        {embed.draw({
+          info, shut: shut ?? (info?.kind === "binary" ? "binary" : null), url: url === null ? null : tabUrl(url), lines: codeShown ? sourceLines - (sourceText.endsWith("\n") ? 1 : 0) : null, modes: shut ? null : modes, notes, virtual: virtualBody,
+          body: <div ref={scroller} className={virtualBody ? "file-viewer-body file-viewer-body-virtual" : "file-viewer-body"}>{body}</div>,
+        })}
+        {lightbox.node}
+      </>
+    );
   return (
     <div className="modal-scrim file-viewer-scrim" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
       <section className={`modal file-viewer${virtualBody ? " file-viewer-virtual" : docShape ? " file-viewer-doc" : ""}`} role="dialog" aria-modal="true" aria-label={info?.name ?? path} ref={surface} tabIndex={-1} data-testid="file-viewer">
@@ -606,14 +669,7 @@ export function FileViewer({ path: asked, source: from, place, onClose, onOpen: 
           </div>
           <div className="file-viewer-actions">
             {/* HTML의 페이지·소스도 Markdown과 같은 머리 토글이다(참고 t3code FilePreviewPanel의 rendered/source 토글, plan §8.302) */}
-            {(docShape || htmlPage) && (
-              <ModeSwitch raw={docShape ? mode === "code" : source} rich={docShape ? undefined : "페이지"}
-                onRaw={(raw) => {
-                  if (!docShape) return setSource(raw);
-                  setChosen(path);
-                  place.onRaw(raw);
-                }} />
-            )}
+            {modes}
             {/* host 확인 전의 로컬 blob은 img 안에서만 연다. */}
             {url === null && docShape ? <div className="file-viewer-group">{SPACER}{!narrow && <>{SPACER}{SPACER}</>}</div> : url !== null && image === null && narrow && (markdown || htmlPage) ? (
               <MoreActions href={tabUrl(url)} download={`${url}?download=1`} name={info?.name ?? ""} text={loaded !== null && !loaded.truncated ? loaded.text : null} />

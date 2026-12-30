@@ -78,8 +78,11 @@ import { normalizeAppTarget, uniqueAppTargets, type AppId } from "./appIds";
 import { AppRefChip, AppRefContext, type AppRefLook, type AppRefs, type ChipAsk } from "./AppRefChip";
 import { AsksPanel, AsksView, useAskSelection, useAsksData } from "./AsksView";
 import { AutomationView, automationTarget } from "./AutomationView";
-import { DesignPanel, useDesign, useDesignIds, useIdeaLinks } from "./DesignPanel";
-import { DesignView } from "./DesignView";
+import { useDesignIds, useIdeaLinks } from "./docLinks";
+import { fromDesign } from "./filePlace";
+import { FilesPanel } from "./FilesPanel";
+import { FilesView, type Receiver } from "./FilesView";
+import { useFiles } from "./useFiles";
 import { useAutomations } from "./automationData";
 import { openAsks, answerIndex, questionIds, doneOf, questionKey, questionRefLook } from "./asksModel";
 import { isSheetRewind } from "./herdr/sheetHistory.ts";
@@ -315,7 +318,7 @@ function selectedFromHash(): string | null {
   if (location.hash === "#asks") return "asks:";
   const r = /^#report=(.+)$/.exec(location.hash);
   if (r) return `reports:${decodeURIComponent(r[1])}`;
-  const m = /^#(pane|thread|task|question|ask|automation|workspace|machine|idea|design)=(.+)$/.exec(location.hash);
+  const m = /^#(pane|thread|task|question|ask|automation|workspace|machine|idea|design|files)=(.+)$/.exec(location.hash);
   if (!m) return null;
   const prefixes: Record<string, string> = { thread: "t", task: "d", question: "qt", automation: "a", idea: "n", design: "k" };
   return `${m[1]}:${normalizeAppTarget(decodeURIComponent(m[2]), prefixes[m[1]!] ?? "")}`;
@@ -329,6 +332,7 @@ function hashOf(sel: string | null): string {
   if (sel === "reports:") return "reports";
   if (sel === "tasks:") return "tasks";
   if (sel === "asks:") return "asks";
+  if (sel.startsWith("files:")) return `files=${encodeURI(sel.slice(6)).replace(/#/g, "%23")}`;
   if (sel.startsWith("reports:")) return `report=${encodeURIComponent(sel.slice(8))}`;
   if (sel.startsWith("thread:")) {
     const key = sel.slice("thread:".length);
@@ -1043,16 +1047,14 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
   useEffect(() => {
     if (!ideaRoute || ideaLinks === null) return;
     const doc = ideaLinks.get(sel!.slice("idea:".length));
-    const next = doc ? `design:${doc}` : null;
+    const next = doc ? `files:${fromDesign(doc)}` : null;
     goHash(hashOf(next), true);
     setSel(next);
   }, [ideaRoute, sel, ideaLinks]); // eslint-disable-line react-hooks/exhaustive-deps
-  // 기획 화면(t-1894): 사이드바 「기획」 트리가 고르고 본문은 문서 하나다(`design:<저장소>/<경로>`). 한 번 연 뒤에는 숨긴 채 그려 둔다
-  const designShown = sel?.startsWith("design:") === true;
-  const [designAt, setDesignAt] = useState<string | null>(designShown ? sel!.slice("design:".length) : null);
-  useEffect(() => {
-    if (designShown) setDesignAt(sel!.slice("design:".length));
-  }, [designShown, sel]);
+  // 파일 화면(t-3706): 사이드바 「파일」 트리가 고르고 본문은 파일 하나다(`files:<자리>/<경로>`). 한 번 연 뒤에는 숨긴 채 그려 둔다
+  const filesShown = sel?.startsWith("files:") === true;
+  const [filesOpened, setFilesOpened] = useState(filesShown);
+  useEffect(() => { if (filesShown) setFilesOpened(true); }, [filesShown]);
   const automationShown = sel?.startsWith("automation:") === true;
   // 마지막으로 연 자동화(`automation:…`): 다른 화면에 있는 동안에도 본문은 그것을 숨긴 채 그려 둔다
   const [automationAt, setAutomationAt] = useState<string | null>(automationShown ? sel : null);
@@ -1314,6 +1316,22 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
       choose(pane.id);
     } : undefined;
   };
+  /** thread 화면의 diff 칸을 그 파일로 연다(파일 화면) */
+  const openThreadDiff = (id: string, path: string) => {
+    const t = allThreads.find((x) => x.id === id);
+    if (!t) return;
+    requestReveal({ kind: "diff-file", project: t.project, thread: t.id, path });
+    chooseThread(t);
+  };
+  /** 파일 주소를 넘길 대화: coordinator와, 대화 입력창이 있는(Claude·Codex) pane이 도는 열린 thread. 입력창에 넣기만 하고 보내지 않는다 */
+  const fileReceivers: Receiver[] = role === "reader" ? [] : [
+    { id: "coordinator", label: "coordinator", thread: null, send: (text) => void handOff(text).catch((e: unknown) => setHeadNote(e instanceof ApiError ? e.message : String(e))) },
+    ...allThreads.filter((t) => inSidebar(t) && !chatOnly(t)).flatMap((t): Receiver[] => {
+      const harness = runningPane(t)?.agent?.harness;
+      const send = harness === "claude" || harness === "codex" ? sendNotesTo(t.project, t.id) : undefined;
+      return send ? [{ id: t.id, label: t.title, hint: t.id, thread: t.id, send: (text) => send(text, (ok) => { if (!ok) setHeadNote("입력창에 넣지 못했다"); }) }] : [];
+    }),
+  ];
   /**
    * 보낸 말 속 보고·diff 인용의 자리로(t-1222): 그 thread의 지금 보고 판이면 thread 화면, 옛 판이면 보고서 화면을 열고 그 글을 고른다.
    * diff 줄은 thread 화면의 diff 칸을 열어 그 범위를 고른다
@@ -1366,13 +1384,18 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
   const askThreads = allThreads.filter(inSidebar);
   const chatPanes = new Set(allThreads.flatMap((t) => (chatOnly(t) && t.pane ? [t.pane] : [])));
   const sidebarPanes = chatPanes.size === 0 ? panes : panes.filter((p) => !chatPanes.has(p.id));
-  const design = useDesign(up, panel === "design" || designShown, designAt);
-  const designIds = useDesignIds(up, design.repos);
-  // 기획서 ID 주소(`#design=k-0012`)는 ID 목록을 받으면 `<저장소>/<경로>`로 바꾼다(t-1957)
+  const files = useFiles({ up: up && role !== "reader", wanted: panel === "files" || filesShown, target: filesShown ? sel!.slice("files:".length) : null });
+  const designIds = useDesignIds(up);
+  // 옛 기획서 주소(`#design=<저장소>/<경로>`, `#design=k-0012`)는 파일 화면의 그 문서로 바꾼다. 모르는 번호면 처음 화면이다
   useEffect(() => {
-    if (!sel?.startsWith("design:k-")) return;
-    const d = designIds.get(sel.slice("design:".length));
-    if (d) setSel(`design:${d.repo}/${d.path}`);
+    if (!sel?.startsWith("design:")) return;
+    const old = sel.slice("design:".length);
+    const numbered = old.startsWith("k-");
+    if (numbered && designIds === null) return;
+    const doc = numbered ? designIds!.get(old) : old;
+    const next = doc ? `files:${fromDesign(doc)}` : null;
+    goHash(hashOf(next), true);
+    setSel(next);
   }, [sel, designIds]); // eslint-disable-line react-hooks/exhaustive-deps
   // 닫힌 thread의 pane을 독립 셸로 오인하지 않도록 전체 thread로 별칭을 만든다.
   const recentScreenTargets = useMemo(() => paletteTargets(machines, panes, [...threads.values()]), [machines, panes, threads]);
@@ -1426,8 +1449,8 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
     if (asksShown && panelRef.current !== "asks") setPanel("asks");
   }, [asksShown]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    if (designShown && panelRef.current !== "design") setPanel("design");
-  }, [designShown]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (filesShown && panelRef.current !== "files") setPanel("files");
+  }, [filesShown]); // eslint-disable-line react-hooks/exhaustive-deps
   // 자동화 주소로 들어오면 사이드바도 「자동화」 카드 목록이다
   useEffect(() => {
     if (automationShown && panelRef.current !== "automations") setPanel("automations");
@@ -1442,6 +1465,10 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
   useEffect(() => { if (workspaceShown) setPanel("workspace"); }, [workspaceShown]);
   const showPanel = (next: SidebarPanel) => {
     const opening = settingsOpen || collapsed || next !== panelRef.current;
+    // 트리를 둔 채 대화로 갔다가 「파일」을 누르면 접지 않고 보던 파일로 돌아간다
+    const back = next === "files" && wideScreen && !filesShown;
+    if (back) goSel(`files:${files.current ?? ""}`);
+    if (back && !opening) return;
     if (settingsOpen) {
       closeSettings();
       setPanel(next);
@@ -1485,7 +1512,7 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
     ...uniqueAppTargets(allThreads, t => t.project, t => t.id).keys(),
     ...automationIds.keys(),
     ...(ideaLinks?.keys() ?? []),
-    ...designIds.keys(),
+    ...(designIds?.keys() ?? []),
     ...(taskBoard.board?.tasks ?? []).flatMap((t) => t.short_id ? [t.short_id] : []),
     ...[...reportNames.keys()].filter(id => /^r-/.test(id)),
     ...askList.flatMap((a) => a.kind === "question" ? a.thread.questions.items.map((q) => q.id) : []),
@@ -1524,12 +1551,13 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
     if (ref.kind === "automation") return goSel(`automation:${ref.target}`);
     if (ref.kind === "idea") {
       const doc = ideaLinks?.get(ref.target);
-      if (doc) goSel(`design:${doc}`);
+      if (doc) goSel(`files:${fromDesign(doc)}`);
       return;
     }
     if (ref.kind === "design") {
-      const d = designIds.get(ref.target);
-      return goSel(`design:${d ? `${d.repo}/${d.path}` : ref.target}`);
+      const doc = designIds?.get(ref.target);
+      if (doc) goSel(`files:${fromDesign(doc)}`);
+      return;
     }
     if (ref.kind === "task") return goSel(`task:${ref.target}`);
     if (ref.kind === "question") return goSel(`question:${ref.target}`);
@@ -1741,8 +1769,9 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
           automations={automations}
           automationSelected={automationShown && automationOpen?.name ? `${automationOpen.project}/${automationOpen.name}` : null}
           onAsks={() => showPanel("asks")}
-          design={<DesignPanel design={design} surface="sidebar" visible={wideScreen ? sidebarShown && !settingsOpen : drawerOpen}
-            selected={designShown ? designAt : null} onOpen={(t) => { goSel(`design:${t}`); setDrawerOpen(false); }} />}
+          files={<FilesPanel files={files} threads={shownThreads} visible={wideScreen ? sidebarShown && !settingsOpen : drawerOpen}
+            onGo={(target, file) => { goSel(`files:${target}`); if (file) setDrawerOpen(false); }}
+            onDeleted={(thread, path) => { setDrawerOpen(false); openThreadDiff(thread, path); }} />}
           workspaces={<WorkspaceList state={workspaceData} selected={workspaceData.data?.workspace_id ?? null} onSelect={(id) => { goSel(workspaceRoute(workspaceShown ? sel : null, { ws: id, run: null })); setDrawerOpen(false); }} />}
           asks={
             <AsksPanel
@@ -1794,7 +1823,7 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
         )}
         <div className="view-content" hidden={settingsOpen}>
         {/* 그리기 오류는 본문 자리에서 멈춘다(ErrorBoundary, plan §8.266): 다른 화면으로 가면 다시 그린다 */}
-        <ErrorBoundary area="본문" resetKeys={[sel, searchShown, reportsShown, tasksShown, asksShown, automationShown, workspaceShown, ideaRoute, designShown]}>
+        <ErrorBoundary area="본문" resetKeys={[sel, searchShown, reportsShown, tasksShown, asksShown, automationShown, workspaceShown, ideaRoute, filesShown]}>
         {machineRoute && selectedMachine && <MachineInfoPanel key={selectedMachine.id} role={role} page machine={selectedMachine} onClose={closeMachineInfo} />}
         {searchOpened && <RecordSearch shown={searchShown}/>}
         {workspaceShown && <WorkspaceView state={workspaceData} route={sel} onRoute={goSel} up={up} />}
@@ -1883,11 +1912,8 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
             }}
           />
         )}
-        {designAt !== null && (
-          <DesignView shown={designShown} target={designAt} repos={design.repos} threads={allThreads} canControl={canControl}
-            tree={<DesignPanel design={design} surface="document" visible={designShown && !drawerOpen}
-              selected={designShown ? designAt : null} onOpen={(t) => goSel(`design:${t}`)} />}
-            onOpen={(t) => goSel(`design:${t}`)} onReload={design.reload} />
+        {filesOpened && canControl && (
+          <FilesView shown={filesShown} files={files} threads={allThreads} receivers={fileReceivers} onGo={(target) => goSel(`files:${target}`)} onDiff={openThreadDiff} />
         )}
         {automationAt !== null && (
           <AutomationView
@@ -1993,7 +2019,7 @@ function Main({ role, device, onSignedOut: signedOut }: { role: DeviceRole; devi
             }
           />);
         })}
-        {searchShown || machineRoute || reportsShown || tasksShown || asksShown || automationShown || workspaceShown || ideaRoute || designShown ? null : currentThread ? (
+        {searchShown || machineRoute || reportsShown || tasksShown || asksShown || automationShown || workspaceShown || ideaRoute || filesShown ? null : currentThread ? (
           <ThreadPanel
             key={threadKey(currentThread)}
             t={currentThread}

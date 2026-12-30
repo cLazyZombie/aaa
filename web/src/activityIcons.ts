@@ -1,5 +1,5 @@
 // 직접 그린 lucide 꼴 아이콘(24 격자, 둥근 끝·모서리). lucide 컴포넌트와 같은 자리에 쓴다(사용자 결정 10-22 t-0727: 시안 4개씩 중 고름)
-import { BookOpen, Bot, createLucideIcon, FileText, FolderKanban, MessageCircleQuestionMark, Monitor } from "lucide-react";
+import { Bot, createLucideIcon, FileText, FolderTree, FolderKanban, MessageCircleQuestionMark, Monitor } from "lucide-react";
 
 /** 자동화: 시계 방향으로 도는 화살표 안 시계 바늘(정한 때·사건마다 다시 돈다). 지금까지는 Workflow */
 export const AutomationIcon = createLucideIcon("aaa-automation", [
@@ -23,6 +23,6 @@ export const WorkspaceIcon = createLucideIcon("aaa-workspace", [
 /** 활동 막대와 앱 안 알림의 기본 아이콘. 작업 단추에는 숫자가 든 폴더를 쓴다. */
 export const ACTIVITY_ICONS = {
   workspace: WorkspaceIcon, asks: MessageCircleQuestionMark, work: FolderKanban,
-  machines: Monitor, automations: AutomationIcon, design: BookOpen,
+  machines: Monitor, automations: AutomationIcon, files: FolderTree,
   reports: FileText, tasks: TasksIcon, coordinator: Bot,
 };

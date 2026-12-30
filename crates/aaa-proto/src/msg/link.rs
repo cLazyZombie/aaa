@@ -630,6 +630,31 @@ pub enum AgentRequest {
         base: Option<String>,
         query: crate::DiffQuery,
     },
+    /// browse.v1을 알린 agent만: 뿌리 아래 폴더 한 단계(파일 화면, t-3706)
+    BrowseDir {
+        root: crate::BrowseRoot,
+        path: String,
+        #[serde(default)]
+        ignored: bool,
+    },
+    /// browse.v1: 뿌리 아래 파일 이름 찾기
+    BrowseFind {
+        root: crate::BrowseRoot,
+        query: String,
+    },
+    /// browse.v1: 뿌리 아래 파일 하나의 크기와 종류
+    BrowseOpen {
+        root: crate::BrowseRoot,
+        path: String,
+    },
+    /// browse.v1: 저장소 main 파일의 한 조각. 답은 `DesignChunk`다(디스크 파일은 `FileView`로 읽는다)
+    BrowseRead {
+        repo: String,
+        commit: String,
+        path: String,
+        offset: u64,
+        len: u32,
+    },
     /// design.v1을 알린 repo 머신 agent만: 저장소(`repo`, main checkout)의 기획 폴더 `folder` 안 Markdown 목록. origin을 받은 뒤
     /// (1분에 한 번) origin 기본 branch commit의 git 객체에서 읽는다. 작업 파일·index·branch는 바꾸지 않는다
     DesignTree {
@@ -927,6 +952,12 @@ pub enum AgentResponse {
         data: B64,
         eof: bool,
     },
+    BrowseListed(crate::BrowseListing),
+    BrowseFound {
+        paths: Vec<String>,
+        truncated: bool,
+    },
+    BrowseOpened(crate::BrowseFile),
     /// design.v1 `DesignTree`의 답
     DesignTree(crate::DesignTree),
     /// design.v1 `DesignRead`의 답

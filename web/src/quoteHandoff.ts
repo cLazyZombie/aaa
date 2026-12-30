@@ -34,6 +34,7 @@ export function takeDraft(owner: string): Draft | null {
 
 export type QuoteReveal =
   | { kind: "report"; project: string; report: string; anchor: Pick<TextAnchor, "text" | "start" | "end" | "prefix" | "suffix"> }
+  | { kind: "diff-file"; project: string; thread: string; path: string }
   | { kind: "diff"; project: string; thread: string; scope: DiffScope; path: string; range: DiffQuoteRange; text: string };
 
 let reveal: { target: QuoteReveal; seq: number } | null = null;

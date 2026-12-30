@@ -772,6 +772,23 @@ pub(super) fn render_front(r: &FrontResponse) -> String {
                 let _ = writeln!(s, "{}\t{:?}\t{}", c.insert.trim_end(), c.kind, c.description);
             }
         }
+        // 웹 파일 화면만 묻는다
+        FrontResponse::FilesPlaces { repos, .. } => {
+            for r in repos {
+                println!("{}  {}", r.repo, r.machine);
+            }
+        }
+        FrontResponse::FilesDir { listing } => {
+            for e in &listing.entries {
+                println!("{}{}", e.name, if e.dir { "/" } else { "" });
+            }
+        }
+        FrontResponse::FilesFound { paths, .. } => {
+            for path in paths {
+                println!("{path}");
+            }
+        }
+        FrontResponse::FilesOpen { file, .. } => println!("{}  {} bytes", file.info.path, file.info.size),
         FrontResponse::PaneDir { listing } => {
             let _ = writeln!(s, "{}", listing.path);
             for d in &listing.directories {

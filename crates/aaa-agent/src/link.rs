@@ -201,6 +201,7 @@ pub fn hello(agent: &Agent) -> AgentHello {
             "ask_anew.v1".into(),
             "dir.v1".into(),
             "file_in.v1".into(),
+            aaa_proto::BROWSE_FEATURE.into(),
             "adopt.v1".into(),
             "term_colors.v1".into(),
             "chat_watch.v1".into(),

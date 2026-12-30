@@ -1,10 +1,10 @@
-// 옛 아이디어를 지웠다(t-1959): 기획 트리 아래 「옛 아이디어」 묶음·아이디어 화면·「기획으로 옮기기」·`aaa idea`가 없다.
+// 지운 옛 아이디어의 번호 링크(t-1959). 문서는 파일 화면에서 연다(t-3706).
 // 프로젝트 `idea-links.toml`(n-ID → 옮긴 기획 문서)만 남아, 글 속 `n-NNNN`과 옛 할 일 메모 링크(`ideas/n-NNNN`)·옛 주소(`#idea=`)는
 // 그 문서로 잇고, 표에 없거나 기획 폴더가 없는 저장소를 가리키면 글자로 둔다(빈 화면으로 가지 않는다).
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import { aaa, root, step, browser, webkit, pairPage, inList, domIs, drawerSettled, hashIs, shot } from "../lib/harness.mjs";
+import { aaa, root, step, browser, webkit, pairPage, domIs, hashIs } from "../lib/harness.mjs";
 
 const git = (cwd, ...args) =>
   execFileSync("git", ["-c", "user.name=demo", "-c", "user.email=demo@example.com", "-c", "init.defaultBranch=main", ...args], { cwd, stdio: ["ignore", "pipe", "pipe"] }).toString().trim();
@@ -44,33 +44,21 @@ export default async function () {
     fs.writeFileSync(`${root}/projects/demo/ideas/01JD0000000000000000000000/note.md`, "# 옛 노트\n");
   }, { always: true });
 
-  await step("CLI: `aaa idea`는 없고 `aaa plan links`가 열 수 있는 링크만 보인다", async () => {
-    assert.throws(() => aaa("idea", "list"));
-    assert.deepEqual(aaa("plan", "links").links, { "n-0003": "app/docs/camp.md" });
-  });
-
-  for (const width of [1280, 390]) await step(`기획 트리에 옛 아이디어가 없고, 문서 속 n-ID는 옮긴 문서로 잇는다: ${width}px`, async () => {
+  for (const width of [1280, 390]) await step(`문서 속 n-ID는 옮긴 문서로 잇는다: ${width}px`, async () => {
     const { page: p } = await pairPage(browser, aaa("web", "pair").code, { width, height: 844 }, width < 600 ? { touch: true } : {});
     try {
-      await inList(p, "activity-design");
-      await p.locator('[data-testid="design-repo"][data-repo="app"]').waitFor({ state: "attached" });
-      await drawerSettled(p);
-      assert.equal(await p.getByTestId("design-ideas").count(), 0);
-      assert.equal(await p.getByText("옛 아이디어").count(), 0);
-      assert.equal(await p.getByTestId("activity-ideas").count(), 0);
-      await shot(p, `idea-links-${width}-tree`);
       // 문서의 n-0003(글·옛 메모 링크)은 링크, 표에 없거나 열 수 없는 n-0004·n-0009는 글자다
-      await p.evaluate((h) => { location.hash = h; }, `#design=${encodeURIComponent("app/docs/README.md")}`);
-      const body = p.getByTestId("design-body");
+      await p.evaluate((h) => { location.hash = h; }, "#files=main/app/docs/README.md");
+      const body = p.getByTestId("files-view");
       await body.getByText("캠프 게시판은 아이디어", { exact: false }).waitFor();
       const links = body.locator('[data-testid="app-id"][data-kind="idea"]');
-      await domIs(p, "n-0003 링크", () => document.querySelectorAll('[data-testid="design-body"] [data-testid="app-id"][data-kind="idea"]').length === 1);
+      await domIs(p, "n-0003 링크", () => document.querySelectorAll('[data-testid="files-view"] [data-testid="app-id"][data-kind="idea"]').length === 1);
       assert.equal(await links.first().getAttribute("data-target"), "n-0003");
       for (const plain of ["n-0004", "n-0009"]) assert.equal(await body.locator(`[data-target="${plain}"]`).count(), 0, plain);
       assert.equal(await body.getByTestId("idea-link").count(), 1);
       await links.first().click();
-      await hashIs(p, `#design=${encodeURIComponent("app/docs/camp.md")}`);
-      await p.getByTestId("design-body").getByText("의뢰는 셋 중에서 고른다.").waitFor();
+      await hashIs(p, "#files=main/app/docs/camp.md");
+      await p.getByTestId("files-view").getByText("의뢰는 셋 중에서 고른다.").waitFor();
     } finally {
       await p.context().close();
     }
@@ -82,8 +70,8 @@ export default async function () {
     try {
       // 넘기기는 링크 표가 온 뒤 replaceState로 주소를 바꾸고(hashchange가 없다) 그다음 문서를 그린다. 그래서 hashIs가 아니라
       // 문서가 그려지기를 기다리고 그때 주소를 본다. hashIs는 표가 늦게 오는 부하에서 바뀐 주소를 놓쳤다(t-1959 착지 gate)
-      await p.getByTestId("design-body").getByText("의뢰는 셋 중에서 고른다.").waitFor();
-      assert.equal(await p.evaluate(() => location.hash), `#design=${encodeURIComponent("app/docs/camp.md")}`);
+      await p.getByTestId("files-view").getByText("의뢰는 셋 중에서 고른다.").waitFor();
+      assert.equal(await p.evaluate(() => location.hash), "#files=main/app/docs/camp.md");
       // 앱 안 주소 바꿈(알림·링크)과 같은 길이다
       await p.evaluate(() => { location.hash = "#idea=n-0009"; });
       await domIs(p, "옛 주소를 지움", () => !location.hash.startsWith("#idea="));

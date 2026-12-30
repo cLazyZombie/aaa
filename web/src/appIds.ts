@@ -59,3 +59,9 @@ export function uniqueAppTargets<T>(rows: readonly T[], project: (row: T) => str
   }
   return out;
 }
+
+/** 옛 할 일 메모의 아이디어 링크(`ideas/n-0001`) → `n-0001` */
+export function ideaLinkId(path: string): string | null {
+  const m = /^ideas\/(n-\d+)$/.exec(path.trim());
+  return m ? m[1]! : null;
+}

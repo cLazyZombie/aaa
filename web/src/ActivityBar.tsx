@@ -131,7 +131,8 @@ export function ActivityBar({
         </button>
       )}
       <div className="activity-group" role="tablist" aria-orientation="vertical" aria-label="사이드바 패널" ref={tabs} onKeyDown={onTabKey}>
-        {PANELS.map((p) => {
+        {/* 소스를 보이는 「파일」은 조작 기기만 */}
+        {PANELS.filter((p) => p !== "files" || !reader).map((p) => {
           const Icon = PANEL_ICON[p];
           const selected = shown && panel === p;
           const badge = p === "asks" || p === "automations" ? badges[p] : undefined;

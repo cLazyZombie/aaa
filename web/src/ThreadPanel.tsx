@@ -132,10 +132,12 @@ export function ThreadPanel({
     const run = () => {
       const target = takeReveal((x) => x.kind === "diff" && x.project === t.project && x.thread === t.id);
       if (target?.kind === "diff") focusDiff(target);
+      const file = takeReveal((x) => x.kind === "diff-file" && x.project === t.project && x.thread === t.id);
+      if (file?.kind === "diff-file") openDiff(file.path);
     };
     run();
     return subscribeHandoff(run);
-  }, [canDiff, t.project, t.id, focusDiff]);
+  }, [canDiff, t.project, t.id, focusDiff, openDiff]);
   const revealNote = (note: ReviewNote) => {
     const s = note.source;
     if (s.kind === "diff") {

@@ -21,8 +21,16 @@ pub(crate) const FILE_TTL: Duration = Duration::from_secs(30 * 60);
 /// agent에서 한 번에 읽는 조각
 const CHUNK: u64 = 512 * 1024;
 
+/// 읽기 경로가 읽는 곳: agent 머신의 실제 경로, 또는 저장소 main의 한 판(파일 화면, t-3706)
+#[derive(Debug, Clone)]
+pub(crate) enum FileSource {
+    Disk(String),
+    Tree { repo: String, commit: String, path: String },
+}
+
 pub(crate) struct FileCap {
     pub machine: String,
+    pub source: FileSource,
     pub info: FileInfo,
     pub until: Instant,
 }
@@ -138,15 +146,19 @@ impl Host {
         let Some(info) = info else {
             return Ok(FrontResponse::PaneFile { info: None, candidates, url: None });
         };
-        let cap = hex::encode(rand::random::<[u8; 24]>());
-        {
-            let mut caps = self.file_caps.lock().unwrap();
-            caps.retain(|_, c| c.until > Instant::now());
-            caps.insert(cap.clone(), FileCap { machine: mid, info: info.clone(), until: Instant::now() + FILE_TTL });
-        }
+        let url = self.file_url(mid, FileSource::Disk(info.path.clone()), &info);
         self.db.audit(actor, action, &format!("{what} {} {} bytes", info.path, info.size));
-        let url = format!("/f/{cap}/{}", pct(&info.name));
         Ok(FrontResponse::PaneFile { info: Some(info), candidates: Vec::new(), url: Some(url) })
+    }
+
+    /// 파일 하나의 읽기 경로를 만든다
+    pub(crate) fn file_url(&self, machine: String, source: FileSource, info: &FileInfo) -> String {
+        let cap = hex::encode(rand::random::<[u8; 24]>());
+        let mut caps = self.file_caps.lock().unwrap();
+        caps.retain(|_, c| c.until > Instant::now());
+        let until = Instant::now() + FILE_TTL;
+        caps.insert(cap.clone(), FileCap { machine, source, info: info.clone(), until });
+        format!("/f/{cap}/{}", pct(&info.name))
     }
 
     /// 폴더 한 단계(파일 보기 안 폴더 보기). 보기 범위·agent 기능 확인은 `pane_file`과 같다(`dir.v1`).
@@ -209,29 +221,40 @@ impl Host {
     }
 
     /// 읽기 경로의 파일과 그 머신 연결
-    pub(crate) fn file_cap(&self, cap: &str) -> Result<(AgentConn, FileInfo), ErrorBody> {
-        let (mid, info) = {
+    pub(crate) fn file_cap(&self, cap: &str) -> Result<(AgentConn, FileSource, FileInfo), ErrorBody> {
+        let (mid, source, info) = {
             let caps = self.file_caps.lock().unwrap();
             match caps.get(cap) {
-                Some(c) if c.until > Instant::now() => (c.machine.clone(), c.info.clone()),
+                Some(c) if c.until > Instant::now() => (c.machine.clone(), c.source.clone(), c.info.clone()),
                 _ => return Err(err(ErrorCode::Unauthorized, "읽기 경로가 없거나 만료됐다. 파일을 다시 연다")),
             }
         };
-        Ok((self.live_conn(&mid)?, info))
+        Ok((self.live_conn(&mid)?, source, info))
     }
 }
 
 /// 한 조각을 읽는다(`page`면 페이지로 그린 HTML). 끝에 닿았는지도 돌려준다
 pub(crate) async fn read_at(
     conn: &AgentConn,
-    path: &str,
+    source: &FileSource,
     offset: u64,
     len: u64,
     page: bool,
 ) -> Result<(Vec<u8>, bool), ErrorBody> {
-    let req = AgentRequest::FileView { path: path.to_string(), offset, len: len.min(CHUNK) as u32, page };
+    let len = len.min(CHUNK) as u32;
+    let req = match source {
+        FileSource::Disk(path) => AgentRequest::FileView { path: path.clone(), offset, len, page },
+        // main 파일은 저장소 객체라 형제 파일을 넣은 페이지를 만들지 않는다: 원문 그대로다
+        FileSource::Tree { repo, commit, path } => {
+            AgentRequest::BrowseRead { repo: repo.clone(), commit: commit.clone(), path: path.clone(), offset, len }
+        }
+    };
     match conn.request(req).await? {
         AgentResponse::FileChunk { data, eof } => Ok((data.0, eof)),
+        AgentResponse::DesignChunk { data, total } => {
+            let eof = offset + data.0.len() as u64 >= total;
+            Ok((data.0, eof))
+        }
         _ => Err(err(ErrorCode::Internal, "예상하지 못한 응답")),
     }
 }
@@ -240,7 +263,7 @@ pub(crate) async fn read_at(
 /// 끝난다(받은 쪽은 Content-Length가 모자라 안다). 페이지는 길이를 모르고 보내 끝까지 읽는다.
 pub(crate) fn file_stream(
     conn: AgentConn,
-    path: Arc<str>,
+    source: Arc<FileSource>,
     start: u64,
     len: u64,
     (first, eof): (Vec<u8>, bool),
@@ -250,7 +273,7 @@ pub(crate) fn file_stream(
     let left = if eof { 0 } else { len.saturating_sub(first.len() as u64) };
     futures_util::stream::unfold((Some(first), offset, left), move |(pending, offset, left)| {
         let conn = conn.clone();
-        let path = path.clone();
+        let source = source.clone();
         async move {
             if let Some(b) = pending {
                 return Some((Ok(b), (None, offset, left)));
@@ -258,7 +281,7 @@ pub(crate) fn file_stream(
             if left == 0 {
                 return None;
             }
-            match read_at(&conn, &path, offset, left, page).await {
+            match read_at(&conn, &source, offset, left, page).await {
                 Ok((b, _)) if b.is_empty() => None,
                 Ok((b, eof)) => {
                     let n = b.len() as u64;

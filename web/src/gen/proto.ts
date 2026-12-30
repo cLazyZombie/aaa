@@ -1618,6 +1618,36 @@ export type PostSender = { thread: string | null, role: Role, mission: string | 
 
 export type PostEnvelope = { id: string, project: string, from: PostSender, caused_by: Array<string>, body_sha256: string, created_ms: number, state: string, post_id: string, to: string, post_type: PostType, topic: string, title: string, body: string, needs_user: boolean, refs: Array<string>, };
 
+export type FilePlace = { "at": "main", repo: string, } | { "at": "thread", thread: string, } | { "at": "project" };
+
+export type BrowseRepo = { repo: string, machine: string, };
+
+export type BrowseEntry = { name: string, dir?: boolean, size: number,
+/**
+ * `.gitignore`에 걸렸다
+ */
+ignored?: boolean,
+/**
+ * 비밀값 파일: 이름만 보이고 열지 않는다
+ */
+secret?: boolean,
+/**
+ * 뿌리 밖을 가리키는 링크: 이름만 보이고 열지 않는다
+ */
+outside?: boolean, };
+
+export type BrowseListing = { entries: Array<BrowseEntry>, truncated: boolean,
+/**
+ * main이면 읽은 commit과 그 시각
+ */
+commit?: string, committed_ms?: number, };
+
+export type BrowseFile = { info: FileInfo, secret: boolean, outside: boolean,
+/**
+ * main이면 읽은 commit
+ */
+commit?: string, };
+
 export type DiffScope = "branch" | "uncommitted";
 
 export type DiffFileRef = { path: string, old_path?: string, };
@@ -1719,7 +1749,11 @@ commands: boolean,
 /**
  * 이전 응답의 before. 생략하면 최신 쪽, 옛 상대는 무시한다.
  */
-before?: string, } | { "op": "pane_commands", pane: string, } | { "op": "pane_file", pane: string, path: string, } | { "op": "thread_file", project?: string, thread: string, path: string, } | { "op": "thread_diff", project?: string, thread: string, query?: DiffQuery, } | { "op": "pane_dir", pane: string, path: string, hidden: boolean, } | { "op": "pane_send", pane: string, data: B64, } | { "op": "pane_read_text", pane: string, source: ReadSource,
+before?: string, } | { "op": "pane_commands", pane: string, } | { "op": "pane_file", pane: string, path: string, } | { "op": "thread_file", project?: string, thread: string, path: string, } | { "op": "thread_diff", project?: string, thread: string, query?: DiffQuery, } | { "op": "files_places", project?: string, } | { "op": "files_dir", project?: string, place: FilePlace, path: string,
+/**
+ * `.gitignore`에 걸린 것도 싣는다
+ */
+ignored?: boolean, } | { "op": "files_find", project?: string, place: FilePlace, query: string, } | { "op": "files_open", project?: string, place: FilePlace, path: string, } | { "op": "pane_dir", pane: string, path: string, hidden: boolean, } | { "op": "pane_send", pane: string, data: B64, } | { "op": "pane_read_text", pane: string, source: ReadSource,
 /**
  * 줄 수(기본: Recent 80줄, Visible은 화면 전부, 최대 1000)
  */
@@ -2123,7 +2157,7 @@ skipped: number, commit: string | null, } | { "kind": "design_handoff", handoff:
 /**
  * 메모 교체로 기존 줄이 빠졌을 때 줄 수·원문 기록 번호(FRONT_API 1.134)
  */
-warnings?: Array<string>, } | { "kind": "thread_start_preview" } & ThreadStartPreview | { "kind": "task_log", entries: Array<TaskLogEntry>, next: number | null, repos?: Array<TaskHistoryRepo>, } | { "kind": "screen" } & ScreenText | { "kind": "read" } & ReadView | { "kind": "thread_pane" } & ThreadPaneView | { "kind": "output_matched", matched_line: string, read: ReadView, } | { "kind": "workspaces", workspaces: Array<WorkspaceSummary>, } | { "kind": "chat" } & ChatView | { "kind": "pane_file", info: FileInfo | null, candidates: Array<string>, url: string | null, } | { "kind": "pane_dir", listing: DirListing, } | { "kind": "pane_commands", list: CommandList, } | { "kind": "enroll_guide", guide: EnrollGuide, } | { "kind": "machine_setup", setup: MachineSetupView, } | { "kind": "machine_setups", setups: Array<MachineSetupView>, } | { "kind": "pending", pending: Array<PendingEnroll>,
+warnings?: Array<string>, } | { "kind": "thread_start_preview" } & ThreadStartPreview | { "kind": "task_log", entries: Array<TaskLogEntry>, next: number | null, repos?: Array<TaskHistoryRepo>, } | { "kind": "screen" } & ScreenText | { "kind": "read" } & ReadView | { "kind": "thread_pane" } & ThreadPaneView | { "kind": "output_matched", matched_line: string, read: ReadView, } | { "kind": "workspaces", workspaces: Array<WorkspaceSummary>, } | { "kind": "chat" } & ChatView | { "kind": "pane_file", info: FileInfo | null, candidates: Array<string>, url: string | null, } | { "kind": "pane_dir", listing: DirListing, } | { "kind": "files_places", project: string, repos: Array<BrowseRepo>, } | { "kind": "files_dir", listing: BrowseListing, } | { "kind": "files_found", paths: Array<string>, truncated: boolean, } | { "kind": "files_open", file: BrowseFile, url: string | null, } | { "kind": "pane_commands", list: CommandList, } | { "kind": "enroll_guide", guide: EnrollGuide, } | { "kind": "machine_setup", setup: MachineSetupView, } | { "kind": "machine_setups", setups: Array<MachineSetupView>, } | { "kind": "pending", pending: Array<PendingEnroll>,
 /**
  * 등록 창이 열려 있으면 닫히는 시각(ms, FRONT_API 1.80). 닫혔으면 생략
  */

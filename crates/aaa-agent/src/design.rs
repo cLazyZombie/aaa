@@ -288,7 +288,7 @@ pub(crate) async fn base(top: &Path) -> Result<(String, String)> {
 
 /// 받은 commit은 읽는 기본 branch의 판(그 조상)이어야 한다. `branch`를 주면 그 기획 branch의 판도 된다. 다른 branch·올리지 않은
 /// commit·stash의 기획 폴더는 읽지 않는다
-async fn checked_commit(top: &Path, commit: &str, branch: Option<&str>) -> Result<String> {
+pub(crate) async fn checked_commit(top: &Path, commit: &str, branch: Option<&str>) -> Result<String> {
     if !aaa_common::git_watch::valid_sha(commit) {
         bail!("commit 형식이 아니다");
     }
@@ -331,11 +331,19 @@ pub(crate) struct Entry {
     mode: String,
     kind: String,
     pub(crate) sha: String,
-    size: u64,
+    pub(crate) size: u64,
     pub(crate) path: String,
 }
 
 impl Entry {
+    pub(crate) fn link(&self) -> bool {
+        self.mode == "120000"
+    }
+
+    pub(crate) fn folder(&self) -> bool {
+        self.kind == "tree"
+    }
+
     pub(crate) fn regular(&self) -> bool {
         self.kind == "blob" && matches!(self.mode.as_str(), "100644" | "100755")
     }
@@ -651,6 +659,11 @@ pub(crate) mod tests {
     /// 시험 폴더(끝나면 지운다)
     pub(crate) struct Lab(PathBuf);
     impl Lab {
+        pub(crate) fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("{tag}-{}", aaa_common::util::new_id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Lab(dir)
+        }
         pub(crate) fn path(&self) -> &Path {
             &self.0
         }
@@ -679,7 +692,7 @@ pub(crate) mod tests {
 
     /// origin(bare)에 기획 폴더를 올리고, 그 clone의 작업 파일은 옛 판으로 둔다
     pub(crate) async fn lab() -> (Lab, PathBuf) {
-        let t = Lab(std::env::temp_dir().join(format!("aaa-design-{}", aaa_common::util::new_id())));
+        let t = Lab::new("aaa-design");
         let origin = t.path().join("origin.git");
         let work = t.path().join("work");
         let clone = t.path().join("clone");

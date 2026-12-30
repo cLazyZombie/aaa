@@ -1221,6 +1221,10 @@ impl Host {
                 self.thread_file(actor, &project, &thread, &path).await
             }
             FrontRequest::ThreadDiff { project, thread, query } => self.thread_diff(&project, &thread, query).await,
+            req @ (FrontRequest::FilesPlaces { .. }
+            | FrontRequest::FilesDir { .. }
+            | FrontRequest::FilesFind { .. }
+            | FrontRequest::FilesOpen { .. }) => Box::pin(self.call_browse(actor, req)).await,
             FrontRequest::PaneDir { pane, path, hidden } => self.pane_dir(role, actor, &pane, &path, hidden).await,
             FrontRequest::PaneCommands { pane } => self.pane_commands(role, &pane).await,
             FrontRequest::PaneChat { pane, thinking, compact, commands, before } => {

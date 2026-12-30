@@ -400,6 +400,40 @@ pub enum FrontRequest {
         #[ts(optional, as = "Option<crate::DiffQuery>")]
         query: crate::DiffQuery,
     },
+    /// 파일 화면(FRONT_API 1.218, t-3706): 고를 수 있는 저장소와 project 이름. 아래 셋과 같이 조작 기기만
+    FilesPlaces {
+        #[serde(default)]
+        #[ts(optional, as = "Option<String>")]
+        project: String,
+    },
+    /// 파일 화면의 폴더 한 단계(FRONT_API 1.218). `path`는 자리 맨 위 기준(빈 글은 맨 위)
+    FilesDir {
+        #[serde(default)]
+        #[ts(optional, as = "Option<String>")]
+        project: String,
+        place: crate::FilePlace,
+        path: String,
+        /// `.gitignore`에 걸린 것도 싣는다
+        #[serde(default)]
+        #[ts(optional, as = "Option<bool>")]
+        ignored: bool,
+    },
+    /// 파일 화면의 이름 찾기(FRONT_API 1.218)
+    FilesFind {
+        #[serde(default)]
+        #[ts(optional, as = "Option<String>")]
+        project: String,
+        place: crate::FilePlace,
+        query: String,
+    },
+    /// 파일 화면의 파일 하나와 읽기 경로(FRONT_API 1.218)
+    FilesOpen {
+        #[serde(default)]
+        #[ts(optional, as = "Option<String>")]
+        project: String,
+        place: crate::FilePlace,
+        path: String,
+    },
     /// 폴더 보기(파일 보기 안, 참고 `DirectoryBrowser`): pane이 지금 있는 폴더 기준으로 폴더 한 단계를 읽는다. 허용 폴더 안만,
     /// 조작 기기만(`PaneFile`과 같다)
     PaneDir {
@@ -2085,6 +2119,10 @@ impl FrontRequest {
             | FrontRequest::PostUnmute { project, .. }
             | FrontRequest::ThreadFile { project, .. }
             | FrontRequest::ThreadDiff { project, .. }
+            | FrontRequest::FilesPlaces { project }
+            | FrontRequest::FilesDir { project, .. }
+            | FrontRequest::FilesFind { project, .. }
+            | FrontRequest::FilesOpen { project, .. }
             | FrontRequest::ProjectSet { project, .. }
             | FrontRequest::ProjectOpen { project, .. }
             | FrontRequest::ThreadStart { project, .. }
@@ -2643,6 +2681,22 @@ pub enum FrontResponse {
     },
     PaneDir {
         listing: DirListing,
+    },
+    FilesPlaces {
+        project: String,
+        repos: Vec<crate::BrowseRepo>,
+    },
+    FilesDir {
+        listing: crate::BrowseListing,
+    },
+    FilesFound {
+        paths: Vec<String>,
+        truncated: bool,
+    },
+    /// 비밀값 파일·폴더 밖 링크면 `url`이 없다
+    FilesOpen {
+        file: crate::BrowseFile,
+        url: Option<String>,
     },
     PaneCommands {
         list: CommandList,

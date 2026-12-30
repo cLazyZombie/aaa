@@ -5306,3 +5306,4 @@ E2E 134의 Codex 초기 사용량 응답·native press 경합 대조와 수리�
 
 - [예약 시작과 음성 대화 조회 검증(t-3651)](testing-thread-messages-t-3651.md)
 - [끝난 자식 거두기와 시험 프로세스 정리 검증(t-3657)](testing-process-cleanup-t-3657.md)
+- [파일 화면과 n2 색 검증(t-3706)](testing-files-t-3706.md)

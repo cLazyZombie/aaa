@@ -60,6 +60,7 @@ impl std::fmt::Display for Version {
 // 같은 1.11에 ScreenText.cursor_visible(선택, t-3140)을 더한다. 옛 agent는 보내지 않고(host는 사이드 칸이 열린 Codex
 // 입력을 보류한다) 옛 host는 버린다.
 // 같은 1.11의 선택 기능 thread_transcript.v1은 진행 중인 thread의 입력과 답을 시각과 함께 읽는다.
+// 같은 1.11의 선택 기능 browse.v1: 파일 화면의 폴더·이름 찾기·파일 열기(BrowseDir·BrowseFind·BrowseOpen·BrowseRead, t-3706).
 pub const AGENT_LINK: Version = Version { major: 1, minor: 11 };
 /// front ↔ host. 1.4: CLI pane·tab·workspace(plan §8.75), 1.5: 새 탭 이름(`NewTab.label`)·cwd 따라가기(`NewTab.from`)(plan §8.76),
 /// 1.6: `routine_toggle`·`ThreadView.pr`(plan §8.80), 1.7: `devices`·`device_rename`·`device_revoke`, 웹 기기의 `web_pair`(plan §8.81),
@@ -391,7 +392,8 @@ pub const AGENT_LINK: Version = Version { major: 1, minor: 11 };
 // 1.216: 멈춘 thread가 사용자를 기다리는 까닭 `ThreadView.user_wait`. AgentStatus의 진행 보고 칸(percent·progress·progress_at_ms·
 //        progress_since_ms)을 뺐다. 옛 쪽은 없는 칸을 빈 값으로 읽고, 옛 agent가 보내는 진행 보고는 host가 버린다(agent link는 그대로).
 // 1.217: 예약의 한도 무시 시작과 미완료 선행 확인(thread_start.confirm_after).
-pub const FRONT_API: Version = Version { major: 1, minor: 217 };
+// 1.218: 파일 화면 `files_places`·`files_dir`·`files_find`·`files_open`(t-3706). 옛 host는 모르는 요청으로 거절한다.
+pub const FRONT_API: Version = Version { major: 1, minor: 218 };
 /// agent ↔ session host(내부). 세션이 몇 주 이어질 수 있으므로 이전 session host와 호환해야 한다.
 /// 1.1: `SessionRequest::Detect`(harness 상태 감지 입력). agent는 1.0 session host에 보내지 않고 `Screen`을 쓴다.
 /// 1.2: `SessionRequest::Colors`(색 질의에 답할 화면 색, plan §8.187). agent는 1.1 이하 session host에 보내지 않는다.

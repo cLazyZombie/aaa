@@ -58,6 +58,8 @@ impl Agent {
             files::Located::Found(info) => Ok(AgentResponse::FileLocated { info: Some(info), candidates: Vec::new() }),
             files::Located::Candidates(candidates) => Ok(AgentResponse::FileLocated { info: None, candidates }),
             files::Located::Missing => Err(ErrorBody::new(ErrorCode::NotFound, "이 경로에 읽을 수 있는 파일이 없다")),
+            // Forbidden은 웹이 「허용 폴더 밖」으로 풀어 말한다
+            files::Located::Secret => Err(ErrorBody::new(ErrorCode::BadRequest, files::SECRET_REFUSED)),
             files::Located::Outside => Err(ErrorBody::new(
                 ErrorCode::Forbidden,
                 "허용한 폴더 밖의 파일이라 열지 않는다(그 머신 agent.toml [agent] file_roots)",
@@ -708,6 +710,21 @@ impl Agent {
                 .await
                 .map(AgentResponse::Diff)
                 .map_err(|e| ErrorBody::new(ErrorCode::BadRequest, format!("{e:#}"))),
+            AgentRequest::BrowseDir { root, path, ignored } => {
+                let roots = self.file_roots.lock().unwrap().clone();
+                Box::pin(crate::browse::dir(root, path, ignored, roots)).await
+            }
+            AgentRequest::BrowseFind { root, query } => {
+                let roots = self.file_roots.lock().unwrap().clone();
+                Box::pin(crate::browse::find(root, query, roots)).await
+            }
+            AgentRequest::BrowseOpen { root, path } => {
+                let roots = self.file_roots.lock().unwrap().clone();
+                Box::pin(crate::browse::open(root, path, roots)).await
+            }
+            AgentRequest::BrowseRead { repo, commit, path, offset, len } => {
+                Box::pin(crate::browse::read(&repo, &commit, &path, offset, len)).await
+            }
             AgentRequest::DesignTree { repo, folder, branch } => design::tree(&repo, &folder, branch.as_deref()).await,
             AgentRequest::DesignRead { repo, folder, commit, path, branch } => {
                 design::read(&repo, &folder, commit.as_deref(), &path, branch.as_deref()).await

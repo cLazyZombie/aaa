@@ -27,7 +27,9 @@ pub use ci::*;
 pub use git_watch::*;
 pub use image::*;
 pub use review::*;
+pub mod browse;
 pub mod deploy;
+pub use browse::*;
 pub mod design;
 pub use design::*;
 pub mod diff;
@@ -263,6 +265,11 @@ pub fn typescript_bindings() -> String {
         PostResult::decl(&cfg),
         PostSender::decl(&cfg),
         PostEnvelope::decl(&cfg),
+        FilePlace::decl(&cfg),
+        BrowseRepo::decl(&cfg),
+        BrowseEntry::decl(&cfg),
+        BrowseListing::decl(&cfg),
+        BrowseFile::decl(&cfg),
         DiffScope::decl(&cfg),
         DiffFileRef::decl(&cfg),
         DiffQuery::decl(&cfg),

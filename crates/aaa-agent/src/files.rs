@@ -6,6 +6,7 @@
 //! - 참고는 서버 사용자가 읽을 수 있는 것을 다 연다. aaa는 §6.5대로 허용 폴더(`[agent] file_roots`) 안만 연다.
 //!   기본은 집·작업 root·기본 cwd·임시 폴더다. symlink는 따라간 실제 경로로 본다.
 //! - 일반 파일만 연다. 종류는 확장자로 정하고, 모르는 확장자는 앞 8KiB에 NUL이 있으면 binary다.
+//! - 비밀값 파일(`secret`)은 허용 폴더 안이어도 열지 않는다(t-3706).
 //! - 폴더 보기(참고 `server/directories.ts` `listDirectories`): 폴더 한 단계의 폴더와 파일. 허용 폴더 안만 읽는다.
 
 use std::fs::File;
@@ -18,9 +19,9 @@ use aaa_proto::{DirFile, DirListing, FileInfo, FileKind};
 const WALK_DEPTH: usize = 6;
 const WALK_ENTRIES: usize = 5000;
 const CANDIDATES: usize = 10;
-const SKIP_DIRS: [&str; 5] = [".git", "node_modules", "dist", "target", ".venv"];
+pub(crate) const SKIP_DIRS: [&str; 5] = [".git", "node_modules", "dist", "target", ".venv"];
 /// 종류를 모르는 파일에서 NUL을 찾는 앞부분
-const SNIFF_BYTES: usize = 8192;
+pub(crate) const SNIFF_BYTES: usize = 8192;
 /// 한 번에 읽는 조각 상한
 pub const MAX_CHUNK: u32 = 512 * 1024;
 /// 폴더 보기가 보이는 폴더·파일 수(참고 `MAX_DIRECTORY_ENTRIES`)
@@ -53,6 +54,23 @@ impl Roots {
     }
 }
 
+pub(crate) const SECRET_REFUSED: &str = "비밀값 파일이라 내용을 열지 않는다";
+
+/// 비밀값을 담는 이름인가(대소문자 무시). `.git` 안도 같다. 이름만 보므로 보통 이름의 파일에 적힌 비밀값은 가리지 못한다
+pub(crate) fn secret(path: &Path) -> bool {
+    if path.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".git")) {
+        return true;
+    }
+    let Some(name) = path.file_name().map(|n| n.to_string_lossy().to_lowercase()) else { return false };
+    if name == ".env.example" {
+        return false;
+    }
+    matches!(name.as_str(), ".env" | "id_rsa" | "id_ed25519" | ".netrc" | ".npmrc")
+        || name.starts_with(".env.")
+        || name.starts_with("credentials")
+        || [".pem", ".key", ".p12", ".pfx"].iter().any(|e| name.ends_with(e))
+}
+
 /// 경로를 찾은 결과
 #[derive(Debug, PartialEq)]
 pub enum Located {
@@ -63,6 +81,8 @@ pub enum Located {
     Missing,
     /// 있지만 허용 폴더 밖이다
     Outside,
+    /// 비밀값 파일이다(`secret`)
+    Secret,
 }
 
 /// 사람이 쓴 경로를 절대 경로로(참고 `resolveFilePath`). 상대 경로인데 폴더를 모르면 None.
@@ -89,6 +109,7 @@ pub fn locate(input: &str, cwd: Option<&Path>, home: &Path, roots: &Roots) -> Lo
     let mut outside = false;
     if let Some(path) = resolve(input, cwd, home) {
         match checked(&path, roots) {
+            Some(Ok(info)) if secret(&path) || secret(Path::new(&info.path)) => return Located::Secret,
             Some(Ok(info)) => return Located::Found(info),
             Some(Err(())) => outside = true,
             None => {}
@@ -106,7 +127,7 @@ pub fn locate(input: &str, cwd: Option<&Path>, home: &Path, roots: &Roots) -> Lo
                     })
                     .ok()
             })
-            .filter(|p| roots.allows(p))
+            .filter(|p| roots.allows(p) && !secret(p))
             .collect();
         match found.as_slice() {
             [one] => {
@@ -188,7 +209,7 @@ pub fn list_dir(input: &str, cwd: Option<&Path>, home: &Path, roots: &Roots, hid
 }
 
 /// 참고 `localeCompare(…, { sensitivity: "base", numeric: true })`에 가까운 순서: 대소문자를 무시하고 숫자 덩이는 값으로
-fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+pub(crate) fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
     loop {
@@ -243,7 +264,7 @@ fn checked(path: &Path, roots: &Roots) -> Option<Result<FileInfo, ()>> {
     Some(Ok(info(&real, &meta)))
 }
 
-fn info(real: &Path, meta: &std::fs::Metadata) -> FileInfo {
+pub(crate) fn info(real: &Path, meta: &std::fs::Metadata) -> FileInfo {
     let name = real.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let mime = mime_of(&name);
     let kind = match mime {
@@ -365,6 +386,7 @@ fn opened(path: &str, roots: &Roots) -> anyhow::Result<(File, std::fs::Metadata)
     let real = p.canonicalize()?;
     anyhow::ensure!(real == p, "실제 경로가 바뀌었다");
     anyhow::ensure!(roots.allows(&real), "허용 폴더 밖이다");
+    anyhow::ensure!(!secret(&real), SECRET_REFUSED);
     let f = File::open(&real)?;
     let meta = f.metadata()?;
     anyhow::ensure!(meta.is_file(), "일반 파일이 아니다");
@@ -575,6 +597,32 @@ mod tests {
         assert_eq!((a.len(), eof), (MAX_CHUNK as usize, false));
         let (b, eof) = read(&p, MAX_CHUNK as u64, MAX_CHUNK, &roots).unwrap();
         assert_eq!((b.len(), eof), (10, true));
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// 비밀값 파일은 이름만 알 수 있다. 보통 이름의 링크로도, 끝이 같은 파일 찾기로도 열리지 않는다
+    #[test]
+    fn secret_files_are_not_opened() {
+        for name in [".env", ".ENV", ".env.local", "a/id_rsa", "x.PEM", "server.key", "credentials.json", ".git/config"]
+        {
+            assert!(secret(Path::new(name)), "{name}");
+        }
+        for name in [".env.example", "env.rs", "key.rs", "id_rsa.pub", "keys.md", ".gitignore"] {
+            assert!(!secret(Path::new(name)), "{name}");
+        }
+        let (base, home, _) = lab("secret");
+        let roots = Roots::new([home.clone()]);
+        let proj = home.join("proj");
+        std::fs::write(proj.join("src/.env"), "A=1\n").unwrap();
+        assert_eq!(locate("src/.env", Some(&proj), &home, &roots), Located::Secret);
+        assert_eq!(locate(".env", Some(&proj), &home, &roots), Located::Missing, "찾기 후보에도 없다");
+        let real = proj.join("src/.env").canonicalize().unwrap();
+        assert_eq!(read(&real.to_string_lossy(), 0, 10, &roots).unwrap_err().to_string(), SECRET_REFUSED);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&real, proj.join("보통.txt")).unwrap();
+            assert_eq!(locate("보통.txt", Some(&proj), &home, &roots), Located::Secret);
+        }
         let _ = std::fs::remove_dir_all(base);
     }
 }

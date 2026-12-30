@@ -58,7 +58,7 @@ pub(super) async fn pane_file_view(
         }
         Some(_) => {}
     }
-    let (conn, info) = match host.file_cap(&cap) {
+    let (conn, source, info) = match host.file_cap(&cap) {
         Ok(x) => x,
         Err(e) => {
             let code =
@@ -68,11 +68,11 @@ pub(super) async fn pane_file_view(
     };
     let disposition = if q.download.is_some() { "attachment" } else { "inline" };
     let name = format!("{disposition}; filename*=UTF-8''{}", crate::files::pct(&info.name));
-    let path: Arc<str> = Arc::from(info.path.as_str());
+    let source = Arc::new(source);
     // HTML 페이지: 그린 bytes는 길이를 미리 모르고 Range도 받지 않는다
     if q.render.is_some() && q.download.is_none() && info.kind == aaa_proto::FileKind::Text && info.mime == "text/html"
     {
-        let first = match crate::files::read_at(&conn, &info.path, 0, u64::MAX, true).await {
+        let first = match crate::files::read_at(&conn, &source, 0, u64::MAX, true).await {
             Ok(b) => b,
             Err(e) => return text(StatusCode::NOT_FOUND, format!("파일을 읽지 못했다: {}", e.message)),
         };
@@ -83,7 +83,7 @@ pub(super) async fn pane_file_view(
             .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
             .header(header::CONTENT_SECURITY_POLICY, PAGE_CSP)
             .header(header::X_FRAME_OPTIONS, "SAMEORIGIN")
-            .body(Body::from_stream(crate::files::file_stream(conn, path, 0, u64::MAX, first, true)))
+            .body(Body::from_stream(crate::files::file_stream(conn, source, 0, u64::MAX, first, true)))
             .unwrap();
     }
     let size = info.size;
@@ -92,8 +92,8 @@ pub(super) async fn pane_file_view(
         && doc_page::wanted(&info.name, &method, &headers, &q)
     {
         let read = async {
-            let first = crate::files::read_at(&conn, &info.path, 0, size, false).await.map_err(|e| e.message)?;
-            let stream = crate::files::file_stream(conn.clone(), path.clone(), 0, size, first, false);
+            let first = crate::files::read_at(&conn, &source, 0, size, false).await.map_err(|e| e.message)?;
+            let stream = crate::files::file_stream(conn.clone(), source.clone(), 0, size, first, false);
             doc_page::collect(std::pin::pin!(stream)).await.map_err(|e| e.to_string())
         };
         let bytes = match read.await {
@@ -119,7 +119,7 @@ pub(super) async fn pane_file_view(
     let first = if len == 0 {
         (Vec::new(), true)
     } else {
-        match crate::files::read_at(&conn, &info.path, start, len, false).await {
+        match crate::files::read_at(&conn, &source, start, len, false).await {
             Ok(b) => b,
             Err(e) => return text(StatusCode::NOT_FOUND, format!("파일을 읽지 못했다: {}", e.message)),
         }
@@ -146,7 +146,7 @@ pub(super) async fn pane_file_view(
     // 비워 두면 앱 기본 CSP(`frame-ancestors 'none'`)가 붙어 파일 보기 iframe에 들지 못하므로 이 앱만 frame에 넣게 한다
     let csp = if info.kind == aaa_proto::FileKind::Pdf { PDF_CSP } else { FILE_CSP };
     res = res.header(header::CONTENT_SECURITY_POLICY, csp);
-    res.body(Body::from_stream(crate::files::file_stream(conn, path, start, len, first, false))).unwrap()
+    res.body(Body::from_stream(crate::files::file_stream(conn, source, start, len, first, false))).unwrap()
 }
 
 /// 결과물: opaque origin(sandbox)으로 보여 제어 UI의 cookie·API에 닿지 못하게 한다. 같은 host의 웹 화면 안 iframe에만 넣을 수 있다.

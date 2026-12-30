@@ -19,6 +19,7 @@ mod agy;
 mod agy_usage;
 pub use agy::check_agy_model;
 mod attach;
+mod browse;
 mod chat;
 mod ci;
 mod command;

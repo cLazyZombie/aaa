@@ -18,6 +18,8 @@ export interface VirtualSourceProps {
   theme: "dark" | "light";
   /** a requested line, within the source: marked, and brought to the middle of the view */
   markedLine: number | null;
+  /** a press on a line number (the files screen). A line pressed there is in view already, so marking it does not move the page */
+  onLineNumber?: (line: number) => void;
 }
 
 type FileOptionsOf = FileOptions<undefined, undefined>;
@@ -44,7 +46,10 @@ function VirtualizerProbe({ onInstance }: { onInstance: (instance: VirtualizerIn
  * width change, which re-measure the rows, keeps the marked line in view when it was, else the
  * top line in place.
  */
-export default function VirtualSource({ name, text, colored, wrap, theme, markedLine }: VirtualSourceProps) {
+export default function VirtualSource({ name, text, colored, wrap, theme, markedLine, onLineNumber }: VirtualSourceProps) {
+  const lineNumber = useRef(onLineNumber);
+  lineNumber.current = onLineNumber;
+  const pressable = onLineNumber !== undefined;
   const hostRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<VirtualizedFile | null>(null);
   const containerRef = useRef<HTMLElement | null>(null);
@@ -198,9 +203,12 @@ export default function VirtualSource({ name, text, colored, wrap, theme, marked
 
   useEffect(() => {
     if (markedLine === null) return;
+    const view = pressable ? scrollRoot()?.getBoundingClientRect() : undefined;
+    const row = view && containerRef.current?.shadowRoot?.querySelector(`[data-line="${markedLine}"]`)?.getBoundingClientRect();
+    if (view && row && row.top >= view.top && row.bottom <= view.bottom) return;
     reveal.current = { line: markedLine, align: "center", passes: 0 };
     settle();
-  }, [markedLine, name, text, settle]);
+  }, [markedLine, name, text, settle, pressable, scrollRoot]);
 
   const file = useMemo<FileContents>(() => colored
     ? { name, contents: text, cacheKey: contentKey(name, text) }
@@ -216,7 +224,8 @@ export default function VirtualSource({ name, text, colored, wrap, theme, marked
     enableLineSelection: false,
     unsafeCSS: SHADOW_CSS,
     onPostRender,
-  }), [wrap, theme, colored, onPostRender]);
+    ...(pressable ? { onLineNumberClick: ({ lineNumber: line }: { lineNumber: number }) => lineNumber.current?.(line) } : {}),
+  }), [wrap, theme, colored, onPostRender, pressable]);
   const selected = useMemo(() => markedLine === null ? null : { start: markedLine, end: markedLine }, [markedLine]);
   const metrics = useMemo(() => lineHeight === null ? null : { ...DEFAULT_VIRTUAL_FILE_METRICS, lineHeight }, [lineHeight]);
 
