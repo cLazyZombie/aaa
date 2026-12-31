@@ -942,7 +942,6 @@ impl Host {
             questions: r
                 .report_hash
                 .clone()
-                .filter(|_| r.status != ThreadStatus::Resolved || r.question_answer.is_some())
                 .filter(|_| {
                     !r.questions.is_empty()
                         || (r.report_stage != Some(aaa_proto::ThreadStage::Landing) && r.question_warning.is_some())

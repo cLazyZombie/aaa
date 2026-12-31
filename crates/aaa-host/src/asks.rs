@@ -277,33 +277,37 @@ impl Host {
     pub(crate) fn reconcile_question_requests(&self, project: &str) -> Result<(), ErrorBody> {
         let done = self.db.ask_list(project).map_err(internal)?;
         let items = self.db.inbox_list(Some(project), false).map_err(internal)?;
-        let finished = items
-            .into_iter()
-            .filter(|i| {
-                let Some(thread) = self.request_question_thread(i) else { return false };
-                let mut history = done.iter().filter(|r| r.kind == AskKind::Question && r.subject == thread);
-                let Ok(rec) = self.load(project, &thread).inspect_err(|error| {
-                    aaa_common::diagnostic::observe(error, "선택 자료 실패 뒤 기존 복구·거부를 따른다")
-                }) else {
-                    return history.next().is_some();
-                };
-                if rec.status == aaa_proto::ThreadStatus::Resolved {
-                    // 구판은 종료 뒤에도 보고의 미답 질문 배열을 유지했다.
-                    true
-                } else if rec.questions.is_empty() {
-                    // 이미 닫힌 카드에 늦게 온 알림도 새 판단 요청으로 만들지 않는다.
-                    rec.report_changed_ms.is_some_and(|at| at >= i.created_at_ms) || history.next().is_some()
-                } else if let Some(answer) = rec.question_answer.as_ref() {
-                    // 고친 기록(t-2117)도 처음 답이 이력에 남아 같은 답으로 본다
-                    history.any(|r| {
-                        r.answer.iter().chain(&r.revisions).any(|a| a.at_ms == answer.at_ms && a.by == answer.by)
-                    })
-                } else {
-                    // 같은 thread의 다음 질문이 열렸으면 옛 답으로 닫지 않는다.
-                    false
+        let mut finished = Vec::new();
+        for i in items {
+            let Some(thread) = self.request_question_thread(&i) else { continue };
+            let mut history = done.iter().filter(|r| r.kind == AskKind::Question && r.subject == thread);
+            let Ok(rec) = self.load(project, &thread).inspect_err(|error| {
+                aaa_common::diagnostic::observe(error, "선택 자료 실패 뒤 기존 복구·거부를 따른다")
+            }) else {
+                if history.next().is_some() {
+                    finished.push(i);
                 }
-            })
-            .collect();
+                continue;
+            };
+            let closed = if rec.status == aaa_proto::ThreadStatus::Resolved {
+                // 구판은 종료 뒤에도 보고의 미답 질문 배열을 유지했다.
+                self.retire_resolved_cards(&rec)?;
+                true
+            } else if rec.questions.is_empty() {
+                // 이미 닫힌 카드에 늦게 온 알림도 새 판단 요청으로 만들지 않는다.
+                rec.report_changed_ms.is_some_and(|at| at >= i.created_at_ms) || history.next().is_some()
+            } else if let Some(answer) = rec.question_answer.as_ref() {
+                // 고친 기록(t-2117)도 처음 답이 이력에 남아 같은 답으로 본다
+                history
+                    .any(|r| r.answer.iter().chain(&r.revisions).any(|a| a.at_ms == answer.at_ms && a.by == answer.by))
+            } else {
+                // 같은 thread의 다음 질문이 열렸으면 옛 답으로 닫지 않는다.
+                false
+            };
+            if closed {
+                finished.push(i);
+            }
+        }
         self.handle_question_requests(project, finished, "host", "닫힌 질문을 확인해")
     }
 

@@ -410,5 +410,6 @@ fn closed_report_queries_do_not_allocate_question_numbers() {
         let all = lab.h.question_catalog(true).unwrap();
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].id, "q-1000", "전체 질문 조회에서는 끝난 보고를 같은 번호로 읽는다");
+        assert_eq!(all[0].state, QuestionState::Gone, "끝난 보고는 이력으로만 읽는다");
     }
 }

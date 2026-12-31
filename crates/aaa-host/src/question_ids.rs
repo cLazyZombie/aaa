@@ -221,7 +221,7 @@ impl Host {
         for t in threads {
             if let Some(q) = t.questions.as_ref().filter(|q| all || q.answer.is_none()) {
                 for (n, item) in q.items.iter().enumerate() {
-                    out.push(catalog_item(
+                    let mut entry = catalog_item(
                         &t.project,
                         "thread",
                         &t.id,
@@ -229,7 +229,12 @@ impl Host {
                         q.answer.as_ref().or(q.draft.as_ref()),
                         n,
                         t.updated_at_ms,
-                    ));
+                    );
+                    // 구판 상세에는 질문 원문이 남아도 미답 카드를 다시 열지 않는다.
+                    if t.status == aaa_proto::ThreadStatus::Resolved && entry.state == QuestionState::Open {
+                        entry.state = QuestionState::Gone;
+                    }
+                    out.push(entry);
                 }
             }
         }

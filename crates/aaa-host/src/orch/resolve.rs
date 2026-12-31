@@ -26,14 +26,22 @@ impl Host {
             let _gate = self.post_gate.lock().unwrap();
             self.question_requests(project, id)?
         };
+        self.retire_resolved_cards(rec)?;
+        self.handle_question_requests(project, requests, "host", "작업을 끝내")
+    }
+
+    /// 정기 정리와 종료가 겹쳐도 현재 종료 판의 미답 카드만 한 번 이력으로 옮긴다.
+    pub(crate) fn retire_resolved_cards(&self, rec: &ThreadRec) -> Result<(), ErrorBody> {
+        let (project, id) = (&rec.project, &rec.id);
         if rec.question_answer.is_none() && (!rec.questions.is_empty() || rec.question_warning.is_some()) {
             let _lock = self.rec_lock.lock().unwrap();
             let mut current = self.load(project, id)?;
             if current.status != ThreadStatus::Resolved
                 || current.report_hash != rec.report_hash
                 || current.question_answer.is_some()
+                || current.questions_closed
             {
-                return Err(err(ErrorCode::Conflict, "종료할 질문 판이 바뀌었다"));
+                return Ok(());
             }
             let hash = rec.report_hash.as_deref().unwrap_or_default();
             current.questions = self.identify_questions(project, "thread", id, hash, &current.questions)?;
@@ -47,8 +55,12 @@ impl Host {
             let json = serde_json::to_string(&current).map_err(internal)?;
             self.db.close_report_questions(project, hash, &json, &record).map_err(internal)?;
             self.asks_bump();
+            aaa_common::diagnostic::ignored(
+                self.thread_events.send(self.thread_view(&current)),
+                "질문 종료를 저장한 뒤 수신자가 끝났다",
+            );
         }
-        self.handle_question_requests(project, requests, "host", "작업을 끝내")
+        Ok(())
     }
 
     /// 끝낸다: 마지막 사본(실패면 거부) → 상태를 끝남으로 → 세션 종료 → 감시 해제 → worktree 정리(force 없음, 병합된 branch만
@@ -75,7 +87,7 @@ impl Host {
         }
         if rec.status == ThreadStatus::Resolved && rec.resolve_pending.is_none() {
             self.close_resolved_questions(&rec)?;
-            return Ok(self.thread_view(&rec));
+            return self.thread_show(project, id);
         }
         let opts = rec.resolve_pending.unwrap_or(opts);
         let conn = self.live_conn(&rec.machine_id)?;
