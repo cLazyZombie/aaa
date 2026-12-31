@@ -573,13 +573,12 @@ impl Host {
             if card.requires_idle_prompt() && !self.implementation_prompt_ready(pane, &screen) {
                 return Err(before("재시작한 모델의 빈 입력창이 바뀌어 카드 답을 보내지 않았다".into()));
             }
-            if let CardSend::Resume(pending) = card {
-                if !self.delivery_screen_ready(pane, &screen)
+            if let CardSend::Resume(pending) = card
+                && (!self.delivery_screen_ready(pane, &screen)
                     || watch.as_ref().is_some_and(|w| !*w.borrow())
-                    || pending.input_stamp.as_ref().is_some_and(|stamp| !conn.input_stamp_current(pane, stamp))
-                {
-                    return Err(before("카드 답을 다시 보낼 입력창이 준비되지 않았다".into()));
-                }
+                    || pending.input_stamp.as_ref().is_some_and(|stamp| !conn.input_stamp_current(pane, stamp)))
+            {
+                return Err(before("카드 답을 다시 보낼 입력창이 준비되지 않았다".into()));
             }
         }
         if let Some(target) = agy_pane.as_ref()
