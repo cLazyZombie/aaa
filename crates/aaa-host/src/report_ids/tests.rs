@@ -444,6 +444,7 @@ async fn default_review_uses_referenced_media_from_the_card_version() {
 
     let answer = aaa_proto::QuestionAnswerView {
         delivery: None,
+        delivery_reason: None,
         implementation_model: None,
         comments: Vec::new(),
         picks: vec![Some(0)],

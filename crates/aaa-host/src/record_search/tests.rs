@@ -59,6 +59,7 @@ impl Lab {
             items: q,
             answer: Some(QuestionAnswerView {
                 delivery: None,
+                delivery_reason: None,
                 implementation_model: None,
                 picks: vec![Some(0)],
                 text: Some("예전 공통 답".into()),

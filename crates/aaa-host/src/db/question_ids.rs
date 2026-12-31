@@ -226,6 +226,7 @@ mod tests {
         };
         let answer = QuestionAnswerView {
             delivery: None,
+            delivery_reason: None,
             implementation_model: None,
             picks: vec![Some(0)],
             text: None,

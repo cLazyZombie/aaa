@@ -1,10 +1,7 @@
 //! thread 질문 카드의 답(plan §8.329). thread가 보고 `## Questions`에 남긴 질문에 웹 카드·`aaa thread answer`로 답한다.
 //!
 //! - 답은 그 보고(hash)의 질문에만 맞는다. 새 보고에서 질문을 다시 읽는다. 전달을 마친 같은 질문은 원래 ID와 답을 잇고, 새 질문은 답을 비운다(orch.rs 사본).
-//! - 한 번만 받는다: 기록에 먼저 자리를 잡고(`question_answer`) 보낸다. 다른 기기가 늦게 누르면 「이미 답함」이다. 보내지
-//!   못하면 자리를 풀어 다시 답할 수 있다.
-//! - 보내는 길은 `thread message`와 같다(확인창·입력창 글·brief 전 거부, task 기록). 글자 하나도 쓰기 전 한도 화면이면
-//!   같은 보고·pane에서 입력을 재개할 때까지 기다린다(answer_delivery.rs).
+//! - 답과 대기 메시지를 한 번에 저장한다. 입력을 쓰기 전에만 같은 보고·pane의 대기를 재개한다(answer_delivery.rs).
 //! - 웹에서 답하면 coordinator inbox에 「질문에 답함」을 남긴다: coordinator가 같은 질문을 다시 묻거나 중계하지 않는다.
 //! - 직접 쓴 답은 여러 줄이고 그림 줄(`![그림](uploads/<이름>)`, task 첨부와 같은 프로젝트 uploads/)을 실을 수 있다(t-1635).
 //!   기록·웹은 `uploads/…` 그대로 두고, 보낼 글만 읽는 쪽이 여는 경로로 바꾼다: thread에는 그 머신 작업 폴더 `attachments/`에
@@ -13,11 +10,10 @@
 use std::sync::Arc;
 
 use aaa_proto::{
-    DeliveryState, ErrorBody, ErrorCode, ImplementationModel, MessageMode, QuestionAnswerView, ThreadQuestion,
-    ThreadView,
+    DeliveryState, ErrorBody, ErrorCode, ImplementationModel, QuestionAnswerView, ThreadQuestion, ThreadView,
 };
 
-use crate::answer_delivery::{CardRestart, CardSend};
+use crate::answer_delivery::{CardRestart, CardSend, PendingAnswer};
 use crate::orch::{RestartRequest, ThreadRec};
 use crate::{Host, err};
 
@@ -164,6 +160,29 @@ impl Host {
         actor: &str,
         model: Option<ImplementationModel>,
     ) -> Result<ThreadView, ErrorBody> {
+        // 새로고침으로 HTTP 응답을 기다리는 쪽이 사라져도 이미 시작한 입력과 결과 기록은 끝낸다.
+        let host = self.clone();
+        let (project, id, report, actor) =
+            (project.to_owned(), id.to_owned(), report_hash.to_owned(), actor.to_owned());
+        tokio::spawn(async move {
+            host.accept_card_answer(&project, &id, &report, picks, text, comments, &actor, model).await
+        })
+        .await
+        .map_err(crate::orch::internal)?
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn accept_card_answer(
+        self: &Arc<Self>,
+        project: &str,
+        id: &str,
+        report_hash: &str,
+        picks: Vec<Option<u32>>,
+        text: Option<String>,
+        comments: Vec<Option<String>>,
+        actor: &str,
+        model: Option<ImplementationModel>,
+    ) -> Result<ThreadView, ErrorBody> {
         let mut rec = self.load(project, id)?;
         // 모델 재시작과 같은 카드의 일반 답·추천 답이 동시에 진행되지 않게 한다.
         let _guard = if model.is_some() || crate::implementation_answer::question(&rec, &rec.questions).is_some() {
@@ -212,6 +231,7 @@ impl Host {
         let by = self.answered_by(actor);
         let answer = QuestionAnswerView {
             delivery: None,
+            delivery_reason: None,
             implementation_model: model,
             comments: normalize_comments(comments),
             picks: picks.clone(),
@@ -244,58 +264,89 @@ impl Host {
                 wait_for_restart = true;
             }
         }
-        // 자리를 먼저 잡는다: 두 기기가 함께 눌러도 한 번만 보낸다
-        let mut taken: Option<QuestionAnswerView> = None;
-        let mut claimed = false;
-        self.update_rec(project, id, |r| {
+        let mut pending = PendingAnswer::new(&target, to_thread, wait_for_restart.then(|| actor.to_owned()));
+        let pane = &target.delivery_pane;
+        // 작업 중인 agy와 재시작한 pane의 수동 입력은 보류 근거다. 이미 있던 초안을 지우는 입력은 허용한다.
+        let kind = target.harness.as_deref().unwrap_or_default();
+        let mut draft = false;
+        if !wait_for_restart && (pane.require_receipt || kind == "agy") {
+            let stamp = if pane.require_receipt {
+                Some(self.restart_input_stamp(pane)?)
+            } else {
+                self.conn_of(&pane.machine).map(|c| c.input_stamp(&pane.pane))
+            };
+            draft =
+                self.screen(&pane.machine, &pane.pane).await.is_some_and(|s| crate::prompt_box::has_draft(kind, &s));
+            if !draft {
+                pending.input_stamp = stamp;
+            }
+        }
+        // 다른 입력의 수락을 기다리는 중에도 답을 먼저 접수한다.
+        let delivery_guard = self.deliver_lock.try_lock().ok();
+        let reason = if wait_for_restart {
+            "모델 전환 중"
+        } else if draft {
+            "입력칸에 쓰던 글이 있습니다"
+        } else if delivery_guard.is_none() {
+            "앞선 입력 처리 중"
+        } else {
+            "입력창 확인 중"
+        };
+        self.update_rec_with_answer(project, id, Some(&pending), |r| {
             if !target.same_report(r)
                 || self.thread_question_revision(r).as_deref() != Some(asked_revision)
-                || r.pane.as_deref() != Some(target.delivery_pane.pane.as_str())
-                || r.machine_id != target.delivery_pane.machine
+                || !pane.thread_matches(r)
             {
-                return;
+                return Err(err(ErrorCode::BadRequest, "질문이나 실행 중인 세션이 바뀌었다. 다시 읽고 답한다"));
             }
-            match &r.question_answer {
-                Some(old) => taken = Some(old.clone()),
-                None => {
-                    r.question_answer = Some(answer.clone());
-                    claimed = true;
-                }
+            if let Some(old) = &r.question_answer {
+                return Err(err(ErrorCode::BadRequest, format!("이미 답함({}): {}", old.by, old.summary)));
             }
+            r.question_answer = Some(QuestionAnswerView {
+                delivery: Some(aaa_proto::AnswerDelivery::Waiting),
+                delivery_reason: Some(reason.into()),
+                ..answer.clone()
+            });
+            Ok(())
         })?;
-        if let Some(old) = taken {
-            return Err(err(ErrorCode::BadRequest, format!("이미 답함({}): {}", old.by, old.summary)));
-        }
-        if !claimed {
-            return Err(err(ErrorCode::BadRequest, "질문이 바뀌었다. 다시 읽고 답한다"));
-        }
         if !restart && let Some(model) = &answer.implementation_model {
             self.audit_model_answer(actor, &rec, report_hash, model, &answer);
         }
-        let result = if wait_for_restart {
-            self.defer_implementation_restart(&rec, &target, to_thread, &to_inbox, actor)
-        } else {
-            self.thread_message_inner(
-                project,
-                id,
-                to_thread,
-                MessageMode::Queue,
-                actor,
-                crate::answer_delivery::MessageOrigin::Card(CardSend::Initial(&target, &to_inbox)),
-            )
-            .await
-        };
-        let delivery = match result {
-            Ok(delivery) => delivery,
-            Err(e) => {
-                // 보내지 못한 답의 자리를 풀어 다시 답할 수 있게 한다.
-                aaa_common::diagnostic::ignored(
-                    self.update_rec(project, id, |r| Self::release_card_answer(r, &target)),
-                    "보조 작업 실패 뒤 기존 처리를 계속한다",
-                );
-                return Err(self.implementation_delivery_error(&rec, restart, e));
+        let mut delivery = pending.message.clone();
+        self.note_queued_message(&rec, &delivery, actor);
+        // 다른 pane의 전송이 끝나면 첫 시도를 직접 한다. 재개 루프가 먼저 보낸 행은 건드리지 않는다.
+        let waited = delivery_guard.is_none();
+        let delivery_lock = match delivery_guard {
+            Some(guard) => guard,
+            None => {
+                let guard = self.deliver_lock.lock().await;
+                if !self.db.delivery_waiting(&delivery.id, pending.state()).map_err(crate::orch::internal)? {
+                    return self.thread_show(project, id);
+                }
+                guard
             }
         };
+        if wait_for_restart || draft {
+            self.wait_for_card(&pending, &to_inbox, reason);
+        } else if waited && pending.input_stamp.is_some() {
+            // 대기 중 수동 입력과 대화 영수증을 검사하는 재개 경로로만 보낸다.
+            self.wait_for_card(&pending, &to_inbox, "입력창 확인 중");
+        } else if waited && !matches!(self.pending_report_current(&pending).await, Ok(true)) {
+            if self.db.delivery_waiting(&delivery.id, pending.state()).map_err(crate::orch::internal)? {
+                self.wait_for_card(&pending, &to_inbox, "최신 보고 확인 중");
+            }
+        } else {
+            self.deliver(
+                &mut delivery,
+                &pane.machine,
+                &pane.pane,
+                Some(CardSend::Initial(&pending, &to_inbox)),
+                None,
+                None,
+            )
+            .await?;
+        }
+        drop(delivery_lock);
         self.db.audit(actor, "thread_answer", &format!("{project}/{id} {summary}"));
         let rec = self.load(project, id)?;
         if delivery.state == DeliveryState::Queued {
@@ -318,7 +369,7 @@ impl Host {
                 &to_inbox,
             );
         }
-        Ok(self.thread_view(&rec))
+        self.thread_show(project, id)
     }
 
     fn audit_model_answer(

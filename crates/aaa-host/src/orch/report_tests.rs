@@ -738,6 +738,7 @@ async fn accepted_answer_survives_repeated_reports_and_a_previously_rejected_omi
 
         let answer = aaa_proto::QuestionAnswerView {
             delivery: Some(aaa_proto::AnswerDelivery::Waiting),
+            delivery_reason: None,
             implementation_model: None,
             comments: vec![Some("같은 자료를 승인".into())],
             picks: vec![Some(0)],
@@ -798,6 +799,7 @@ async fn answered_reports_reuse_ids_and_mixed_reports_open_only_new_questions() 
         let id = old.questions[0].id.clone();
         let answer = aaa_proto::QuestionAnswerView {
             delivery: None,
+            delivery_reason: None,
             implementation_model: None,
             comments: Vec::new(),
             picks: vec![Some(0)],

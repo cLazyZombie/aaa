@@ -298,7 +298,7 @@ impl ThreadQuestion {
     }
 }
 
-/// 한도 대기 때문에 pane에 아직 쓰지 않은 카드 답의 상태.
+/// 접수한 카드 답의 전달 상태.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum AnswerDelivery {
@@ -312,6 +312,9 @@ pub struct QuestionAnswerView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub delivery: Option<AnswerDelivery>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub delivery_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub implementation_model: Option<ImplementationModel>,

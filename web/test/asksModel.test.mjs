@@ -125,6 +125,9 @@ it("q ID 링크와 연결 post는 같은 항목 하나로 묶는다", () => {
   assert.equal(questionKey("q-1000", [t], [], [r]), "q:t-1");
   const waiting = { ...t, questions: { ...t.questions, answer: { summary: "1A", delivery: "waiting" } } };
   assert.equal(questionKey("q-1000", [waiting], [], [r]), "q:demo/t-1");
+  assert.deepEqual(questionRefLook("q-1000", [waiting], [], [r]), {
+    label: "q-1000 질문", tone: "ask", state: "전달 대기 · 1A",
+  });
   const delivered = { ...t, questions: { ...t.questions, answer: { summary: "1A" } } };
   assert.equal(questionKey("q-1000", [delivered], [], [r]), null);
   assert.deepEqual(openAsks([t], { requests: [r], done: [], keepDays: 14 }, []).map((a) => a.key), ["q:t-1"]);

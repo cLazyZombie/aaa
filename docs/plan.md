@@ -6138,9 +6138,9 @@ L4 후속(10-20 00시 사용자 관찰): 멈춤 상태의 후보 예약과 재�
 ### 8.329 thread 질문 카드와 앱 안 참조 칩(10-20, t-0512)
 
 - **요청.** 사용자 10-20 20:2x 「질문을 앱 안 선택지 카드로」, 20:3x 확정 방향(「지금 상황 + 답할 것」을 활동 막대 보고서 화면에 합치고 답할 것을 위에, 대화에는 앱 안 링크 칩, 보고서 웹 주소도 같은 앱 안 참조 꼴로, 터미널에서도 읽히게), 20:4x 시안(library/t-0512 `index.html`) 「추천대로」: 1A 참조 꼴 `aaa:question/<thread>`·`aaa:report/<이름>`, 2A 칩·알림으로 연 질문만 펼침, 3A 답할 것이 있으면 보고서 단추에 빨강 답할 수(없으면 안 본 보고서 수), 4A thread 대화 입력칸 위 칩 한 줄.
-- **질문 꼴(thread 안내 「시작할 때 묻기」, §8.328을 바꿈).** 질문은 `## Report`가 아니라 `## Questions` 절에 `1. 질문`과 `- A 선택지 (추천) — 까닭` 줄로 쓴다(안내에 예시 fence). host가 보고 사본을 받을 때 첫 줄 표지가 사람 대기(`[결정 필요]`·`[검수 대기]`·`[확인 필요]`·`[사람 필요]`)이면 이 절을 읽는다(`aaa_proto::report_questions`: 선택지 2개 미만인 질문은 버림, 질문·선택지 9개까지, `(추천)`·`(Recommended)` 표지는 떼어 `recommended`). 새 보고마다 질문을 다시 읽고 답을 비운다.
+- **질문 꼴(thread 안내 「시작할 때 묻기」, §8.328을 바꿈).** 질문은 `## Report`가 아니라 `## Questions` 절에 `1. 질문`과 `- A 선택지 (추천) — 까닭` 줄로 쓴다(안내에 예시 fence). host가 보고 사본을 받을 때 첫 줄 표지가 사람 대기(`[결정 필요]`·`[검수 대기]`·`[확인 필요]`·`[사람 필요]`)이면 이 절을 읽는다(`aaa_proto::report_questions`: 선택지 2개 미만인 질문은 버림, 질문·선택지 9개까지, `(추천)`·`(Recommended)` 표지는 떼어 `recommended`). 새 보고에서도 같은 질문과 자료이면 답을 잇는다(§8.581).
 - **proto(FRONT_API 1.72, 더하기만).** `ThreadView.questions = ThreadQuestions{report_hash, items[{text, choices[{label, description, recommended}]}], answer: QuestionAnswerView{picks, text, summary, by, at_ms}}`(질문 없는 보고·옛 host는 생략). `FrontRequest::ThreadAnswer{project, thread, report_hash, picks: [선택지 번호|null], text}`는 조작 권한만(보기 권한은 forbidden).
-- **답(host `answer.rs`).** 그 보고(hash)의 질문에만 맞는다. 모든 질문은 고르거나 직접 쓴 답으로 대신한다. 기록에 먼저 `question_answer` 자리를 잡고(두 기기가 함께 눌러도 한 번, 늦은 쪽은 「이미 답함(누구): 1A 2B」) `thread message`와 같은 길(확인창·입력창 글·brief 전 거부)로 「보고의 질문에 대한 사용자 답(1B 2A)」과 질문·선택지 줄을 보낸다. 보내지 못하면 자리를 푼다. 웹 기기에서 답하면 coordinator inbox에 `question answered`(「t-0001 질문에 답함(기기): 1B 2A」)를 남긴다. CLI `aaa thread answer <id> 1A 2B [--text …]`는 같은 요청이다(채팅으로 받은 답을 coordinator가 보낼 때, 카드도 「답함」).
+- **답(host `answer.rs`).** 그 보고(hash)의 질문에만 맞는다. 모든 질문은 고르거나 직접 쓴 답으로 대신한다. 답과 대기 메시지를 함께 저장한다(§8.581). 늦은 중복 요청은 거부하고, 쓰던 글이나 확인창이 있으면 입력을 기다린다. 웹 기기에서 답하면 coordinator inbox에 `question answered`(「t-0001 질문에 답함(기기): 1B 2A」)를 남긴다. CLI `aaa thread answer <id> 1A 2B [--text …]`는 같은 요청이다(채팅으로 받은 답을 coordinator가 보낼 때, 카드도 「답함」).
 - **웹.**
   - 보고서 화면 맨 위: 「지금」 줄(작업 중·답할 것·안 본 보고 수)과 「답할 것」. 질문 카드는 화면 선택 창 카드(PromptCard, herdr-web-ui) 꼴로 한 thread의 질문을 한 카드에 모은다: 질문마다 A·B 선택지와 추천 표시, 직접 쓴 답(고르지 않은 질문을 대신), 다 고르면 「답 보내기 (n)」, 덜 고르면 「추천대로 보내기」(남은 질문을 추천으로 채움). 답한 카드는 「답함 · 시각 · 기기」와 고른 것을 보이고 다음 보고가 올 때까지 한 줄로 남는다. 보기 권한은 단추가 꺼진다.
   - 주소 `#question=<thread>`(알림 url, 칩)는 보고서 목록에서 그 카드만 펼친다(2A). 다른 카드는 한 줄이고 누르면 펼친다. 같은 칩을 다시 누르면 접은 카드를 다시 펼친다.
@@ -8839,3 +8839,10 @@ rc·no2-engine·pt의 검증 셸은 동일한 `scripts/workspace_record.py`로 �
 - FRONT_API 1.219의 읽기 요청 `rules_check`는 프로젝트와 선택한 할 일 ID, 페이지 커서를 받는다. 이전 호스트는 모르는 요청으로 거절한다. `JsonPage`로 파일명과 판정만 보내고 원문은 보내지 않는다.
 - 새 작업과 같은 선별 함수로 저장소별 아홉 단계와 저장소 없는 작업을 검사한다. 할 일은 기존 표시 ID만 조회한다. 작업·할 일 식별자·시작 사본·알림을 만들지 않는다. 현재 실행의 고정 사본은 기존 `aaa rules`로 읽는다.
 - [사용법](usage.md#프로젝트-memory) · [검증](testing-brief-rules-t-3717.md)
+
+### 8.581 질문 답과 전달 메시지를 함께 접수한다(12-31, t-3777)
+
+- 마지막 선택은 임시 부분 답으로 내보내지 않는다. thread 답과 대기 메시지를 한 트랜잭션에 저장한 뒤 사건을 보낸다.
+- 처음 보낼 때와 대기를 풀 때 모두 입력 직전 같은 대기 행을 한 번만 차지한다. 쓰기 여부가 불분명하면 자동으로 재전송하지 않는다.
+- FRONT_API 1.220에서 `QuestionAnswerView.delivery_reason`은 전달 대기·보류 사유다. 이전 host는 생략한다.
+- [질문 카드](questions.md#질문별-직접-답과-의견) · [검증](testing-answer-delivery.md)

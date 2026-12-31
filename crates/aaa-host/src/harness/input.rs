@@ -258,6 +258,27 @@ impl Host {
         result
     }
 
+    fn card_prompt_block(
+        &self,
+        card: CardSend<'_>,
+        pane: &str,
+        screen: &aaa_proto::ScreenText,
+    ) -> Option<&'static str> {
+        let agent = self.pane_agent(pane);
+        let kind =
+            agent.as_ref().map(|agent| agent.harness.as_str()).or(card.target().harness.as_deref()).unwrap_or_default();
+        if modal_of(&screen.lines).is_some() || agent.as_ref().is_some_and(|a| a.activity == AgentActivity::Question) {
+            return Some("modal");
+        }
+        if crate::trust_screen::detect(kind, &screen.ansi).is_some() {
+            return Some("trust");
+        }
+        if kind == "codex" && crate::codex_focus::focus(screen).refusal().is_some() {
+            return Some("side_conversation");
+        }
+        crate::prompt_box::has_draft(kind, screen).then_some("draft")
+    }
+
     pub(super) async fn submit_steps(
         self: &Arc<Self>,
         mid: &str,
@@ -390,6 +411,13 @@ impl Host {
             self.input_event(pane, trace, "codex_focus_blocked", "stage=initial");
             return Err(before(format!("{why}: 입력하지 않았다")));
         }
+        if let Some(card) = submission.card
+            && let Some(screen) = &screen
+            && let Some(reason) = self.card_prompt_block(card, pane, screen)
+        {
+            submission.nudge_input.reason = Some(reason);
+            return Err(before("카드 답을 보낼 입력창이 막혀 있다".into()));
+        }
         if agy {
             let activity = agent.as_ref().map(|a| a.activity);
             let generating = screen.as_ref().is_some_and(|s| agy_generating(s, agy_draft.as_ref()));
@@ -443,7 +471,7 @@ impl Host {
         }
         let restart_input = submission.restart_input;
         let resume_session = restart_input.and_then(|(target, _)| target.codex_resume_session.as_deref());
-        let guard_input = exclusive || agy || restart_input.is_some();
+        let guard_input = exclusive || agy || restart_input.is_some() || submission.card.is_some();
         // 비동기 대기와 같은 시계다. 운영의 단조 시각은 그대로이며, 시험은
         // 실제 10초 받음 시한을 줄이지 않고 Tokio 시각으로 경계를 넘긴다.
         let mut deadline = tokio::time::Instant::now() + accept_wait;
@@ -530,10 +558,9 @@ impl Host {
                 submission.limit_wait = true;
                 return Err(before("사용량 한도 대기 화면에 입력하지 않았다".into()));
             }
-            if modal_of(&screen.lines).is_some()
-                || self.pane_agent(pane).is_some_and(|a| a.activity == AgentActivity::Question)
-            {
-                return Err(before("카드 답을 보내기 전에 확인창이 열렸다".into()));
+            if let Some(reason) = self.card_prompt_block(card, pane, &screen) {
+                submission.nudge_input.reason = Some(reason);
+                return Err(before("카드 답을 보내기 전에 입력창이 막혔다".into()));
             }
             if agy && !self.delivery_screen_ready(pane, &screen) {
                 let draft = self.log_agy_prompt(pane, trace, "agy_prompt_blocked", "before_card_paste", Some(&screen));
@@ -553,10 +580,6 @@ impl Host {
                 {
                     return Err(before("카드 답을 다시 보낼 입력창이 준비되지 않았다".into()));
                 }
-                if !self.claim_pending_answer(pending).map_err(|e| before(e.message))? {
-                    return Err(before("이미 처리한 카드 답이다".into()));
-                }
-                submission.resume_claimed = true;
             }
         }
         if let Some(target) = agy_pane.as_ref()
@@ -628,6 +651,12 @@ impl Host {
             let meta = crate::input_log::submit_meta(&String::from_utf8_lossy(&paste), false);
             let segmented = agy.then(|| agy_segmented_paste(&modes, text, agy_rows)).flatten();
             let separated = segmented.is_some();
+            if submission.card.is_some() {
+                if !self.claim_pending_answer(trace).map_err(|e| before(e.message))? {
+                    return Err(before("이미 처리한 카드 답이다".into()));
+                }
+                submission.resume_claimed = true;
+            }
             submission.input = MessageInput::PasteUnconfirmed;
             conn.request_watched(
                 AgentRequest::Input { session: pane.to_string(), data: B64(segmented.unwrap_or(paste)) },
@@ -1105,12 +1134,8 @@ impl Host {
         text: String,
         mode: MessageMode,
         actor: &str,
-        origin: MessageOrigin<'_>,
+        origin: MessageOrigin,
     ) -> Result<MessageView, ErrorBody> {
-        let card = match origin {
-            MessageOrigin::Card(card) => Some(card),
-            _ => None,
-        };
         let rec = self.thread_show(project, id)?;
         if rec.status != ThreadStatus::Open {
             return Err(err(ErrorCode::BadRequest, "열린 thread에만 보낸다"));
@@ -1131,9 +1156,7 @@ impl Host {
         let (pid, mid) = self.resolve_pane(&pane)?;
         self.check_running(&pid)?;
         let rec = self.load(project, id)?;
-        let target = if let Some(card) = card {
-            Some(card.target().delivery_pane.clone())
-        } else if rec.profile_restart_pane.as_deref() == Some(&pid) {
+        let target = if rec.profile_restart_pane.as_deref() == Some(&pid) {
             Some(self.thread_delivery_pane(&rec, &pid)?)
         } else {
             None
@@ -1141,30 +1164,12 @@ impl Host {
         let restart_input = target
             .as_ref()
             .filter(|target| target.require_receipt)
-            .map(|target| {
-                if target.codex_resume_session.is_some()
-                    && !self.machine_feature(&mid, aaa_proto::CODEX_RESUME_RECEIPT_FEATURE)
-                {
-                    return Err(err(
-                        ErrorCode::Unavailable,
-                        "그 머신 agent가 Codex 재개 수락 확인을 지원하지 않는다. agent를 갱신한다",
-                    ));
-                }
-                if !self.machine_feature(&mid, "chat_pages.v1") {
-                    return Err(err(
-                        ErrorCode::Unavailable,
-                        "그 머신 agent가 대화 기록을 제공하지 않는다. agent를 갱신한다",
-                    ));
-                }
-                self.live_conn(&mid).map(|conn| (target, conn.input_stamp(&pid)))
-            })
+            .map(|target| self.restart_input_stamp(target).map(|stamp| (target, stamp)))
             .transpose()?;
         let restart_input = restart_input.as_ref().map(|(target, stamp)| (*target, stamp.as_str()));
         // 확인창에 친 글은 그 창이 받는다(Enter가 선택지를 고르고, interrupt의 Esc는 「아니오」다): 먼저 답한다.
         // 기록하기 전에 거부한다(herdr-projects threads.rs `prompt_state` agent_blocked)
-        let card_screen = if card.is_some() { self.screen(&mid, &pid).await } else { None };
-        let limit_wait = card_screen.as_ref().is_some_and(|screen| limit_wait_screen(&screen.lines));
-        if !limit_wait && self.pane_agent(&pid).map(|a| a.activity) == Some(AgentActivity::Question) {
+        if self.pane_agent(&pid).map(|a| a.activity) == Some(AgentActivity::Question) {
             return Err(err(
                 ErrorCode::BadRequest,
                 format!(
@@ -1176,9 +1181,9 @@ impl Host {
         // herdr-projects threads.rs `prompt`: 신뢰 창은 Enter가 받아들이고, 사람이 입력창에 쓰던 글은 보낸 글과 섞여
         // 보내진다. 둘 다 입력하지 않고 기록하기 전에 거부한다. 읽을 수 없는 입력창(모르는 harness)은 전처럼 보낸다.
         let kind = rec.launch.as_ref().map(|l| l.harness.as_str()).unwrap_or_default();
-        let screen = if card.is_some() { card_screen } else { self.screen(&mid, &pid).await };
+        let screen = self.screen(&mid, &pid).await;
         let codex = kind == "codex" || self.codex_pane(&pid);
-        if let Some(screen) = screen.filter(|_| !limit_wait) {
+        if let Some(screen) = screen {
             if let Some(phrase) = crate::trust_screen::detect(kind, &screen.ansi) {
                 let by_user = self.trust_screens(project) == crate::trust_screen::USER;
                 return Err(err(
@@ -1213,7 +1218,7 @@ impl Host {
         let activity = self.pane_agent(&pid).map(|a| a.activity);
         match mode {
             // 잠금을 기다리는 동안 확인창이 떴으면 치지 않는다(질문이 열린 채로 둔다)
-            _ if card.is_none() && activity == Some(AgentActivity::Question) => {
+            _ if activity == Some(AgentActivity::Question) => {
                 m.state = DeliveryState::Unknown;
                 self.save_message(&m);
                 self.flow(
@@ -1235,11 +1240,26 @@ impl Host {
                     let conn = self.live_conn(&mid)?;
                     self.interrupt_for_message(&conn, &pid, None).await?;
                 }
-                self.deliver(&mut m, &mid, &pid, card, None, None).await?;
+                self.deliver(&mut m, &mid, &pid, None, None, None).await?;
             }
-            _ => self.deliver(&mut m, &mid, &pid, card, None, restart_input).await?,
+            _ => self.deliver(&mut m, &mid, &pid, None, None, restart_input).await?,
         }
         Ok(m)
+    }
+
+    pub(crate) fn restart_input_stamp(&self, target: &DeliveryPane) -> Result<String, ErrorBody> {
+        let mid = &target.machine;
+        if target.codex_resume_session.is_some() && !self.machine_feature(mid, aaa_proto::CODEX_RESUME_RECEIPT_FEATURE)
+        {
+            return Err(err(
+                ErrorCode::Unavailable,
+                "그 머신 agent가 Codex 재개 수락 확인을 지원하지 않는다. agent를 갱신한다",
+            ));
+        }
+        if !self.machine_feature(mid, "chat_pages.v1") {
+            return Err(err(ErrorCode::Unavailable, "그 머신 agent가 대화 기록을 제공하지 않는다. agent를 갱신한다"));
+        }
+        Ok(self.live_conn(mid)?.input_stamp(&target.pane))
     }
 
     pub(crate) fn queue_thread_message(
@@ -1262,6 +1282,12 @@ impl Host {
             created_at_ms: aaa_common::util::now_ms(),
         };
         self.db.insert_queued_message(&m, coordinator_instruction).map_err(crate::orch::internal)?;
+        self.note_queued_message(rec, &m, actor);
+        Ok(m)
+    }
+
+    pub(crate) fn note_queued_message(&self, rec: &ThreadRec, m: &MessageView, actor: &str) {
+        let (project, id, mode) = (&rec.project, &rec.id, m.mode);
         self.db.audit(actor, "thread_message", &format!("{project}/{id} {} {} bytes", m.id, m.text.len()));
         self.flow(
             rec,
@@ -1269,7 +1295,6 @@ impl Host {
             None,
             format!("{} {}", m.id, if mode == MessageMode::Interrupt { "interrupt" } else { "queue" }),
         );
-        Ok(m)
     }
 
     async fn interrupt_for_message(
@@ -1319,7 +1344,9 @@ impl Host {
         submission.pending_message = pending_message;
         submission.restart_input = restart_input
             .or_else(|| match card {
-                Some(CardSend::Resume(pending)) if pending.answer_target.delivery_pane.require_receipt => {
+                Some(CardSend::Initial(pending, _) | CardSend::Resume(pending))
+                    if pending.answer_target.delivery_pane.require_receipt =>
+                {
                     pending.input_stamp.as_deref().map(|stamp| (&pending.answer_target.delivery_pane, stamp))
                 }
                 _ => None,
@@ -1335,19 +1362,30 @@ impl Host {
             PreviousMessage::Unconfirmed
         });
         let r = self.submit_traced(mid, pane, Some(&m.text), on_accept, &mut submission).await.map_err(|e| e.msg);
-        if let Some(CardSend::Initial(target, inbox_body)) = card
+        // 다른 입력이 끼어 쓰기 자체가 취소됐을 때만 대기로 되돌린다.
+        if card.is_some() && submission.input == MessageInput::NotWritten && submission.resume_claimed {
+            self.db.advance_waiting_answer(&m.id, "queued", "answer_waiting").map_err(crate::orch::internal)?;
+            submission.resume_claimed = false;
+        }
+        if let Some(CardSend::Initial(pending, inbox_body)) = card
             && submission.input == MessageInput::NotWritten
         {
-            if !self.card_submission_current(CardSend::Initial(target, inbox_body), mid, pane) {
-                m.state = DeliveryState::Unknown;
-                self.save_message(m);
-                return Err(err(ErrorCode::Conflict, "카드 답의 보고나 실행 중인 pane이 바뀌었다"));
-            }
-            if submission.restart_wait || submission.limit_wait || submission.agy_busy.is_some() {
-                let stamp =
-                    restart_input.map(|(_, stamp)| stamp.to_owned()).or(submission.agy_busy.map(|(_, stamp)| stamp));
-                return self.defer_card_answer(m, target, inbox_body, stamp);
-            }
+            let reason = if submission.limit_wait {
+                "사용량 한도 대기 중"
+            } else if submission.restart_wait {
+                "재시작한 모델의 대화 기록 준비 중"
+            } else if submission.agy_busy.is_some() {
+                "작업 중"
+            } else {
+                match submission.nudge_input.reason {
+                    Some("draft") => "입력칸에 쓰던 글이 있습니다",
+                    Some("agent_question" | "modal" | "trust") => "확인창이 열려 있습니다",
+                    Some("side_conversation") => "사이드 대화에 초점이 있습니다",
+                    _ => "입력창 준비 중",
+                }
+            };
+            self.wait_for_card(pending, inbox_body, reason);
+            return Ok(());
         }
         if card.is_none() && pending_message.is_none() && submission.input == MessageInput::NotWritten {
             if submission.restart_wait
@@ -1369,7 +1407,8 @@ impl Host {
         }
         m.state = if r == Ok(true) { DeliveryState::Accepted } else { DeliveryState::Unknown };
         m.input = Some(submission.input);
-        if let Some(CardSend::Resume(pending)) = card {
+        // 먼저 대기를 푼다. 여기서 host가 멈춰도 queued 행을 재시작 때 확인할 수 있다.
+        if let Some(CardSend::Initial(pending, _) | CardSend::Resume(pending)) = card {
             self.finish_pending_answer(pending, m.state);
         }
         self.save_message(m);

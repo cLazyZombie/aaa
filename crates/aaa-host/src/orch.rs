@@ -778,6 +778,16 @@ impl Host {
         id: &str,
         f: impl FnOnce(&mut ThreadRec) -> Result<(), ErrorBody>,
     ) -> Result<ThreadRec, ErrorBody> {
+        self.update_rec_with_answer(project, id, None, f)
+    }
+
+    pub(crate) fn update_rec_with_answer(
+        &self,
+        project: &str,
+        id: &str,
+        pending: Option<&crate::answer_delivery::PendingAnswer>,
+        f: impl FnOnce(&mut ThreadRec) -> Result<(), ErrorBody>,
+    ) -> Result<ThreadRec, ErrorBody> {
         let _guard = self.rec_lock.lock().unwrap();
         let mut r = self.load(project, id)?;
         let before_slot = (r.machine_id.clone(), r.holds_worker_slot(), r.execution_stage());
@@ -789,7 +799,9 @@ impl Host {
         let clean = aaa_common::redact::json(r.clone()).map_err(|_| internal("thread 기록 가림 거부"))?;
         let json = serde_json::to_string(&clean)
             .map_err(|e| aaa_common::diagnostic::context(e, internal("thread 기록 직렬화 거부")))?;
-        if self.db.thread_save(project, id, r.status.as_str(), &json).map_err(internal)? {
+        if let Some(pending) = pending {
+            self.db.save_card_answer(&json, pending, pending.state()).map_err(internal)?;
+        } else if self.db.thread_save(project, id, r.status.as_str(), &json).map_err(internal)? {
             self.asks_bump();
         }
         if before_slot != after_slot {

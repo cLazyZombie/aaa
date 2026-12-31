@@ -9,6 +9,31 @@ pub(crate) enum MessageWithdrawal {
 }
 
 impl Db {
+    /// 답과 아직 쓰지 않은 메시지는 같이 확정한다. 어느 쪽이든 실패하면 질문은 열린 채다.
+    pub(crate) fn save_card_answer(
+        &self,
+        thread_json: &str,
+        pending: &crate::answer_delivery::PendingAnswer,
+        state: &str,
+    ) -> Result<()> {
+        let m = &pending.message;
+        let mut c = self.conn.lock().unwrap();
+        let tx = c.transaction()?;
+        anyhow::ensure!(
+            tx.execute(
+                "UPDATE threads SET data=?3, updated_at=?4 WHERE project=?1 AND id=?2 AND status='open'",
+                params![m.project, m.thread, thread_json, aaa_common::util::now_ms() as i64],
+            )? == 1,
+            "열린 질문을 저장하지 못했다"
+        );
+        tx.execute(
+            "INSERT INTO messages(id,project,thread,state,data,created_at) VALUES(?1,?2,?3,?4,?5,?6)",
+            params![m.id, m.project, m.thread, state, serde_json::to_string(pending)?, m.created_at_ms],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub(crate) fn insert_queued_message(
         &self,
         message: &aaa_proto::MessageView,
@@ -70,6 +95,14 @@ impl Db {
             "{id}의 모델 전환 대기 기록이 바뀌었다"
         );
         Ok(())
+    }
+
+    pub(crate) fn delivery_waiting(&self, id: &str, state: &str) -> Result<bool> {
+        Ok(self.conn.lock().unwrap().query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE id=?1 AND state=?2)",
+            params![id, state],
+            |row| row.get(0),
+        )?)
     }
 
     pub(crate) fn advance_waiting_answer(&self, id: &str, expected: &str, state: &str) -> Result<bool> {

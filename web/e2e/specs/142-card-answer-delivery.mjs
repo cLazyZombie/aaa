@@ -3,7 +3,8 @@ import { screenModule, setScreen } from "../lib/fixture-screen.cjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createHash } from "node:crypto";
-import { aaa, browser, domIs, pairPage, root, step, until, waitOutput, webkit } from "../lib/harness.mjs";
+import { DatabaseSync } from "node:sqlite";
+import { AA, aaa, browser, domIs, inList, pairPage, root, shots, step, until, waitOutput, webkit } from "../lib/harness.mjs";
 
 const fixture = `${root}/limit-claude.cjs`;
 const config = `${root}/c/host.toml`;
@@ -25,6 +26,10 @@ listen(dir, {
   prompt() {
     limited = false;
     return draw(rule, "❯ ", rule, "? for shortcuts");
+  },
+  draft() {
+    limited = true;
+    return draw(rule, "❯ el", rule, "? for shortcuts");
   },
   limit() {
     limited = true;
@@ -167,7 +172,104 @@ async function answerInPane(engine, width, omitBeforeResume = false) {
   }
 }
 
+// 칩과 열린 카드가 같은 질문을 본다. 응답을 붙잡은 사이 보고를 다시 수집한다.
+async function draftDelivery() {
+  const t = aaa("thread", "start", "demo", "--title", "입력칸 대기", "--machine", "labA",
+    "--profile", "limit-test", "--kind", "dir", "--task-file", task);
+  const dir = `${root}/${t.id}`;
+  await until("brief 전달", () => aaa("thread", "show", t.id).brief === "delivered");
+  await waitOutput(t.pane, "Working");
+  await setScreen(dir, "draft");
+  await waitOutput(t.pane, "❯ el");
+  const report = "[결정 필요] 선택\n\n## Questions\n### 1. 자리를 유지할까\n- A 유지\n- B 바꿈\n";
+  fs.writeFileSync(`${t.work_dir}/report.md`, report);
+  const show = () => aaa("thread", "show", t.id);
+  const q = await until("질문 수집", () => show().questions);
+  const id = q.items[0].id;
+  const transcript = `${root}/claude/projects/-lab-card/answer.jsonl`;
+  fs.mkdirSync(`${root}/claude/projects/-lab-card`, { recursive: true });
+  fs.writeFileSync(transcript, [
+    { type: "user", message: { role: "user", content: "질문 상태" } },
+    { type: "assistant", message: { content: [{ type: "text", text: `aaa:question/${id}` }] } },
+  ].map(x => JSON.stringify(x) + "\n").join(""));
+  aaa("tab", "create", "--machine", "labA", "--label", "card-chat", "--", "/bin/sh", "-c", '"$0" hook --agent claude "$1"; exec cat', AA,
+    JSON.stringify({ hook_event_name: "SessionStart", session_id: "6a1f0c2e-3b4d-4e5f-8a9b-0c1d2e3f4a52", source: "startup", transcript_path: transcript }));
+  const first = await pairPage(browser, aaa("web", "pair").code, { width: 1280, height: 844 });
+  const other = await pairPage(browser, aaa("web", "pair").code, { width: 1280, height: 844 }, { hash: `#question=${id}` });
+  const { page } = first;
+  try {
+    await inList(page, "pane-card-chat");
+    await page.getByTestId("chat-toggle").waitFor();
+    if (!(await page.getByTestId("chat").count())) await page.getByTestId("chat-toggle").click();
+    const pick = page.locator(`[data-testid="app-ref-pick"][data-question="${id}"][data-letter="A"]`).first();
+    const chip = page.locator(`[data-testid="app-ref"][data-target="${id}"]`).first();
+    const card = other.page.getByTestId(`thread-ask-${t.id}`);
+    const send = card.getByTestId("thread-ask-send");
+    await card.getByTestId("thread-ask-pick-1A").click();
+    const db = new DatabaseSync(`${root}/s/host/host.db`);
+    try {
+      db.exec("CREATE TRIGGER reject_answer BEFORE INSERT ON messages WHEN NEW.state='answer_waiting' BEGIN SELECT RAISE(ABORT, '시험 저장 거절'); END;");
+      await send.click();
+      await card.getByRole("alert").filter({ hasText: "시험 저장 거절" }).waitFor();
+      assert.ok(await send.isEnabled());
+      await pick.click();
+      await page.locator(".app-ref-error", { hasText: "시험 저장 거절" }).first().waitFor();
+      assert.ok(await pick.isEnabled());
+      assert.equal(show().questions.answer, null);
+      assert.equal(show().questions.draft, undefined);
+    } finally {
+      db.exec("DROP TRIGGER IF EXISTS reject_answer");
+      db.close();
+    }
+    await page.route("**/api/v1/call", async route => {
+      const data = route.request().postDataJSON();
+      if (data?.op !== "question_reply") return route.fallback();
+      const response = await route.fetch();
+      if ((await response.json()).ok) {
+        fs.writeFileSync(`${t.work_dir}/report.md`, report.replace("선택", "진행 갱신"));
+        await until("같은 질문을 다시 수집", () => show().report_hash !== q.report_hash);
+      }
+      await route.fulfill({ response });
+    });
+    const result = page.waitForResponse(r => r.url().endsWith("/api/v1/call") && r.request().postDataJSON()?.op === "question_reply");
+    await pick.click();
+    const reply = await (await result).json();
+    assert.ok(reply.ok, JSON.stringify({ error: reply.err, chip: await chip.textContent(), current: show().questions }));
+    assert.equal(show().questions.items[0].id, id);
+    assert.equal(show().questions.answer.delivery, "waiting");
+    const waiting = other.page.locator('[data-testid="ask-done-card"][data-delivery="waiting"]');
+    await waiting.waitFor();
+    assert.match(await waiting.innerText(), /입력칸에 쓰던 글/);
+    await other.page.reload();
+    await waiting.waitFor();
+    if (shots) await waiting.screenshot({ path: `${shots}/142-waiting.png`, animations: "disabled" });
+    assert.match(await chip.textContent(), /전달 대기 · 1A/);
+    const duplicate = await other.page.evaluate(async id => (await fetch("/api/v1/call", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ op: "question_reply", project: "demo", id, choice: "B", text: null }),
+    })).json(), id);
+    assert.ok(duplicate.err);
+    assert.equal(fs.existsSync(`${dir}/blocked`), false);
+    await setScreen(dir, "prompt");
+    await until("입력칸이 비었다", () => show().agent?.activity === "idle" || fs.existsSync(`${dir}/answers`));
+    if (!fs.existsSync(`${dir}/answers`)) aaa("ticker", "tick");
+    await until("입력칸을 비우면 전달", () => show().questions.answer?.delivery == null && fs.existsSync(`${dir}/answers`));
+    await domIs(page, "전달 뒤 칩", id => document.querySelector(`[data-testid="app-ref"][data-target="${id}"]`)?.textContent.includes("답함 · 1A"), id);
+    aaa("ticker", "tick");
+    const answers = fs.readFileSync(`${dir}/answers`, "utf8").trimEnd().split("\n").map(JSON.parse);
+    assert.deepEqual(answers, [`보고의 질문에 대한 사용자 답(1A)\n1A. ${id} 자리를 유지할까 — 유지`]);
+    assert.deepEqual([...first.errors, ...other.errors], []);
+  } finally {
+    await page.context().close();
+    await other.page.context().close();
+  }
+}
+
 export default async function () {
+  await step("입력칸에 글이 있으면 칩과 두 번째 기기에서 저장한 답의 전달을 기다린다", async () => {
+    if (!aaa("project", "list").projects.some(p => p.name === "demo")) aaa("project", "create", "demo");
+    await draftDelivery();
+  });
   await step("한도 대기 카드 답을 재개 후 한 번만 받는다 — Chromium", async () => {
     if (!aaa("project", "list").projects.some(p => p.name === "demo")) aaa("project", "create", "demo");
     await answerInPane(browser, 1280);

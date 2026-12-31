@@ -10,7 +10,7 @@ import { ListId } from "./ListId";
 // 고른 답·때·기기)과 「그때 보고」를 보인다. 질문 카드 꼴은 화면 선택 창 카드(PromptCard, herdr-web-ui)를 따른다.
 import { QuestionReports } from "./QuestionReports";
 import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
-import { Check, ChevronRight, CircleQuestionMark, ListChecks, Lock, Maximize2, MessageSquareReply, PenLine, Send, Trash2, Bot, X } from "lucide-react";
+import { Check, ChevronRight, CircleQuestionMark, Clock, ListChecks, Lock, Maximize2, MessageSquareReply, PenLine, Send, Trash2, Bot, X } from "lucide-react";
 import type { TaskAttentionAction, TaskView, AutoDecision, AskRecord, FrontResponse, ImplementationModel, OwnerChoice, ThreadQuestion, ThreadQuestions, ThreadView, UserRequestView } from "./gen/proto";
 import { ApiError, call, onAsksChanged, startAnswerTiming, type AnswerTiming } from "./api";
 import { Markdown, OpenDocContext, MarkdownImageContext, MarkdownAttachmentContext } from "./Markdown";
@@ -305,10 +305,10 @@ function TaskAttentionCard({ task, canControl, onAnswer, onOpenTask, onThread }:
   </section>;
 }
 
-function KindChip({ kind, done }: { kind: keyof typeof KIND_ICON; done?: string }) {
-  const Icon = done ? Check : KIND_ICON[kind];
+function KindChip({ kind, done, pending }: { kind: keyof typeof KIND_ICON; done?: string; pending?: boolean }) {
+  const Icon = pending ? Clock : done ? Check : KIND_ICON[kind];
   return (
-    <span className={`ask-kind is-${done ? "done" : kind}`}>
+    <span className={`ask-kind is-${done && !pending ? "done" : kind}`}>
       <Icon aria-hidden="true" />
       {done ?? KIND_LABEL[kind]}
     </span>
@@ -717,13 +717,14 @@ function DoneCard({ r, canControl, uploads: uploadsNow, project, onForget, onCor
   return (
     <section className="prompt-card thread-ask-card ask-card is-answered" data-testid="ask-done-card" data-kind={r.kind} data-delivery={r.answer?.delivery}>
       <header className="prompt-card-header">
-        <KindChip kind={r.kind} done={r.answer ? `${answerStatus(r.answer.delivery)} ${r.summary}${r.revisions?.length ? " · 고침" : ""}` : r.summary} />
+        <KindChip kind={r.kind} pending={!!r.answer?.delivery} done={r.answer ? `${answerStatus(r.answer.delivery)} ${r.summary}${r.revisions?.length ? " · 고침" : ""}` : r.summary} />
         {r.kind === "question" ? (
           <button type="button" className="linkish prompt-card-where" onClick={() => onThread(r.subject)} title="thread 열기">{r.subject} · {r.title || r.subject}</button>
         ) : (
           <span className="prompt-card-where">{KIND_LABEL[r.kind]}</span>
         )}
       </header>
+      {r.answer?.delivery && r.answer.delivery_reason && <p className="ask-done-text" role="status">{r.answer.delivery_reason}</p>}
       <QuestionReports items={r.items} body={r.body} reportId={r.report_id} base={base} />
       {r.kind !== "question" && <h2 className="ask-card-title">{r.items.length === 0 && r.question_id && <code>{r.question_id} </code>}{r.title}</h2>}
       <p className="ask-done-when" data-testid="ask-done-when">{r.asked_ms > 0 && <>물은 때 {when(r.asked_ms)} · </>}{first && now
@@ -861,7 +862,7 @@ function DoneCard({ r, canControl, uploads: uploadsNow, project, onForget, onCor
           </span>
         </div>
       ) : <div className="thread-ask-foot">
-        <span className="muted" data-testid="ask-correct-state">{correction && now ? <>{!correction.open && <Lock aria-hidden="true" className="ask-lock" />} {correction.note}</>
+        <span className="muted" data-testid="ask-correct-state">{r.answer?.delivery ? null : correction && now ? <>{!correction.open && <Lock aria-hidden="true" className="ask-lock" />} {correction.note}</>
           : r.kind === "question" ? r.answer ? "답할 때의 사본이다. 그 뒤 새 보고가 와도 남는다" : "새 보고로 질문이 닫혔다. 선택한 답은 없다" : "처리한 때의 사본이다"}</span>
         <span className="ask-buttons">
           {now && correction && canControl && r.kind !== "task" && (

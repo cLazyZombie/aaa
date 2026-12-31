@@ -2789,7 +2789,7 @@ questions?: ThreadQuestions, };
 
 export type AnswerDelivery = "waiting" | "held";
 
-export type QuestionAnswerView = { delivery?: AnswerDelivery, implementation_model?: ImplementationModel,
+export type QuestionAnswerView = { delivery?: AnswerDelivery, delivery_reason?: string, implementation_model?: ImplementationModel,
 /**
  * 질문마다 고른 선택지 번호(0부터). 고르지 않고 직접 쓴 질문은 null
  */

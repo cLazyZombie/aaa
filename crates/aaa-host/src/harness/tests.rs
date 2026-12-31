@@ -589,8 +589,8 @@ async fn card_answers_wait_for_the_same_report_and_pane_and_start_input_once() {
         assert!(writes.lock().unwrap().is_empty(), "{case:?}: 한도 대기 중 입력");
         if case == Case::ClaimedBeforeRestart {
             let claimed = serde_json::from_str::<PendingAnswer>(&pending()[0]).unwrap();
-            assert!(h.claim_pending_answer(&claimed).unwrap());
-            assert!(!h.claim_pending_answer(&claimed).unwrap());
+            assert!(h.claim_pending_answer(&claimed.message.id).unwrap());
+            assert!(!h.claim_pending_answer(&claimed.message.id).unwrap());
             h.forget_queued_messages();
             running.send_replace(true);
             h.pending_delivery_pass("demo").await;
@@ -676,11 +676,10 @@ async fn restarted_input_waits_for_its_transcript_and_is_written_once() {
     };
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    use crate::answer_delivery::MessageOrigin;
-
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Case {
         Card,
+        ClearDraft,
         Message,
         Interrupt,
         ManualInput,
@@ -695,6 +694,7 @@ async fn restarted_input_waits_for_its_transcript_and_is_written_once() {
     const SESSION: &str = "11111111-2222-4333-8444-555555555555";
     for case in [
         Case::Card,
+        Case::ClearDraft,
         Case::Message,
         Case::Interrupt,
         Case::ManualInput,
@@ -760,16 +760,27 @@ async fn restarted_input_waits_for_its_transcript_and_is_written_once() {
         let agent_conn = conn.clone();
         let has_transcript = ready.clone();
         let reads = verification_reads.clone();
-        let answer = "지금 구현";
+        let answer = if case == Case::ClearDraft {
+            "보고의 질문에 대한 사용자 답(1A)\n1A. 구현 — 지금 구현"
+        } else {
+            "지금 구현"
+        };
         let fake = tokio::spawn(async move {
             let mut entered = false;
             let mut typed = false;
             let mut hides_prompt = interrupt;
+            let mut draft = case == Case::ClearDraft;
             while let Some((_, bytes)) = frames.recv().await {
                 let LinkMsg::Req { id, body, .. } = serde_json::from_slice(&bytes).unwrap() else { panic!("요청") };
                 let reply = match body {
                     AgentRequest::Screen { .. } => {
-                        let prompt = if typed { answer } else { "" };
+                        let prompt = if draft {
+                            "el"
+                        } else if typed {
+                            answer
+                        } else {
+                            ""
+                        };
                         let s = if hides_prompt {
                             "✻ Working… (1s · esc to interrupt)".to_string()
                         } else if codex {
@@ -846,6 +857,10 @@ async fn restarted_input_waits_for_its_transcript_and_is_written_once() {
                     AgentRequest::Input { session, data } => {
                         assert_eq!(session, "s");
                         let activity = match data.0.as_slice() {
+                            b"\x15" => {
+                                draft = false;
+                                "idle"
+                            }
                             b"\r" => {
                                 entered = true;
                                 "working"
@@ -871,11 +886,24 @@ async fn restarted_input_waits_for_its_transcript_and_is_written_once() {
             }
         });
         let deliver = || h.load("demo", &rec.id).unwrap().question_answer.unwrap().delivery;
-        let message = if card {
+        let message = if case == Case::ClearDraft {
+            let view = h
+                .thread_answer("demo", &rec.id, "report-a", vec![Some(0)], None, vec![], "device:fixture")
+                .await
+                .unwrap();
+            assert_eq!(
+                view.questions.unwrap().answer.unwrap().delivery_reason.as_deref(),
+                Some("입력칸에 쓰던 글이 있습니다")
+            );
+            serde_json::from_str::<MessageView>(&h.db.pending_deliveries("demo").unwrap()[0].1).unwrap()
+        } else if card {
             let target = h.restarted_answer_target(&rec, "report-a", 1).await.unwrap();
-            h.update_rec("demo", &rec.id, |r| {
+            let mut pending = PendingAnswer::new(&target, answer.into(), None);
+            pending.input_stamp = Some(h.restart_input_stamp(&target.delivery_pane).unwrap());
+            h.update_rec_with_answer("demo", &rec.id, Some(&pending), |r| {
                 r.question_answer = Some(aaa_proto::QuestionAnswerView {
-                    delivery: None,
+                    delivery: Some(AnswerDelivery::Waiting),
+                    delivery_reason: None,
                     implementation_model: None,
                     picks: vec![Some(0)],
                     text: None,
@@ -884,19 +912,11 @@ async fn restarted_input_waits_for_its_transcript_and_is_written_once() {
                     by: "검수자".into(),
                     at_ms: 1,
                 });
+                Ok(())
             })
             .unwrap();
-            let message = h
-                .thread_message_inner(
-                    "demo",
-                    &rec.id,
-                    answer.into(),
-                    MessageMode::Queue,
-                    "device:fixture",
-                    MessageOrigin::Card(CardSend::Initial(&target, answer)),
-                )
-                .await
-                .unwrap();
+            let mut message = pending.message.clone();
+            h.deliver(&mut message, "m", "s", Some(CardSend::Initial(&pending, answer)), None, None).await.unwrap();
             assert_eq!(deliver(), Some(AnswerDelivery::Waiting));
             assert!(
                 h.thread_answer("demo", &rec.id, "report-a", vec![Some(0)], None, vec![], "device:fixture")
@@ -943,6 +963,10 @@ async fn restarted_input_waits_for_its_transcript_and_is_written_once() {
         assert!(written.try_recv().is_err());
 
         match case {
+            Case::ClearDraft => {
+                conn.request(AgentRequest::Input { session: "s".into(), data: B64(vec![0x15]) }).await.unwrap();
+                assert_eq!(written.try_recv().unwrap(), [0x15]);
+            }
             Case::ManualInput | Case::CodexManualInput => {
                 for bytes in [answer.as_bytes(), b"\r"] {
                     conn.request(AgentRequest::Input { session: "s".into(), data: B64(bytes.to_vec()) }).await.unwrap();
@@ -979,7 +1003,12 @@ async fn restarted_input_waits_for_its_transcript_and_is_written_once() {
                 assert_eq!(message_row().input, Some(MessageInput::NotWritten));
                 assert_eq!(notice(if card { "question answer held" } else { "message held" }).unwrap().id, waiting.id);
             }
-            Case::Card | Case::Message | Case::Interrupt | Case::CodexResume | Case::CodexInterrupt => {
+            Case::Card
+            | Case::ClearDraft
+            | Case::Message
+            | Case::Interrupt
+            | Case::CodexResume
+            | Case::CodexInterrupt => {
                 if interrupt {
                     assert_eq!(written.try_recv().unwrap(), b"\x1b");
                 }
@@ -2930,6 +2959,7 @@ async fn agy_defers_unwritten_input_until_the_same_empty_pane() {
         ReportChanged,
         PaneChanged,
         ManualAnswer,
+        ManualWhileLocked,
     }
     for case in [
         Case::Message,
@@ -2941,6 +2971,7 @@ async fn agy_defers_unwritten_input_until_the_same_empty_pane() {
         Case::ReportChanged,
         Case::PaneChanged,
         Case::ManualAnswer,
+        Case::ManualWhileLocked,
     ] {
         let (h, _lab) = host_with_pane();
         let generating = matches!(case, Case::GeneratingMessage | Case::GeneratingAnswer | Case::GeneratingBeforePaste);
@@ -2991,7 +3022,7 @@ async fn agy_defers_unwritten_input_until_the_same_empty_pane() {
                         screens += 1;
                         let screen = if let Some(body) = &draft {
                             agy_test_screen(&body.replace('\n', "\n  "), true)
-                        } else if case == Case::Draft {
+                        } else if case == Case::Draft && !released.load(Ordering::Relaxed) {
                             agy_test_screen("사람이 쓰던 글", true)
                         } else {
                             agy_test_screen("", false)
@@ -3049,6 +3080,35 @@ async fn agy_defers_unwritten_input_until_the_same_empty_pane() {
             }
         });
         let message = matches!(case, Case::Message | Case::GeneratingMessage);
+        if case == Case::ManualWhileLocked {
+            let lock = h.deliver_lock.lock().await;
+            let mut events = h.thread_events.subscribe();
+            let reply = h.thread_answer("demo", &rec.id, "report-a", vec![Some(0)], None, vec![], "device:fixture");
+            tokio::pin!(reply);
+            tokio::select! {
+                result = &mut reply => panic!("잠금을 기다리지 않았다: {result:?}"),
+                event = events.recv() => assert!(event.unwrap().questions.unwrap().answer.is_some()),
+            }
+            manual
+                .request(AgentRequest::Input {
+                    session: "s".into(),
+                    data: B64("보고의 질문에 대한 사용자 답(1A)\r".as_bytes().to_vec()),
+                })
+                .await
+                .unwrap();
+            release.store(true, Ordering::Relaxed);
+            agy_test_activity(&h, "idle", 3);
+            drop(lock);
+            reply.await.unwrap();
+            h.pending_delivery_pass("demo").await;
+            assert_eq!(writes.lock().unwrap().len(), 1, "사람이 직접 넣은 답만 있다");
+            assert_eq!(
+                h.thread_show("demo", &rec.id).unwrap().questions.unwrap().answer.unwrap().delivery,
+                Some(AnswerDelivery::Held)
+            );
+            fake.abort();
+            continue;
+        }
         if message {
             let m = h.thread_message("demo", &rec.id, "메시지".into(), MessageMode::Queue, "test").await.unwrap();
             assert_eq!(m.state, DeliveryState::Queued);
@@ -3056,16 +3116,8 @@ async fn agy_defers_unwritten_input_until_the_same_empty_pane() {
         } else {
             let result =
                 h.thread_answer("demo", &rec.id, "report-a", vec![Some(0)], None, vec![], "device:fixture").await;
-            if case == Case::Draft {
-                assert!(result.unwrap_err().message.starts_with("draft_in_box:"));
-                assert!(h.thread_show("demo", &rec.id).unwrap().questions.unwrap().answer.is_none());
-                assert!(h.db.pending_deliveries("demo").unwrap().is_empty());
-                assert!(writes.lock().unwrap().is_empty());
-                fake.abort();
-                continue;
-            }
             let answer = result.unwrap();
-            assert_eq!(answer.questions.unwrap().answer.unwrap().delivery, Some(AnswerDelivery::Waiting));
+            assert_eq!(answer.questions.unwrap().answer.unwrap().delivery, Some(AnswerDelivery::Waiting), "{case:?}");
         }
         h.pending_delivery_pass("demo").await;
         assert_eq!(h.db.pending_deliveries("demo").unwrap().len(), 1);
@@ -3100,7 +3152,7 @@ async fn agy_defers_unwritten_input_until_the_same_empty_pane() {
         h.pending_delivery_pass("demo").await;
         assert!(h.db.pending_deliveries("demo").unwrap().is_empty(), "{case:?}");
         let writes = writes.lock().unwrap();
-        if message || generating || case == Case::Answer {
+        if message || generating || matches!(case, Case::Answer | Case::Draft) {
             assert_eq!(writes.len(), 2, "{case:?}");
             assert!(writes[0].starts_with(b"\x1b[200~"));
             assert_eq!(writes[1], b"\r");
@@ -3240,6 +3292,59 @@ fn spawn_codex_fake(h: &Arc<Host>, fake: Arc<std::sync::Mutex<CodexFake>>) -> to
             }
         }
     })
+}
+
+/// 마지막 선택의 저장 실패로 부분 답·답함 사건이 새지 않으며 같은 질문으로 다시 답할 수 있다.
+#[tokio::test]
+async fn card_answer_storage_failure_does_not_publish_or_reserve_the_last_pick() {
+    let (h, _lab) = host_with_pane();
+    let r = codex_fake_thread(&h);
+    let fake = Arc::new(std::sync::Mutex::new(CodexFake { cols: 100, main: "el".into(), ..Default::default() }));
+    let agent = spawn_codex_fake(&h, fake.clone());
+    let id = h.thread_show("demo", &r.id).unwrap().questions.unwrap().items[0].id.clone().unwrap();
+    let mut events = h.thread_events.subscribe();
+    h.db.conn_for_test()
+        .execute_batch(
+            "CREATE TEMP TRIGGER reject_answer BEFORE INSERT ON messages
+         WHEN NEW.state='answer_waiting' BEGIN SELECT RAISE(ABORT,'answer not saved'); END;",
+        )
+        .unwrap();
+    let reply = || h.reply_by_id("demo", &id, Some("A"), None, "device:fixture");
+    let failure = reply().await.unwrap_err();
+    assert!(failure.message.contains("answer not saved"), "{failure:?}");
+    let q = h.thread_show("demo", &r.id).unwrap().questions.unwrap();
+    assert!(q.draft.is_none() && q.answer.is_none());
+    assert!(h.db.pending_deliveries("demo").unwrap().is_empty());
+    assert!(matches!(events.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
+    h.db.conn_for_test().execute_batch("DROP TRIGGER reject_answer").unwrap();
+    // 웹이 저장 사건을 받고 연결을 닫아도 전송을 계속한다. 초기 상태가 없어도 실행 기록으로 초안을 보호한다.
+    let guard = h.deliver_lock.lock().await;
+    h.inner.lock().unwrap().panes.get_mut("s").unwrap().agent = None;
+    tokio::select! {
+        result = reply() => panic!("입력 잠금을 기다리기 전에 끝났다: {result:?}"),
+        event = events.recv() => assert!(event.unwrap().questions.unwrap().answer.is_some()),
+    }
+    drop(guard);
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while events.recv().await.unwrap().questions.unwrap().answer.unwrap().delivery_reason.as_deref()
+            != Some("입력칸에 쓰던 글이 있습니다")
+        {}
+    })
+    .await
+    .unwrap();
+    h.on_harness("m", codex_event("idle", 2));
+    let answer = h.thread_show("demo", &r.id).unwrap().questions.unwrap().answer.unwrap();
+    assert_eq!(answer.delivery, Some(aaa_proto::AnswerDelivery::Waiting));
+    assert_eq!(answer.delivery_reason.as_deref(), Some("입력칸에 쓰던 글이 있습니다"));
+    assert_eq!(h.db.pending_deliveries("demo").unwrap().len(), 1);
+    assert!(fake.lock().unwrap().writes.is_empty());
+    fake.lock().unwrap().main.clear();
+    h.pending_delivery_pass("demo").await;
+    h.pending_delivery_pass("demo").await;
+    assert_eq!(fake.lock().unwrap().writes.len(), 2);
+    let answer = h.thread_show("demo", &r.id).unwrap().questions.unwrap().answer.unwrap();
+    assert_eq!((answer.delivery, answer.delivery_reason), (None, None));
+    agent.abort();
 }
 
 /// 사이드 대화가 초점을 가졌으면 기록하기 전에 거부하고 아무 키도 쓰지 않는다. 본 작업 입력칸에 초점이 있으면 사이드에 남은 글과

@@ -565,6 +565,7 @@ impl Host {
             items,
             answer: Some(QuestionAnswerView {
                 delivery: None,
+                delivery_reason: None,
                 implementation_model: None,
                 comments: crate::answer::normalize_comments(comments),
                 picks,

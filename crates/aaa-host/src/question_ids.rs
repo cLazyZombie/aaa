@@ -188,6 +188,7 @@ impl Host {
         let last = answers.iter().flatten().max_by_key(|a| a.at_ms)?;
         Some(QuestionAnswerView {
             delivery: None,
+            delivery_reason: None,
             implementation_model: None,
             picks,
             text: None,
@@ -434,6 +435,7 @@ impl Host {
         }
         let answer = QuestionAnswerView {
             delivery: None,
+            delivery_reason: None,
             implementation_model: None,
             comments: Vec::new(),
             picks: vec![pick],
@@ -442,34 +444,49 @@ impl Host {
             by: if auto { "coordinator(auto)".into() } else { self.answered_by(actor) },
             at_ms: aaa_common::util::now_ms(),
         };
-        {
+        // 마지막 선택은 부분 답으로 공개하지 않는다. 이전 선택과 합친 뒤 완성된 답으로만 저장한다.
+        // 같은 묶음의 다른 선택이 이 검사와 부분 답 저장 사이에 끼지 못하게 한다.
+        let complete = {
             let _guard = self.rec_lock.lock().unwrap();
             if target.kind == "thread" {
                 let current = self.load(project, &target.subject)?;
-                // 개별 ID와 위치는 아래 DB claim이 맞춘다. 이전 기록의 질문 본문에는 ID가 없을 수 있다.
                 if current.question_answer.is_some()
                     || self.thread_question_revision(&current).as_deref() != Some(&hash)
                 {
                     return Err(err(ErrorCode::Conflict, "이미 답했거나 바뀐 질문이다"));
                 }
             }
-            if !self.db.question_claim_draft(&target, &answer).map_err(internal)? {
+            let mut picks = Vec::new();
+            let mut comments = Vec::new();
+            for q in &items {
+                let key = q.id.as_deref().ok_or_else(|| internal("질문 번호가 없다"))?;
+                let saved = self
+                    .db
+                    .question_target(Some(project), key)
+                    .map_err(internal)?
+                    .ok_or_else(|| err(ErrorCode::Conflict, "질문이 바뀌었다"))?;
+                let part = if key == id {
+                    if saved.draft.is_some() || saved.revision != target.revision || saved.position != target.position {
+                        return Err(err(ErrorCode::Conflict, "이미 답했거나 바뀐 질문이다"));
+                    }
+                    Some(&answer)
+                } else {
+                    saved.draft.as_ref()
+                };
+                if let Some(part) = part {
+                    picks.push(part.picks.first().copied().flatten());
+                    comments.push(part.text.clone());
+                }
+            }
+            let complete = picks.len() == items.len();
+            if (!complete || target.kind != "thread")
+                && !self.db.question_claim_draft(&target, &answer).map_err(internal)?
+            {
                 return Err(err(ErrorCode::Conflict, "이미 답했거나 바뀐 질문이다"));
             }
-        }
-        let complete = items.iter().all(|q| {
-            q.id.as_ref().is_some_and(|id| {
-                self.db
-                    .question_target(Some(project), id)
-                    .inspect_err(|error| {
-                        aaa_common::diagnostic::observe(error, "선택 자료를 읽지 못해 기존 fallback을 쓴다")
-                    })
-                    .ok()
-                    .flatten()
-                    .is_some_and(|t| t.draft.is_some())
-            })
-        });
-        if !complete {
+            complete.then_some((picks, comments))
+        };
+        let Some((picks, comments)) = complete else {
             self.asks_bump();
             if target.kind == "thread" {
                 let rec = self.load(project, &target.subject)?;
@@ -490,23 +507,23 @@ impl Host {
             } else {
                 FrontResponse::Done
             });
-        }
-        let draft = self.question_draft(project, &items).ok_or_else(|| err(ErrorCode::Internal, "답 기록이 없다"))?;
+        };
         let result = if target.kind == "thread" {
-            self.thread_answer(project, &target.subject, &hash, draft.picks, draft.text, draft.comments, actor)
+            self.thread_answer(project, &target.subject, &hash, picks, None, comments, actor)
                 .await
                 .map(Box::new)
                 .map(FrontResponse::Thread)
         } else if auto {
-            self.ask_answer_apply(project, &target.subject, &hash, draft.picks, draft.text, draft.comments, actor)
+            self.ask_answer_apply(project, &target.subject, &hash, picks, None, comments, actor)
                 .map(|()| FrontResponse::Done)
         } else {
-            self.ask_answer(project, &target.subject, &hash, draft.picks, draft.text, draft.comments, actor)
+            self.ask_answer(project, &target.subject, &hash, picks, None, comments, actor)
         };
-        if result
-            .as_ref()
-            .inspect_err(|error| aaa_common::diagnostic::observe(*error, "성공 여부만 쓰는 분기의 하위 오류"))
-            .is_err()
+        if target.kind != "thread"
+            && result
+                .as_ref()
+                .inspect_err(|error| aaa_common::diagnostic::observe(*error, "성공 여부만 쓰는 분기의 하위 오류"))
+                .is_err()
         {
             self.db.question_set_draft(&target, target.draft.as_ref()).map_err(internal)?;
         }

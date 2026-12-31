@@ -141,6 +141,7 @@ fn orphan_thread_reference_stays_a_coordinator_question_across_reports_and_recon
     rec.questions = aaa_proto::report_questions(BODY);
     let answer = QuestionAnswerView {
         delivery: None,
+        delivery_reason: None,
         implementation_model: None,
         comments: Vec::new(),
         picks: vec![Some(0), Some(1)],

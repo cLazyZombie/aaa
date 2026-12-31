@@ -91,6 +91,8 @@ pub(crate) struct AnswerTarget {
     report_id: Option<String>,
     #[serde(flatten)]
     pub(crate) delivery_pane: DeliveryPane,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) harness: Option<String>,
     answer_at_ms: u64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     require_idle_prompt: bool,
@@ -161,23 +163,45 @@ pub(crate) struct PendingAnswer {
     restart_actor: Option<String>,
 }
 
+impl PendingAnswer {
+    pub(crate) fn new(target: &AnswerTarget, text: String, restart_actor: Option<String>) -> Self {
+        Self {
+            message: MessageView {
+                id: crate::harness::short_id("m"),
+                project: target.project.clone(),
+                thread: target.thread.clone(),
+                mode: aaa_proto::MessageMode::Queue,
+                state: DeliveryState::Queued,
+                input: Some(MessageInput::NotWritten),
+                text,
+                created_at_ms: aaa_common::util::now_ms(),
+            },
+            answer_target: target.clone(),
+            input_stamp: None,
+            restart_actor,
+        }
+    }
+
+    pub(crate) fn state(&self) -> &'static str {
+        if self.restart_actor.is_some() { RESTART } else { WAITING }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum CardSend<'a> {
-    Initial(&'a AnswerTarget, &'a str),
+    Initial(&'a PendingAnswer, &'a str),
     Resume(&'a PendingAnswer),
 }
 
-pub(crate) enum MessageOrigin<'a> {
+pub(crate) enum MessageOrigin {
     Ordinary,
     Coordinator,
-    Card(CardSend<'a>),
 }
 
 impl CardSend<'_> {
     pub(crate) fn target(&self) -> &AnswerTarget {
         match self {
-            Self::Initial(target, _) => target,
-            Self::Resume(pending) => &pending.answer_target,
+            Self::Initial(pending, _) | Self::Resume(pending) => &pending.answer_target,
         }
     }
 
@@ -202,6 +226,12 @@ impl Host {
             report_changed_ms: rec.report_changed_ms,
             report_id: self.question_report_version(rec),
             delivery_pane: self.thread_delivery_pane(rec, pane)?,
+            harness: rec
+                .launch
+                .as_ref()
+                .map(|l| l.harness.clone())
+                .or_else(|| self.pane_agent(pane).map(|a| a.harness))
+                .or_else(|| self.inner.lock().unwrap().panes.get(pane).and_then(|p| p.info.harness.clone())),
             answer_at_ms,
             require_idle_prompt: false,
         })
@@ -303,72 +333,26 @@ impl Host {
             && self.delivery_pane_matches(&target.delivery_pane) == Some(true)
     }
 
-    fn save_pending_answer(&self, pending: &PendingAnswer, state: &str) -> Result<(), ErrorBody> {
+    /// 입력을 쓰기 직전에만 DB에서 대기 행을 한 번 차지한다.
+    pub(crate) fn claim_pending_answer(&self, id: &str) -> Result<bool, ErrorBody> {
+        self.db.advance_waiting_answer(id, WAITING, "queued").map_err(internal)
+    }
+
+    pub(crate) fn wait_for_card(&self, pending: &PendingAnswer, inbox_body: &str, reason: &str) {
         let m = &pending.message;
-        let data = serde_json::to_string(pending).map_err(internal)?;
-        self.db.rec_put("messages", &m.id, state, &data, (&m.project, &m.thread)).map_err(internal)
-    }
-
-    /// 같은 메시지 ID를 유지한다. 재개 전 이 행을 옮겨야 host 재시작 때 이미 시작한 입력을 다시 보내지 않는다.
-    pub(crate) fn claim_pending_answer(&self, pending: &PendingAnswer) -> Result<bool, ErrorBody> {
-        self.db.advance_waiting_answer(&pending.message.id, WAITING, "queued").map_err(internal)
-    }
-
-    pub(crate) fn defer_card_answer(
-        &self,
-        m: &MessageView,
-        target: &AnswerTarget,
-        inbox_body: &str,
-        input_stamp: Option<String>,
-    ) -> Result<(), ErrorBody> {
-        let pending =
-            PendingAnswer { message: m.clone(), answer_target: target.clone(), input_stamp, restart_actor: None };
-        self.wait_for_card(&pending, inbox_body)
-    }
-
-    pub(crate) fn defer_implementation_restart(
-        &self,
-        rec: &ThreadRec,
-        target: &AnswerTarget,
-        text: String,
-        inbox_body: &str,
-        actor: &str,
-    ) -> Result<MessageView, ErrorBody> {
-        if !self.card_submission_current(
-            CardSend::Initial(target, inbox_body),
-            &rec.machine_id,
-            &target.delivery_pane.pane,
-        ) {
-            return Err(err(ErrorCode::Conflict, "질문이나 세션이 바뀌었다. 카드를 다시 연다"));
-        }
-        let message = self.queue_thread_message(rec, text, aaa_proto::MessageMode::Queue, actor, false)?;
-        let pending = PendingAnswer {
-            message,
-            answer_target: target.clone(),
-            input_stamp: None,
-            restart_actor: Some(actor.into()),
-        };
-        self.wait_for_card(&pending, inbox_body)?;
-        Ok(pending.message)
-    }
-
-    fn wait_for_card(&self, pending: &PendingAnswer, inbox_body: &str) -> Result<(), ErrorBody> {
-        let m = &pending.message;
-        self.save_pending_answer(pending, if pending.restart_actor.is_some() { RESTART } else { WAITING })?;
-        self.set_answer_delivery(pending, Some(AnswerDelivery::Waiting));
+        self.set_answer_delivery(pending, Some(AnswerDelivery::Waiting), Some(reason));
         self.inbox_add_body(
             &m.project,
             "thread-state",
             &m.thread,
             WAITING_EVENT,
-            &format!("{}: {} · 카드 답 전달 대기", m.thread, m.id),
+            &format!("{}: {} · 카드 답 전달 대기 · {reason}", m.thread, m.id),
             inbox_body,
         );
         self.tick_wake.notify_one();
-        Ok(())
     }
 
-    fn set_answer_delivery(&self, pending: &PendingAnswer, delivery: Option<AnswerDelivery>) {
+    fn set_answer_delivery(&self, pending: &PendingAnswer, delivery: Option<AnswerDelivery>, reason: Option<&str>) {
         let m = &pending.message;
         let target = &pending.answer_target;
         if let Err(e) = self.update_rec(&m.project, &m.thread, |r| {
@@ -377,12 +361,14 @@ impl Host {
                 && answer.at_ms == target.answer_at_ms
             {
                 answer.delivery = delivery;
+                answer.delivery_reason = reason.map(String::from);
             }
             r.carried_answers.retain_mut(|receipt| {
                 if !target.matches_receipt(receipt) {
                     return true;
                 }
                 receipt.answer.delivery = delivery;
+                receipt.answer.delivery_reason = reason.map(String::from);
                 delivery != Some(AnswerDelivery::Held)
             });
         }) {
@@ -391,7 +377,7 @@ impl Host {
     }
 
     pub(crate) fn finish_pending_answer(&self, pending: &PendingAnswer, state: DeliveryState) {
-        self.set_answer_delivery(pending, None);
+        self.set_answer_delivery(pending, None, None);
         // 수락을 확인하지 못했으면 기존 message_unknown 사건으로 같은 항목을 갱신한다.
         if state == DeliveryState::Accepted {
             self.update_answer_notice(pending, "question answered", "카드 답 전달됨");
@@ -399,11 +385,11 @@ impl Host {
     }
 
     fn hold_pending_answer(&self, pending: &PendingAnswer, reason: &str) -> Result<(), ErrorBody> {
-        let state = if pending.restart_actor.is_some() { RESTART } else { WAITING };
+        let state = pending.state();
         if !self.db.advance_waiting_answer(&pending.message.id, state, "answer_held").map_err(internal)? {
             return Ok(());
         }
-        self.set_answer_delivery(pending, Some(AnswerDelivery::Held));
+        self.set_answer_delivery(pending, Some(AnswerDelivery::Held), Some(reason));
         self.update_answer_notice(pending, "question answer held", &format!("카드 답 전달 보류 · {reason}"));
         Ok(())
     }
@@ -514,6 +500,7 @@ impl Host {
     }
 
     async fn resume_pending_answer(self: &Arc<Self>, pending: &PendingAnswer) -> Result<(), ErrorBody> {
+        let Ok(_guard) = self.deliver_lock.try_lock() else { return Ok(()) };
         let m = &pending.message;
         let target = &pending.answer_target;
         let rec = match self.load(&m.project, &m.thread) {
@@ -535,11 +522,22 @@ impl Host {
         if !self.delivery_prompt_ready(&pane.machine, &pane.pane).await {
             return Ok(());
         }
-        let Ok(_guard) = self.deliver_lock.try_lock() else { return Ok(()) };
         let asked = target.receipt(&rec).map_or_else(|| rec.clone(), |receipt| receipt.original(&rec));
         let mut message = m.clone();
         // 대기 표지는 입력을 시작하기 직전에만 제거한다. 화면이 다시 막힌 경우 다음 tick에서 본다.
-        self.deliver(&mut message, &pane.machine, &pane.pane, Some(CardSend::Resume(pending)), None, None).await?;
+        // 초안이 비워진 뒤 새 기준점을 잡아 재시작한 실행의 대화 영수증 검사를 그대로 적용한다.
+        let stamp = (pane.require_receipt && pending.input_stamp.is_none())
+            .then(|| self.restart_input_stamp(pane))
+            .transpose()?;
+        self.deliver(
+            &mut message,
+            &pane.machine,
+            &pane.pane,
+            Some(CardSend::Resume(pending)),
+            None,
+            stamp.as_deref().map(|s| (pane, s)),
+        )
+        .await?;
         if message.state != DeliveryState::Queued {
             if target.landing_changed_before_enter(&self.load(&m.project, &m.thread)?, message.input) {
                 return Ok(());
@@ -547,6 +545,7 @@ impl Host {
             if let Some(answer) = &asked.question_answer {
                 let mut answer = answer.clone();
                 answer.delivery = None;
+                answer.delivery_reason = None;
                 self.finish_card_answer(target, &asked, &answer)?;
             }
             self.reconcile_question_requests(&m.project)?;
@@ -582,17 +581,17 @@ impl Host {
         self.update_rec(&asked.project, &asked.id, |r| {
             let report_id =
                 target.report_id.clone().or_else(|| target.receipt(r).and_then(|receipt| receipt.report_id.clone()));
+            if target.same_answer(r)
+                && let Some(current) = &mut r.question_answer
+                && current.at_ms == target.answer_at_ms
+            {
+                current.delivery = None;
+                current.delivery_reason = None;
+            }
             self.record_answer_at(asked, answer, report_id);
             r.carried_answers.retain(|receipt| !target.matches_receipt(receipt));
         })?;
         Ok(())
-    }
-
-    pub(crate) fn release_card_answer(rec: &mut ThreadRec, target: &AnswerTarget) {
-        if target.same_answer(rec) && rec.question_answer.as_ref().is_some_and(|a| a.at_ms == target.answer_at_ms) {
-            rec.question_answer = None;
-        }
-        rec.carried_answers.retain(|receipt| !target.matches_receipt(receipt));
     }
 
     pub(crate) fn pending_input_changed(&self, pane: &DeliveryPane, stamp: Option<&str>) -> bool {
@@ -729,6 +728,7 @@ impl Host {
         self.pane_agent(pane).is_some_and(|agent| {
             (agent.activity == AgentActivity::Idle
                 || (agent.harness != "agy" && agent.activity == AgentActivity::Working))
+                && crate::trust_screen::detect(&agent.harness, &screen.ansi).is_none()
                 && crate::harness::modal_of(&screen.lines).is_none()
                 && !crate::harness::limit_wait_screen(&screen.lines)
                 && codex_main_focused(&agent.harness, screen)

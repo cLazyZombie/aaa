@@ -112,6 +112,7 @@ fn question_answer_and_reconcile_handle_each_post_once() {
     rec.questions = aaa_proto::report_questions("## Questions\n### 1. 자리\n- A 아래 (추천)\n- B 위\n");
     let answer = QuestionAnswerView {
         delivery: None,
+        delivery_reason: None,
         implementation_model: None,
         comments: Vec::new(),
         picks: vec![Some(0)],
@@ -283,6 +284,7 @@ fn old_question_requests_close_from_a_new_report_without_fabricating_an_answer()
     rec.questions = aaa_proto::report_questions("## Questions\n1. 색\n- A 파랑 (추천)\n- B 회색\n");
     let answer = QuestionAnswerView {
         delivery: None,
+        delivery_reason: None,
         implementation_model: None,
         comments: Vec::new(),
         picks: vec![Some(0)],
@@ -310,6 +312,7 @@ fn late_question_notifications_follow_the_current_card() {
     rec.questions = aaa_proto::report_questions("## Questions\n1. 색\n- A 파랑 (추천)\n- B 회색\n");
     let answer = QuestionAnswerView {
         delivery: None,
+        delivery_reason: None,
         implementation_model: None,
         comments: Vec::new(),
         picks: vec![Some(0)],
@@ -396,6 +399,7 @@ async fn question_requests_follow_the_card_without_a_second_done_record() {
     post(&other, 5, "다른 host aaa:question/t-0001");
     let answer = QuestionAnswerView {
         delivery: None,
+        delivery_reason: None,
         implementation_model: None,
         comments: Vec::new(),
         picks: vec![Some(0)],
@@ -502,6 +506,7 @@ fn answered_question_keeps_its_report_and_pictures() {
     std::fs::write(dir.join("uploads").join(shot), b"shot").unwrap();
     let answer = QuestionAnswerView {
         delivery: None,
+        delivery_reason: None,
         implementation_model: None,
         comments: vec![Some(format!("궤적이 꺾인다\n![그림](uploads/{shot})"))],
         picks: vec![Some(0)],

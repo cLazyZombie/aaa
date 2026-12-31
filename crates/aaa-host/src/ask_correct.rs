@@ -251,6 +251,7 @@ impl Host {
         let by = self.answered_by(actor);
         let new = QuestionAnswerView {
             delivery: None,
+            delivery_reason: None,
             implementation_model: None,
             comments: crate::answer::normalize_comments(comments),
             picks,
@@ -475,6 +476,7 @@ mod tests {
     fn answer(picks: Vec<Option<u32>>, comments: Vec<Option<String>>, summary: &str) -> QuestionAnswerView {
         QuestionAnswerView {
             delivery: None,
+            delivery_reason: None,
             implementation_model: None,
             picks,
             text: None,

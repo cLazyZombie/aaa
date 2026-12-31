@@ -142,7 +142,7 @@ export function questionRefLook(target: string, threads: ThreadView[], done: Ask
     const id = key.slice(2);
     const t = threads.find((t) => t.id === id || `${t.project}/${t.id}` === id)!;
     const answer = t.questions?.answer;
-    if (answer?.delivery) return { label, tone: "done", state: `${answerStatus(answer.delivery)} · ${answer.summary}` };
+    if (answer?.delivery) return { label, tone: "ask", state: `${answerStatus(answer.delivery)} · ${answer.summary}` };
     return itemLook(target, label, t.questions!, t.project) ?? { label: `${label} ${t.questions!.items.length}개`, tone: "ask", state: "답할 것" };
   }
   if (key?.startsWith("r:")) {
