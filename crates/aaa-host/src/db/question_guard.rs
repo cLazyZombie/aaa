@@ -38,3 +38,11 @@ impl Db {
             .optional()?)
     }
 }
+
+impl Db {
+    pub(crate) fn pending_question_judgments(&self) -> Result<Vec<(String, String)>> {
+        let c = self.conn.lock().unwrap();
+        let mut stmt = c.prepare("SELECT key,value FROM meta WHERE key GLOB 'question-judge:*' AND value LIKE '{%'")?;
+        Ok(stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
+    }
+}

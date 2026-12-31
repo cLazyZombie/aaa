@@ -17,6 +17,40 @@ impl Host {
         Ok(self.thread_view(&rec))
     }
 
+    /// 호출자는 종료·재개 모두 같은 thread의 claim을 잡고 있다. 뒤늦게 다른 판의 요청까지 닫지 않는다.
+    pub(crate) fn close_resolved_questions(&self, rec: &ThreadRec) -> Result<(), ErrorBody> {
+        debug_assert_eq!(rec.status, ThreadStatus::Resolved);
+        let (project, id) = (&rec.project, &rec.id);
+        // 종료 전 검사를 통과한 post가 저장을 마친 뒤에만 목록을 확정한다.
+        let requests = {
+            let _gate = self.post_gate.lock().unwrap();
+            self.question_requests(project, id)?
+        };
+        if rec.question_answer.is_none() && (!rec.questions.is_empty() || rec.question_warning.is_some()) {
+            let _lock = self.rec_lock.lock().unwrap();
+            let mut current = self.load(project, id)?;
+            if current.status != ThreadStatus::Resolved
+                || current.report_hash != rec.report_hash
+                || current.question_answer.is_some()
+            {
+                return Err(err(ErrorCode::Conflict, "종료할 질문 판이 바뀌었다"));
+            }
+            let hash = rec.report_hash.as_deref().unwrap_or_default();
+            current.questions = self.identify_questions(project, "thread", id, hash, &current.questions)?;
+            let record = self.closed_question_record(&current, self.question_report_version(&current));
+            current.questions_closed = true;
+            current.questions.clear();
+            current.question_evidence = None;
+            current.question_missing.clear();
+            current.question_warning = None;
+            // 현재 판은 DB에서 읽은 값이며 위에서는 질문 관련 필드만 지웠다.
+            let json = serde_json::to_string(&current).map_err(internal)?;
+            self.db.close_report_questions(project, hash, &json, &record).map_err(internal)?;
+            self.asks_bump();
+        }
+        self.handle_question_requests(project, requests, "host", "작업을 끝내")
+    }
+
     /// 끝낸다: 마지막 사본(실패면 거부) → 상태를 끝남으로 → 세션 종료 → 감시 해제 → worktree 정리(force 없음, 병합된 branch만
     /// 삭제) → 「resolved」 항목(herdr-projects threads.rs `resolve`). 상태를 세션보다 먼저 써서, 그 사이 ticker가 닫힌 pane을
     /// 확인 필요로 보지 않는다.
@@ -40,6 +74,7 @@ impl Host {
             }
         }
         if rec.status == ThreadStatus::Resolved && rec.resolve_pending.is_none() {
+            self.close_resolved_questions(&rec)?;
             return Ok(self.thread_view(&rec));
         }
         let opts = rec.resolve_pending.unwrap_or(opts);
@@ -124,6 +159,7 @@ impl Host {
         if rec.resolve_pending.is_none() {
             return Err(copy_error("agent가 알린 새 보고를 회수하지 못했다".into()));
         }
+        self.close_resolved_questions(&rec)?;
         if let (Some(revision), Some(body)) = (&rec.report_hash, last_report.as_deref()) {
             self.complete_thread_report(project, id, body, revision)?;
         }
@@ -331,6 +367,8 @@ impl Host {
         if rec.status != ThreadStatus::Resolved {
             return Err(bad(format!("{id}는 끝낸 thread가 아니다(지금 {})", rec.status.as_str())));
         }
+        // 구판에서 종료한 작업도 첫 정리 tick 전에 다시 열릴 수 있다.
+        self.close_resolved_questions(&rec)?;
         let machine_name = self.machine_name(&rec.machine_id);
         self.db
             .thread_restart_claim(project, id, &machine_name, self.automation_restart_admission(&rec)?.as_ref())

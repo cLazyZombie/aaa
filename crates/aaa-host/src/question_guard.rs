@@ -1,4 +1,5 @@
 //! coordinator 완료 답의 요청과 카드 연결을 검사한다. 원문은 진단에 복사하지 않는다.
+mod judge;
 use crate::Host;
 use aaa_proto::HarnessEvent;
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
@@ -1257,7 +1258,7 @@ fn inspect(text: &str, cards: &HashMap<String, CardState>, replacements: &HashMa
 }
 
 impl Host {
-    pub(crate) fn check_question_card(&self, mid: &str, ev: &HarnessEvent) -> anyhow::Result<()> {
+    pub(crate) fn check_question_card(self: &std::sync::Arc<Self>, mid: &str, ev: &HarnessEvent) -> anyhow::Result<()> {
         let Some(reply) = ev.turn_reply.as_ref() else { return Ok(()) };
         if !matches!(ev.harness.as_str(), "claude" | "codex")
             || reply.text.len() > 64_000
@@ -1328,12 +1329,7 @@ impl Host {
         if let Some(evidence) = inspection.missing
             && (!posted || evidence.fresh)
         {
-            self.inbox_once(&project, "coordinator-check", &ev.session, EVENT, &evidence.summary(REMINDER));
-            self.db.audit(
-                "question-guard",
-                "missing_question_card",
-                &format!("{project} pane={} {}", ev.session, evidence.diagnostic(reply.finished_ms)),
-            );
+            self.judge_missing_card(&project, mid, &ev.session, reply, &evidence);
         }
         if let Some(evidence) = inspection.stale {
             let latest = evidence

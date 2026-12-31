@@ -122,7 +122,9 @@ pub(crate) fn carries_questions(report: &str) -> bool {
 pub(crate) fn pending_attention(r: &ThreadRec, attention: Option<ReportAttention>) -> Option<ReportAttention> {
     attention.filter(|&kind| {
         kind != ReportAttention::NeedsUser
-            || (r.question_answer.is_none() && (r.withdrawn_questions.is_empty() || !r.questions.is_empty()))
+            || (!r.questions_closed
+                && r.question_answer.is_none()
+                && (r.withdrawn_questions.is_empty() || !r.questions.is_empty()))
     })
 }
 
@@ -415,8 +417,18 @@ impl Host {
     pub(crate) fn backfill_review_questions(&self) -> Result<(), aaa_proto::ErrorBody> {
         for data in self.db.threads(None).map_err(crate::orch::internal)? {
             let rec: ThreadRec = serde_json::from_str(&data).map_err(crate::orch::internal)?;
+            // 구판이 종료하면서 남긴 미답 카드를 입구를 열기 전에 이력으로 옮긴다.
+            if rec.status == aaa_proto::ThreadStatus::Resolved
+                && rec.question_answer.is_none()
+                && (!rec.questions.is_empty() || rec.question_warning.is_some())
+            {
+                let _guard = self.claim_thread(&rec.project, &rec.id)?;
+                self.close_resolved_questions(&rec)?;
+                continue;
+            }
             if rec.status != aaa_proto::ThreadStatus::Open
                 || rec.question_answer.is_some()
+                || rec.questions_closed
                 || !rec.withdrawn_questions.is_empty()
             {
                 continue;

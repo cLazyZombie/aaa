@@ -2526,3 +2526,80 @@ async fn resolve_preserves_cleanup_followup_without_complete_deletion_evidence()
         lab.close().await;
     }
 }
+
+/// 종료와 구판 복구 모두 두 카드에 붙은 확인 한 건만 닫는다. 답을 만들거나 재개한 새 판을 닫지 않는다.
+#[tokio::test]
+async fn resolve_closes_only_that_reports_unanswered_questions_and_requests() {
+    use aaa_proto::{PostInput, PostResult, PostType};
+    for path in ["resolve", "startup", "tick", "reopen"] {
+        let lab = Lab::with_report(0, b"", "unused", b"", PENDING_QUESTIONS);
+        let h = &lab.h;
+        h.collect("p", "t-0001", false).await.unwrap();
+        let old = h.load("p", "t-0001").unwrap();
+        assert_eq!(old.questions.len(), 2);
+        let post = |n: u32, title: &str, body: &str| {
+            let result = h
+                .front_post(
+                    "p",
+                    PostInput {
+                        post_id: format!("{n:032x}"),
+                        to: "user".into(),
+                        post_type: PostType::Request,
+                        topic: "user-action".into(),
+                        title: title.into(),
+                        body: body.into(),
+                        needs_user: true,
+                        refs: vec![],
+                    },
+                    "local:cli",
+                )
+                .unwrap();
+            let PostResult::Accepted { id } = result else { panic!("{result:?}") };
+            id
+        };
+        let linked = post(1, "보고 확인 aaa:question/t-0001", "두 항목을 확인합니다.");
+        let separate = post(2, "독립 요청", "## Questions\n### 1. 다른 일정\n- A 오늘\n- B 다음 주\n");
+        let done = |id: &str| h.db.post_inbox("p", id).unwrap().unwrap().done;
+        assert!(!done(&linked));
+        if path != "resolve" {
+            h.update_rec("p", "t-0001", |r| r.status = ThreadStatus::Resolved).unwrap();
+            assert_eq!(h.user_requests("p").unwrap().len(), 1, "첫 tick 전에도 종료한 질문을 보이지 않는다");
+            assert!(!done(&linked), "조회는 원장을 바꾸지 않는다");
+            match path {
+                "startup" => h.backfill_review_questions().unwrap(),
+                "tick" => h.reconcile_question_requests("p").unwrap(),
+                "reopen" => {
+                    h.thread_reopen("p", "t-0001", "test").unwrap();
+                }
+                _ => unreachable!(),
+            }
+        } else {
+            h.thread_resolve("p", "t-0001", ResolveOpts::default(), ResolveWhy::Manual, "device:person").await.unwrap();
+        }
+        assert!(done(&linked));
+        assert!(!done(&separate));
+        assert!(h.thread_show("p", "t-0001").unwrap().questions.is_none());
+        let open = h.question_catalog(false).unwrap();
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].text, "다른 일정");
+        if path != "reopen" {
+            h.thread_reopen("p", "t-0001", "test").unwrap();
+        }
+        h.backfill_review_questions().unwrap();
+        assert!(h.load("p", "t-0001").unwrap().questions.is_empty());
+        let history = h.db.ask_list("p").unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].items, old.questions);
+        assert!(history[0].answer.is_none());
+        *lab.report.lock().unwrap() = "[결정 필요] 새 판\n## Questions\n### 1. 새 위치\n- A 북쪽\n- B 서쪽\n";
+        h.collect("p", "t-0001", false).await.unwrap();
+        let fresh = h.load("p", "t-0001").unwrap();
+        assert_eq!(fresh.questions.len(), 1);
+        assert!(!old.questions.iter().any(|q| q.id == fresh.questions[0].id));
+        let next = post(3, "새 판 확인 aaa:question/t-0001", "새 위치를 고릅니다.");
+        h.reconcile_question_requests("p").unwrap();
+        assert!(!done(&next) && !done(&separate));
+        assert_eq!(h.question_requests("p", "t-0001").unwrap().len(), 1);
+        lab.close().await;
+    }
+}

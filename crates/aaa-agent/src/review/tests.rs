@@ -295,3 +295,68 @@ fn merged_parts_keep_the_most_severe_findings_within_the_result_limit() {
     let other = ReviewResult { model: "n".into(), findings: Vec::new() };
     assert!(merge(vec![part(0, ReviewSeverity::P3), other]).is_err());
 }
+
+#[tokio::test]
+async fn question_judge_isolated_claude_turn_rejects_failures_and_reaps_on_timeout() {
+    let lab = Lab::new();
+    let fake = lab.dir.join("fake-judge");
+    fs::write(
+        &fake,
+        r#"#!/usr/bin/env python3
+import json, os, signal, sys
+def arg(name):
+    return sys.argv[sys.argv.index(name)+1]
+assert arg('--tools') == '' and arg('--effort') == 'low'
+assert '--no-session-persistence' in sys.argv
+assert not os.listdir('.') and 'AAA_SESSION_ID' not in os.environ
+assert os.environ['CLAUDE_CODE_OAUTH_TOKEN']
+assert '판정' in arg('--system-prompt')
+assert json.loads(arg('--json-schema'))['additionalProperties'] is False
+row = json.load(sys.stdin)
+assert row['id'] == 1
+if row['text'] == '실패':
+    sys.exit(2)
+if row['text'] == '무응답':
+    signal.pause()
+answer = {'id':1,'yes':False,'reason':'안내'}
+if row['text'] == '불일치':
+    answer['reason'] = '결정 요청'
+if row['text'] == '누락':
+    del answer['yes']
+model = 'other' if row['text'] == '바뀜' else arg('--model')
+print(json.dumps(dict(type='result',subtype='success',is_error=False,modelUsage={model:{}},
+    usage=dict(input_tokens=43, cache_read_input_tokens=7,cache_creation_input_tokens=3,output_tokens=17),
+    structured_output=answer)))
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    for mode in ["성공", "실패", "불일치", "누락", "바뀜", "무응답"] {
+        let request = QuestionJudge {
+            token: SecretText(aaa_test_support::token("judge-agent-test")),
+            text: SecretText(mode.into()),
+            model: "claude-haiku-5-5".into(),
+            effort: "low".into(),
+        };
+        let (_tx, rx) = watch::channel(false);
+        let mut runner = Runner::new(rx);
+        if mode == "무응답" {
+            runner.deadline = tokio::time::Instant::now();
+        }
+        let result = runner.question_turn(&lab.dir, &request, &fake).await;
+        match mode {
+            "성공" => assert_eq!(
+                result.unwrap(),
+                QuestionVerdict {
+                    yes: false, reason: "안내".into(), input_tokens: Some(53), output_tokens: Some(17)
+                }
+            ),
+            "무응답" => {
+                assert!(result.unwrap_err().is::<RunTimeout>());
+                assert!(runner.timeout.unwrap().child_exit_confirmed);
+            }
+            _ => assert!(result.is_err(), "{mode}"),
+        }
+        assert_eq!(fs::read_dir(lab.dir.join("review-work")).unwrap().count(), 0);
+    }
+}

@@ -229,6 +229,7 @@ impl Agent {
                 }
                 return;
             }
+            AgentRequest::QuestionJudge(run) => self.judge_question(*run).await.map(AgentResponse::QuestionJudged),
             AgentRequest::ReviewRun(run) => Ok(AgentResponse::ReviewFinished(self.run_review(*run).await)),
             AgentRequest::ReviewCancel { id } => self.cancel_review(&id).map(|()| AgentResponse::Done),
             AgentRequest::PostAck { post_id, result } => {

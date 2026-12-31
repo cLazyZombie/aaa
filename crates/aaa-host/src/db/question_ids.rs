@@ -135,6 +135,34 @@ impl Db {
 }
 
 impl Db {
+    /// 종료 도중 host가 멈춰도 이력 없는 카드 삭제나 낡은 번호 재사용이 생기지 않게 한 번에 확정한다.
+    pub(crate) fn close_report_questions(
+        &self,
+        project: &str,
+        revision: &str,
+        thread_json: &str,
+        record: &aaa_proto::AskRecord,
+    ) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let updated = tx.execute(
+            "UPDATE threads SET data=?3 WHERE project=?1 AND id=?2 AND status='resolved'
+             AND COALESCE(json_extract(data, '$.report_hash'), '')=?4 AND json_extract(data, '$.question_answer') IS NULL",
+            params![project, record.subject, thread_json, revision],
+        )?;
+        anyhow::ensure!(updated == 1, "종료할 보고가 바뀌었다");
+        tx.execute(
+            "UPDATE question_ids SET revision='retired:' || id,draft=NULL
+             WHERE project=?1 AND kind='thread' AND subject=?2 AND revision=?3",
+            params![project, record.subject, revision],
+        )?;
+        if !record.items.is_empty() {
+            insert_closed_question(&tx, project, record)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// 질문 번호·thread 카드·철회 이력을 함께 저장한다. 부분 답을 받은 질문은 거둘 수 없다.
     pub(crate) fn withdraw_question(
         &self,
@@ -168,10 +196,7 @@ impl Db {
             params![target.project, target.subject, thread_json, record.done_ms as i64],
         )?;
         anyhow::ensure!(updated == 1, "철회할 thread가 열려 있지 않다");
-        tx.execute(
-            "INSERT INTO asks(project,id,kind,subject,done_ms,data) VALUES(?1,?2,'question',?3,?4,?5)",
-            params![target.project, record.id, record.subject, record.done_ms as i64, serde_json::to_string(record)?],
-        )?;
+        insert_closed_question(&tx, &target.project, record)?;
         tx.execute(
             "INSERT INTO audit(ts,actor,action,detail) VALUES(?1,?2,'question_withdraw',?3)",
             params![
@@ -189,6 +214,14 @@ impl Db {
         tx.commit()?;
         Ok(true)
     }
+}
+
+fn insert_closed_question(tx: &rusqlite::Transaction<'_>, project: &str, record: &aaa_proto::AskRecord) -> Result<()> {
+    tx.execute(
+        "INSERT INTO asks(project,id,kind,subject,done_ms,data) VALUES(?1,?2,'question',?3,?4,?5)",
+        params![project, record.id, record.subject, record.done_ms as i64, serde_json::to_string(record)?],
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]

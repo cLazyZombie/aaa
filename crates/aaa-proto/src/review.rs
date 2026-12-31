@@ -205,3 +205,41 @@ pub enum ReviewExecution {
         timeout: Option<ReviewTimeout>,
     },
 }
+
+/// 검수 작업·thread를 생성하지 않는 격리 단건 판정. 입력과 인증은 로그에 쓰지 않는다.
+pub const QUESTION_JUDGE_FEATURE: &str = "question_judge.v1";
+pub const QUESTION_JUDGE_SECS: u64 = 12;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuestionJudge {
+    pub text: SecretText,
+    pub token: SecretText,
+    pub model: String,
+    pub effort: String,
+}
+
+impl QuestionJudge {
+    pub fn valid_settings(model: &str, effort: &str) -> bool {
+        model.starts_with("claude-")
+            && model.len() <= 80
+            && model.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+            && matches!(effort, "low" | "medium" | "high" | "xhigh" | "max")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuestionVerdict {
+    pub yes: bool,
+    pub reason: String,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+}
+
+impl QuestionVerdict {
+    pub const YES: [&'static str; 5] = ["결정 요청", "승인 요청", "정보 요청", "별도 요청", "불확실"];
+    pub const NO: [&'static str; 5] = ["기존 카드", "안내", "선택적 의견", "추후 질문", "인용"];
+
+    pub fn valid(&self) -> bool {
+        (if self.yes { Self::YES } else { Self::NO }).contains(&self.reason.as_str())
+    }
+}

@@ -79,3 +79,47 @@ fn report_state_precedes_completion_event() {
     let mut replay = w.lab.follow("replayed-flow", &w.h, "demo");
     replay.until("구독 전 보고 수집 완료", T, ready);
 }
+
+/// 실제 보고 회수와 CLI 요청을 거쳐 종료한 보고에 붙은 질문만 닫는다.
+#[test]
+fn resolve_closes_report_questions_but_keeps_standalone_post() {
+    let w = report_shell_world();
+    let task = w.task("book.md", "noreport");
+    let v = w.start(&["--title", "책 정리", "--profile", "fake", "--kind", "dir", "--task-file", &task]);
+    let id = v["id"].as_str().unwrap();
+    w.wait_show("작업 준비", id, |v| v["brief"] == "delivered");
+    let report = Path::new(v["work_dir"].as_str().unwrap()).join("report.md");
+    std::fs::write(
+        report,
+        "[결정 필요] 책 정리\n## Questions\n### 1. 책장\n- A 동쪽\n- B 서쪽\n### 2. 순서\n- A 제목순\n- B 작가순\n",
+    )
+    .unwrap();
+    w.wait_show("보고 질문 회수", id, |v| v["questions"]["items"].as_array().is_some_and(|q| q.len() == 2));
+    let post = |title: &str, file: &str, body: &str| {
+        w.h.ok(&[
+            "post",
+            "demo",
+            "user",
+            "--request",
+            "--needs-user",
+            "--topic",
+            "user-action",
+            "--title",
+            title,
+            "--body-file",
+            &w.task(file, body),
+        ]);
+    };
+    post(&format!("정리 기준 aaa:question/{id}"), "linked.md", "책장과 정렬 기준을 확인합니다.");
+    post("별도 확인", "standalone.md", "## Questions\n### 1. 대출 기간\n- A 일주일\n- B 이주일\n");
+    let before = w.questions(false);
+    assert!(before.iter().any(|q| q["text"] == "책장"));
+    assert!(before.iter().any(|q| q["text"] == "순서"));
+    assert_eq!(w.h.ok(&["thread", "resolve", "demo", id])["status"], "resolved");
+    let remaining = w.questions(false);
+    assert_eq!(remaining.len(), 1, "{remaining:?}");
+    assert_eq!(remaining[0]["text"], "대출 기간");
+    for text in ["책장", "순서"] {
+        assert!(w.questions(true).iter().any(|q| q["text"] == text && q["state"] == "gone"));
+    }
+}

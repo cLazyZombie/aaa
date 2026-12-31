@@ -201,6 +201,7 @@ impl Host {
     ) -> Result<Vec<String>, ErrorBody> {
         if let Some(thread) = self.request_question_thread(item) {
             if let Ok(rec) = self.load(&item.project, &thread)
+                && rec.status != aaa_proto::ThreadStatus::Resolved
                 && let Some(hash) = rec.report_hash.as_ref()
                 && !rec.questions.is_empty()
             {
@@ -286,7 +287,10 @@ impl Host {
                 }) else {
                     return history.next().is_some();
                 };
-                if rec.questions.is_empty() {
+                if rec.status == aaa_proto::ThreadStatus::Resolved {
+                    // 구판은 종료 뒤에도 보고의 미답 질문 배열을 유지했다.
+                    true
+                } else if rec.questions.is_empty() {
                     // 이미 닫힌 카드에 늦게 온 알림도 새 판단 요청으로 만들지 않는다.
                     rec.report_changed_ms.is_some_and(|at| at >= i.created_at_ms) || history.next().is_some()
                 } else if let Some(answer) = rec.question_answer.as_ref() {
@@ -305,37 +309,43 @@ impl Host {
 
     /// 선택한 답은 없고 새 보고가 질문을 닫았다. 이전 질문 글만 보존해 승인·선택을 만들어 내지 않는다.
     pub(crate) fn record_question_closed(&self, rec: &ThreadRec, report_id: Option<String>) {
-        self.ask_save(
-            &rec.project,
-            &AskRecord {
-                report_id,
-                question_id: None,
-                id: aaa_common::util::new_id(),
-                kind: AskKind::Question,
-                subject: rec.id.clone(),
-                title: rec.title.clone(),
-                asked_ms: rec.report_changed_ms.unwrap_or(rec.updated_at_ms),
-                done_ms: aaa_common::util::now_ms(),
-                by: "host".into(),
-                summary: "새 보고로 질문 닫힘".into(),
-                items: self
-                    .identify_questions(
-                        &rec.project,
-                        "thread",
-                        &rec.id,
-                        rec.report_hash.as_deref().unwrap_or_default(),
-                        &rec.questions,
-                    )
-                    .unwrap_or_else(|_| rec.questions.clone()),
-                answer: None,
-                body: None,
-                files_base: None,
-                revisions: Vec::new(),
-                thread: None,
-                withdrawal_reason: None,
-                correction: None,
-            },
-        );
+        self.ask_save(&rec.project, &self.closed_question_record(rec, report_id));
+    }
+
+    pub(crate) fn closed_question_record(&self, rec: &ThreadRec, report_id: Option<String>) -> AskRecord {
+        AskRecord {
+            report_id,
+            question_id: None,
+            id: aaa_common::util::new_id(),
+            kind: AskKind::Question,
+            subject: rec.id.clone(),
+            title: rec.title.clone(),
+            asked_ms: rec.report_changed_ms.unwrap_or(rec.updated_at_ms),
+            done_ms: aaa_common::util::now_ms(),
+            by: "host".into(),
+            summary: if rec.status == aaa_proto::ThreadStatus::Resolved {
+                "작업 종료로 질문 닫힘"
+            } else {
+                "새 보고로 질문 닫힘"
+            }
+            .into(),
+            items: self
+                .identify_questions(
+                    &rec.project,
+                    "thread",
+                    &rec.id,
+                    rec.report_hash.as_deref().unwrap_or_default(),
+                    &rec.questions,
+                )
+                .unwrap_or_else(|_| rec.questions.clone()),
+            answer: None,
+            body: None,
+            files_base: None,
+            revisions: Vec::new(),
+            thread: None,
+            withdrawal_reason: None,
+            correction: None,
+        }
     }
 
     pub(crate) fn asks_bump(&self) {
@@ -347,13 +357,20 @@ impl Host {
         let items = self.db.inbox_list(Some(project), false).map_err(internal)?;
         let mut out = Vec::new();
         for i in items.into_iter().filter(is_user_request) {
+            // 구판의 연결 요청은 첫 ticker보다 먼저 조회해도 독립 카드로 되살리지 않는다.
+            let linked = self.request_question_thread(&i);
+            if let Some(thread) = &linked
+                && self.load(project, thread).is_ok_and(|r| r.status == aaa_proto::ThreadStatus::Resolved)
+            {
+                continue;
+            }
             let post = self.db.post_of_item(project, &i.id).map_err(internal)?;
             let question_id = post
                 .as_ref()
                 .map(|p| self.post_question_ids(&i, p))
                 .transpose()?
                 .and_then(|ids| ids.into_iter().next());
-            let questions = if let Some(p) = post.as_ref().filter(|_| self.request_question_thread(&i).is_none()) {
+            let questions = if let Some(p) = post.as_ref().filter(|_| linked.is_none()) {
                 let parsed = aaa_proto::parse_report_questions(&p.input.body);
                 let items = self.identify_questions(project, "post", &i.id, &p.body_sha256, &parsed.items)?;
                 (!items.is_empty() || parsed.warning.is_some()).then(|| aaa_proto::ThreadQuestions {
@@ -371,9 +388,7 @@ impl Host {
             };
             out.push(UserRequestView {
                 title: match (post.as_ref(), question_id.as_deref()) {
-                    (Some(p), Some(id)) if self.request_question_thread(&i).is_none() => {
-                        standalone_question_title(&p.input.title, id)
-                    }
+                    (Some(p), Some(id)) if linked.is_none() => standalone_question_title(&p.input.title, id),
                     (Some(p), _) => p.input.title.clone(),
                     _ => i.summary.clone(),
                 },

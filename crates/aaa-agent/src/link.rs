@@ -173,6 +173,7 @@ pub fn hello(agent: &Agent) -> AgentHello {
             "post.v1".into(),
             "automation_results.v1".into(),
             "imagegen.v1".into(),
+            aaa_proto::QUESTION_JUDGE_FEATURE.into(),
             aaa_proto::REVIEW_FEATURE.into(),
             "thread_read.v1".into(),
             "mission.v1".into(), // N-1 host의 파일 전송

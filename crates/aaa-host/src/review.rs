@@ -382,34 +382,27 @@ impl Host {
         self.flow(rec, kind, None, format!("{} · {} · {}", job.start.id, job.view.profile, job.view.reason));
     }
 
-    async fn review_prepare(self: &Arc<Self>, job: &mut Job) -> Result<(AgentConn, ReviewRun), ErrorBody> {
-        let rec = self.review_owner(&job.machine, &job.session)?;
-        if rec.project != job.project || rec.id != job.thread {
-            return Err(err(ErrorCode::Forbidden, "검수 요청의 thread가 바뀌었다"));
-        }
-        let (repo, thread_cwd) = self.review_paths(&rec)?;
-        let conn = self.live_conn(&job.machine)?;
-        if !self.machine_feature(&job.machine, REVIEW_FEATURE) {
-            return Err(bad("thread 머신 agent에 review.v1 지원이 필요하다"));
-        }
-        let profile = self.configured_review_profile(&job.project, &job.view.profile)?;
-        if profile.harness != job.harness || profile.model != job.model || profile.effort != job.effort {
-            return Err(err(ErrorCode::Conflict, "검수 profile 설정이 바뀌었다. 새 작업 ID로 요청한다"));
-        }
+    /// 같은 풀·기본 계정·인증 세대 검사를 쓴다. 단건 판정은 검수 작업이나 thread 예약을 남기지 않는다.
+    async fn isolated_account(
+        self: &Arc<Self>,
+        project: &str,
+        profile: &ResolvedProfile,
+        review: Option<&Job>,
+    ) -> Result<(String, Allocation, ReviewAuth), ErrorBody> {
         let size = AccountTaskSize::Small;
-        let required = job.required_account.as_deref();
+        let required = review.and_then(|job| job.required_account.as_deref());
         if let Some(name) = required {
-            self.check_reserved_account(name, &profile)?;
+            self.check_reserved_account(name, profile)?;
         }
-        let selection = self.account_selection_input(&job.project, &profile, required, size).await?;
+        let selection = self.account_selection_input(project, profile, required, size).await?;
         let default = if selection.is_none() {
             let name = if let Some(name) = required {
                 name.to_string()
             } else {
-                let name = self.default_account(&job.harness)?.ok_or_else(|| {
-                    err(ErrorCode::Unavailable, format!("host의 {} 계정 풀 또는 기본 계정이 필요하다", job.harness))
+                let name = self.default_account(&profile.harness)?.ok_or_else(|| {
+                    err(ErrorCode::Unavailable, format!("host의 {} 계정 풀 또는 기본 계정이 필요하다", profile.harness))
                 })?;
-                self.check_reserved_account(&name, &profile)?;
+                self.check_reserved_account(&name, profile)?;
                 name
             };
             let group = self
@@ -422,8 +415,7 @@ impl Host {
         } else {
             None
         };
-        let (account, allocation, auth) = self
-            .db
+        self.db
             .image_transaction(|tx| {
                 let now = util::now_ms();
                 let (account, mut allocation) = if let Some(input) = selection {
@@ -455,26 +447,28 @@ impl Host {
                 };
                 let credential = self.accounts.credential(&account).map_err(|e| anyhow::anyhow!(e.message))?;
                 anyhow::ensure!(
-                    credential.harness == job.harness
+                    credential.harness == profile.harness
                         && credential.auth_generation.as_ref() == Some(&allocation.generation),
                     "검수 계정 인증 세대·harness가 바뀌었다"
                 );
-                let auth = if job.harness == "codex" {
+                let auth = if profile.harness == "codex" {
                     crate::usage::review_codex_auth(&credential.secret.0)?
                 } else {
                     ReviewAuth::Claude { token: credential.secret }
                 };
-                // 이미지와 같은 small 5%p를 실행 표지와 같은 transaction에 보존한다.
-                allocation.reserve_percent = Some(size.percent());
-                let mut running = job.clone();
-                running.view.account = Some(account.clone());
-                running.view.state = ReviewState::Running;
-                running.view.reason = "thread 머신에서 검수 중".into();
-                running.allocation = Some(allocation.clone());
-                tx.execute(
-                    "UPDATE meta SET value=?2 WHERE key=?1",
-                    [key(&job.start.id), serde_json::to_string(&running)?],
-                )?;
+                if let Some(job) = review {
+                    // 이미지와 같은 small 5%p를 실행 표지와 같은 transaction에 보존한다.
+                    allocation.reserve_percent = Some(size.percent());
+                    let mut running = job.clone();
+                    running.view.account = Some(account.clone());
+                    running.view.state = ReviewState::Running;
+                    running.view.reason = "thread 머신에서 검수 중".into();
+                    running.allocation = Some(allocation.clone());
+                    tx.execute(
+                        "UPDATE meta SET value=?2 WHERE key=?1",
+                        [key(&job.start.id), serde_json::to_string(&running)?],
+                    )?;
+                }
                 Ok((account, allocation, auth))
             })
             .map_err(|e| {
@@ -483,7 +477,45 @@ impl Host {
                     if message.starts_with("start_wait:") { ErrorCode::Unavailable } else { ErrorCode::BadRequest },
                     message,
                 )
-            })?;
+            })
+    }
+
+    pub(crate) async fn question_judge_token(
+        self: &Arc<Self>,
+        project: &str,
+        model: &str,
+    ) -> Result<SecretText, ErrorBody> {
+        let _rename = self.account_rename_gate.read().await;
+        let profile = ResolvedProfile {
+            harness: "claude".into(),
+            model: model.into(),
+            effort: String::new(),
+            args: Vec::new(),
+            command: Vec::new(),
+            env: Default::default(),
+        };
+        let (_, _, auth) = self.isolated_account(project, &profile, None).await?;
+        match auth {
+            ReviewAuth::Claude { token } => Ok(token),
+            _ => Err(bad("판정 계정 종류 오류")),
+        }
+    }
+
+    async fn review_prepare(self: &Arc<Self>, job: &mut Job) -> Result<(AgentConn, ReviewRun), ErrorBody> {
+        let rec = self.review_owner(&job.machine, &job.session)?;
+        if rec.project != job.project || rec.id != job.thread {
+            return Err(err(ErrorCode::Forbidden, "검수 요청의 thread가 바뀌었다"));
+        }
+        let (repo, thread_cwd) = self.review_paths(&rec)?;
+        let conn = self.live_conn(&job.machine)?;
+        if !self.machine_feature(&job.machine, REVIEW_FEATURE) {
+            return Err(bad("thread 머신 agent에 review.v1 지원이 필요하다"));
+        }
+        let profile = self.configured_review_profile(&job.project, &job.view.profile)?;
+        if profile.harness != job.harness || profile.model != job.model || profile.effort != job.effort {
+            return Err(err(ErrorCode::Conflict, "검수 profile 설정이 바뀌었다. 새 작업 ID로 요청한다"));
+        }
+        let (account, allocation, auth) = self.isolated_account(&job.project, &profile, Some(job)).await?;
         job.view.account = Some(account);
         job.view.state = ReviewState::Running;
         job.view.reason = "thread 머신에서 검수 중".into();

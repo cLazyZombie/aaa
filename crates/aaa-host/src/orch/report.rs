@@ -853,6 +853,7 @@ impl Host {
                     r.report_changed_ms = Some(aaa_common::util::now_ms());
                     r.next = next;
                     r.questions = questions;
+                    r.questions_closed = false;
                     r.withdrawn_questions = withdrawn_questions;
                     r.question_warning = question_warning;
                     r.question_evidence = question_evidence;

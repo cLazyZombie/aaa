@@ -1,5 +1,6 @@
 //! 검수 hook과 thread 머신의 일회 실행. 사용자 설정·인증과 원본 checkout을 실행기에 넘기지 않는다.
 mod codex;
+mod question;
 mod split;
 #[cfg(all(test, unix))]
 mod tests;
@@ -188,6 +189,16 @@ struct Runner {
     timeout: Option<ReviewTimeout>,
 }
 
+struct ClaudeTurn<'a> {
+    token: &'a SecretText,
+    model: &'a str,
+    effort: &'a str,
+    tools: &'a str,
+    instructions: &'a str,
+    schema: Value,
+    input: &'a str,
+}
+
 impl Runner {
     fn new(cancel: watch::Receiver<bool>) -> Self {
         let started = tokio::time::Instant::now();
@@ -220,10 +231,14 @@ impl Runner {
                 ("claude", "AAA_TEST_REVIEW_CLAUDE")
             }
         };
+        let exe = Self::harness_executable(harness, test_exe)?;
+        self.review(state, run, &exe).await
+    }
+
+    fn harness_executable(harness: &str, test_exe: &str) -> Result<PathBuf> {
         let fake = if cfg!(debug_assertions) { std::env::var_os(test_exe).map(PathBuf::from) } else { None };
         ensure!(std::env::var_os("AAA_USAGE_HOME").is_none() || fake.is_some(), "시험용 검수 harness를 지정한다");
-        let exe = fake.map_or_else(|| executable(harness), Ok)?;
-        self.review(state, run, &exe).await
+        fake.map_or_else(|| executable(harness), Ok)
     }
 
     /// 후보 사본의 patch를 조각으로 나눠 조각마다 실행기 하나를 함께 돌리고 결과를 하나로 합친다.
@@ -319,23 +334,28 @@ impl Runner {
     ) -> Result<ReviewResult> {
         let result = match &run.auth {
             ReviewAuth::Codex { .. } => codex::run(self, tree, home, exe, run, input).await?,
-            ReviewAuth::Claude { token } => self.claude(tree, home, exe, run, token, input).await?,
+            ReviewAuth::Claude { token } => {
+                let turn = ClaudeTurn {
+                    token,
+                    model: &run.model,
+                    effort: &run.effort,
+                    tools: "Read,Glob,Grep",
+                    instructions: INSTRUCTIONS,
+                    schema: schema(),
+                    input,
+                };
+                let (model, mut envelope) = self.claude(tree, home, exe, turn).await?;
+                result(model, envelope["structured_output"].take())?
+            }
         };
         ensure!(result.valid(), "검수 결과의 경로·줄·근거·크기 형식 오류");
         Ok(result)
     }
 
-    async fn claude(
-        &mut self,
-        tree: &Path,
-        home: &Path,
-        exe: &Path,
-        run: &ReviewRun,
-        token: &SecretText,
-        input: &str,
-    ) -> Result<ReviewResult> {
+    async fn claude(&mut self, tree: &Path, home: &Path, exe: &Path, turn: ClaudeTurn<'_>) -> Result<(String, Value)> {
+        let ClaudeTurn { token, model, effort, tools, instructions, schema, input } = turn;
         ensure!(!token.0.trim().is_empty(), "Claude 검수 인증이 비었다");
-        let schema = schema().to_string();
+        let schema = schema.to_string();
         let mut cmd = command(exe, tree, home)?;
         cmd.env("CLAUDE_CONFIG_DIR", home)
             .env("CLAUDE_CODE_OAUTH_TOKEN", &token.0)
@@ -347,7 +367,7 @@ impl Runner {
                 "--permission-mode",
                 "plan",
                 "--tools",
-                "Read,Glob,Grep",
+                tools,
                 "--strict-mcp-config",
                 "--mcp-config",
                 "{\"mcpServers\":{}}",
@@ -359,12 +379,12 @@ impl Runner {
                 "--json-schema",
                 &schema,
                 "--model",
-                &run.model,
+                model,
                 "--system-prompt",
-                INSTRUCTIONS,
+                instructions,
             ]);
-        if !run.effort.is_empty() {
-            cmd.args(["--effort", &run.effort]);
+        if !effort.is_empty() {
+            cmd.args(["--effort", effort]);
         }
         let mut child = cmd
             .stdin(Stdio::piped())
@@ -451,13 +471,13 @@ fn merge(mut results: Vec<ReviewResult>) -> Result<ReviewResult> {
     Ok(merged)
 }
 
-fn claude_result(status: ExitStatus, out: &[u8], stderr: &[u8]) -> Result<ReviewResult> {
+fn claude_result(status: ExitStatus, out: &[u8], stderr: &[u8]) -> Result<(String, Value)> {
     let parsed = serde_json::from_slice::<Value>(out);
     if !status.success() || parsed.as_ref().is_ok_and(|v| v["is_error"] == true) {
         let detail = format!("{}\n{}", String::from_utf8_lossy(out), String::from_utf8_lossy(stderr));
         bail!("Claude 검수 실패({status}) · {}", provider_error(&detail));
     }
-    let mut v = parsed.context("Claude 검수 결과 JSON 형식 오류")?;
+    let v = parsed.context("Claude 검수 결과 JSON 형식 오류")?;
     ensure!(
         v["type"] == "result" && v["subtype"] == "success" && v["is_error"] == false,
         "Claude 검수 완료 표지가 없다"
@@ -466,7 +486,7 @@ fn claude_result(status: ExitStatus, out: &[u8], stderr: &[u8]) -> Result<Review
     // 유효한 모델을 하나만 보고한 turn의 결과를 사용한다.
     ensure!(usage.len() == 1, "Claude 검수에서 사용한 모델을 하나로 확인할 수 없다");
     let model = usage.keys().next().unwrap().to_owned();
-    result(model, v["structured_output"].take())
+    Ok((model, v))
 }
 
 fn schema() -> Value {

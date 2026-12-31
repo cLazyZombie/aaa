@@ -646,7 +646,12 @@ fn automation_completion_batch_rolls_back_invalid_ids_reports_and_conflicts() {
 }
 
 fn coordinator_host() -> (Arc<Host>, Lab) {
-    let (h, _lab) = host();
+    let (h, lab) = host();
+    connect_coordinator(&h);
+    (h, lab)
+}
+
+fn connect_coordinator(h: &Arc<Host>) {
     h.project_create("demo", Default::default(), "test").unwrap();
     h.agent_connected(
         &aaa_proto::AgentHello {
@@ -688,7 +693,6 @@ fn coordinator_host() -> (Arc<Host>, Lab) {
         },
         false,
     );
-    (h, _lab)
 }
 
 fn completed_reply(harness: &str, start: u64, end: u64, text: &str) -> aaa_proto::HarnessEvent {
@@ -1583,4 +1587,122 @@ async fn active_mute_warns_after_inbox_done_until_unmute() {
     }
     assert_eq!(notices.try_recv().unwrap().kind, aaa_proto::NoticeKind::PostMuted);
     assert_eq!(h.db.inbox_list(Some("demo"), true).unwrap().iter().filter(|i| i.item_kind == "post-muted").count(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn question_guard_uses_one_isolated_request_and_falls_back_without_blocking_chat() {
+    use aaa_proto::{AgentRequest, AgentResponse, LinkMsg, Outcome, QuestionVerdict};
+    let (h, _lab) = coordinator_host();
+    let (tx, mut frames) = aaa_common::conn::frame_channel();
+    let conn = crate::AgentConn::new(tx, 2);
+    {
+        let mut inner = h.inner.lock().unwrap();
+        let machine = inner.machines.get_mut("m").unwrap();
+        machine.features.push(aaa_proto::QUESTION_JUDGE_FEATURE.into());
+        machine.conn = Some(conn.clone());
+    }
+    h.accounts.import("sample", "claude", &aaa_test_support::token("qa-guard-sample")).unwrap();
+    h.set_default_account("claude", Some("sample")).unwrap();
+    let submit = |n: u64, text: &str| h.on_harness("m", completed_reply("codex", h.started_ms, h.started_ms + n, text));
+    let alerts = || {
+        h.db.inbox_list(Some("demo"), true).unwrap().iter().filter(|i| i.event == crate::question_guard::EVENT).count()
+    };
+    let finish = |id: &str, yes, reason: &str| {
+        let v = QuestionVerdict { yes, reason: reason.into(), input_tokens: Some(72), output_tokens: Some(19) };
+        conn.pending.lock().unwrap().remove(id).unwrap().send(Outcome::Ok(AgentResponse::QuestionJudged(v))).unwrap();
+    };
+    let question = "지금 도서 목록을 갱신할까요?";
+    let info = "제가 안내해 드릴 시간은 다시 알려 드릴 테니 그 전에는 창을 닫아 주세요.";
+    submit(1, "오늘 할 일을 마쳤습니다.");
+    assert!(conn.pending.lock().unwrap().is_empty());
+    submit(2, info);
+    let (_, raw) =
+        tokio::time::timeout(std::time::Duration::from_secs(2), frames.recv()).await.expect("판정 요청").unwrap();
+    let LinkMsg::Req { id, deadline_ms, body: AgentRequest::QuestionJudge(run) } =
+        serde_json::from_slice(&raw).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(deadline_ms, Some(14_000));
+    assert_eq!(run.model, "claude-haiku-5-5");
+    assert_eq!(run.effort, "low");
+    assert_eq!(run.text.0, info);
+    assert!(!h.db.pending_question_judgments().unwrap()[0].1.contains(info));
+    submit(3, info);
+    assert_eq!(alerts(), 0);
+    submit(4, "별도로 지금 발송할까요?");
+    assert_eq!(alerts(), 1, "다른 후보는 판정 자리를 기다리지 않는다");
+    h.inbox_finish_where("demo", |i| i.event == crate::question_guard::EVENT);
+    finish(&id, false, "안내");
+    drop(h.question_judge.lock().await);
+    submit(5, info);
+    assert_eq!(alerts(), 1);
+    for (n, s) in [(6, question), (7, "토요일로 변경할까요?"), (8, "지금 예약할까요?")] {
+        submit(n, s);
+        let (_, raw) =
+            tokio::time::timeout(std::time::Duration::from_secs(2), frames.recv()).await.expect("판정 요청").unwrap();
+        let LinkMsg::Req { id, body: AgentRequest::QuestionJudge(run), .. } = serde_json::from_slice(&raw).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(run.text.0, s);
+        match n {
+            6 => finish(&id, true, "결정 요청"),
+            7 => finish(&id, false, "임의 응답"),
+            _ => tokio::time::advance(std::time::Duration::from_secs(14)).await,
+        }
+        drop(h.question_judge.lock().await);
+        assert_eq!(alerts(), n as usize - 4);
+        h.inbox_finish_where("demo", |i| i.event == crate::question_guard::EVENT);
+    }
+    submit(9, "비밀번호는 예시입니다. 지금 변경할까요?");
+    assert_eq!(alerts(), 5);
+    assert!(h.db.pending_question_judgments().unwrap().is_empty());
+    assert_eq!(h.db.audit_actions().iter().filter(|(_, a)| a == "question_judged").count(), 2);
+    assert!(h.db.meta_suffixes("review-job:").unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn question_guard_disabled_unavailable_and_restart_keep_rule_warning() {
+    for mode in ["off", "bad_settings", "missing_account", "restart"] {
+        let lab = Lab(std::env::temp_dir().join(format!("aaa-post-{}", util::new_id())));
+        let mut cfg = aaa_config::HostConfig::default();
+        cfg.projects.root = lab.0.join("projects").to_string_lossy().into();
+        cfg.notify.web_push = false;
+        cfg.question_guard.enabled = mode != "off";
+        if mode == "bad_settings" {
+            cfg.question_guard.effort = "unknown".into();
+        }
+        let h = Host::open(cfg, lab.0.clone()).unwrap();
+        connect_coordinator(&h);
+        h.inner.lock().unwrap().machines.get_mut("m").unwrap().features.push(aaa_proto::QUESTION_JUDGE_FEATURE.into());
+        let now = h.started_ms;
+        if mode == "restart" {
+            // 실행이 중단되고 원장만 남았다고 가정한다.
+            h.db.set_meta(
+                "question-judge:demo:pending",
+                r#"{"project":"demo","session":"coord","summary":"카드 누락","diagnostic":"demo pane=coord"}"#,
+            )
+            .unwrap();
+            h.recover_question_judgments().unwrap();
+            h.recover_question_judgments().unwrap();
+            assert_eq!(h.db.audit_actions().iter().filter(|(_, a)| a == "question_judge_fallback").count(), 1);
+        } else {
+            h.on_harness("m", completed_reply("codex", now, now, "표지 색을 정해 주세요."));
+            drop(h.question_judge.lock().await);
+            if mode == "off" {
+                assert!(h.db.meta_suffixes("question-judge:").unwrap().is_empty());
+            }
+        }
+        assert_eq!(
+            h.db.inbox_list(Some("demo"), false)
+                .unwrap()
+                .iter()
+                .filter(|i| i.event == crate::question_guard::EVENT)
+                .count(),
+            1,
+            "{mode}"
+        );
+        assert!(h.db.pending_question_judgments().unwrap().is_empty());
+    }
 }

@@ -87,6 +87,7 @@ impl AgentConn {
 
     pub async fn request(&self, body: AgentRequest) -> Result<AgentResponse, ErrorBody> {
         let wait = match &body {
+            AgentRequest::QuestionJudge(_) => Duration::from_secs(aaa_proto::QUESTION_JUDGE_SECS + 2),
             AgentRequest::ThreadPrepare(_) | AgentRequest::ThreadPlacement { .. } => {
                 Duration::from_secs(self.timeouts.thread_prepare_timeout_secs)
             }

@@ -187,6 +187,9 @@ pub(crate) struct ThreadRec {
     /// 지금 보고의 `## Questions`(plan §8.329). 사람을 기다리는 표지의 보고일 때만 읽고, 새 보고마다 답을 비운다
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub questions: Vec<aaa_proto::ThreadQuestion>,
+    /// 종료한 판의 질문은 재개 뒤 host를 다시 띄워도 사본에서 복구하지 않는다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub questions_closed: bool,
     /// 보고 본문에 남아 있는 철회 카드와 thread에 보낼 알림.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub withdrawn_questions: Vec<aaa_proto::ThreadQuestion>,
@@ -393,6 +396,7 @@ impl ThreadRec {
             withdrawn_questions: Vec::new(),
             withdrawal_notices: Vec::new(),
             carried_answers: Vec::new(),
+            questions_closed: false,
             question_warning: None,
             question_warning_sent: None,
             progress_notes: Vec::new(),
@@ -938,6 +942,7 @@ impl Host {
             questions: r
                 .report_hash
                 .clone()
+                .filter(|_| r.status != ThreadStatus::Resolved || r.question_answer.is_some())
                 .filter(|_| {
                     !r.questions.is_empty()
                         || (r.report_stage != Some(aaa_proto::ThreadStage::Landing) && r.question_warning.is_some())

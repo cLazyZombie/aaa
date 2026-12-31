@@ -84,6 +84,7 @@ pub struct HostConfig {
     pub projects: ProjectsSection,
     pub notify: NotifySection,
     pub post: PostSection,
+    pub question_guard: QuestionGuardSection,
     pub session: SessionSection,
     /// profile 정의의 정본(참고 herdr-projects config.toml).
     pub profiles: std::collections::BTreeMap<String, Profile>,
@@ -98,6 +99,21 @@ pub struct HostConfig {
     pub update: UpdateSection,
     pub backup: BackupSection,
     pub file_backup: FileBackupSection,
+}
+
+/// 이미 발행된 카드와 연결되지 않는 완료 답에만 적용한다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct QuestionGuardSection {
+    pub enabled: bool,
+    pub model: String,
+    pub effort: String,
+}
+
+impl Default for QuestionGuardSection {
+    fn default() -> Self {
+        Self { enabled: true, model: "claude-haiku-5-5".into(), effort: "low".into() }
+    }
 }
 
 /// AAA가 소유한 역할 로그의 회전·보관 정책.
@@ -345,6 +361,7 @@ impl Default for HostConfig {
             projects: ProjectsSection::default(),
             notify: NotifySection::default(),
             post: PostSection::default(),
+            question_guard: QuestionGuardSection::default(),
             session: SessionSection::default(),
             profiles: Default::default(),
             models: Default::default(),

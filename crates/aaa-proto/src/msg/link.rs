@@ -285,6 +285,7 @@ pub enum AgentRequest {
         request_id: String,
         result: Outcome<crate::ReviewResponse>,
     },
+    QuestionJudge(Box<crate::QuestionJudge>),
     ReviewRun(Box<crate::ReviewRun>),
     ReviewCancel {
         id: String,
@@ -851,6 +852,7 @@ pub enum AgentResponse {
     ThreadTempSwept {
         slots: Vec<crate::TempSlot>,
     },
+    QuestionJudged(crate::QuestionVerdict),
     ReviewFinished(crate::ReviewExecution),
     WorkspaceMetrics(crate::WorkspaceCollected),
     AccountQuota {

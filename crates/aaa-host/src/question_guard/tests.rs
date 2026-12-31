@@ -1376,3 +1376,16 @@ fn november_29_guidance_requires_its_own_card_and_complete_list() {
         assert!(inspect(&text, &cards).missing.is_some(), "{text}");
     }
 }
+
+#[test]
+fn question_judge_receives_ambiguous_requests_but_skips_plain_updates() {
+    let cards = HashMap::new();
+    for candidate in [
+        "제가 출발 시간을 알려 드리기 전까지는 현관에서 기다려 주세요.",
+        "제가 책 이름을 잘못 이해했다면 말씀해 주세요.",
+        "급한 일은 아닙니다. 다음 주까지 표지 색을 골라 주세요.",
+    ] {
+        assert!(inspect(candidate, &cards).missing.is_some(), "{candidate}");
+    }
+    assert!(inspect("책 세 권을 반납했습니다.", &cards).missing.is_none());
+}
