@@ -1,3 +1,4 @@
+import { imageDrag } from "./imageDrag";
 import { useCallback, useEffect, useState } from "react";
 import { useLightbox } from "./Lightbox";
 import { reportMarkdownImage } from "./reportImages";
@@ -37,6 +38,6 @@ function ChatMediaThumb({ url, label, video, expanded, onOpen }: {
     data-video={video || undefined} aria-label={`${label} ${video ? "크게 재생" : "확대"}`} disabled={failed} onClick={onOpen}>
     {failed ? <span role="status">{video ? "영상을 표시할 수 없음" : "이미지를 표시할 수 없음"}</span>
       : video ? <VideoPoster src={url} held={expanded} onFail={() => setFailed(true)} />
-      : <img src={url} alt={label} loading="lazy" onError={() => setFailed(true)} />}
+      : <img {...imageDrag(url)} src={url} alt={label} loading="lazy" onError={() => setFailed(true)} />}
   </button>;
 }

@@ -3,12 +3,13 @@
 // 끝내는 데만 쓰고 보내지 않는다(`isComposing`·keyCode 229). 그림은 붙여 넣기·끌어 놓기·「그림」 단추로 프로젝트 uploads/에
 // 올려(할 일 첨부 `uploadTaskFile`과 같은 길) 답 글 끝에 그림 줄로 적는다. 입력칸은 그림 줄을 뺀 글만, 그림은 그 아래
 // 썸네일(누르면 크게, ×로 떼기)로 보인다. 썸네일·올리는 중 칸·붙여 넣기 추출은 할 일 첨부(TaskAttachments)를 따른다.
-import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type Ref } from "react";
+import { useEffect, useRef, useState, type ClipboardEvent, type Ref } from "react";
 import { ImagePlus, Loader2, X } from "lucide-react";
 import { ApiError, uploadTaskFile } from "./api";
 import { answerBody, answerImages, pickAnswerImages } from "./answerImages";
 import { normalizeComposerImageFile } from "./herdr/composerImageMime";
-import { filesOf } from "./TaskAttachments";
+import { hasAttachment, imageDrag } from "./imageDrag";
+import { filesOf, useProjectDrop } from "./TaskAttachments";
 import { ATTACH_TYPES, taskImageUrl } from "./tasksModel";
 import { isVideoPath } from "./reportMedia";
 import { VideoPoster } from "./VideoThumb";
@@ -75,7 +76,6 @@ export function AnswerField({
   }, []);
   const reportUploading = useRef(onUploading);
   reportUploading.current = onUploading;
-  useEffect(() => reportUploading.current(pending.length), [pending.length]);
   const images = answerImages(value);
   const canAttach = project !== null && !disabled;
   const attach = async (files: File[]) => {
@@ -117,12 +117,8 @@ export function AnswerField({
     e.preventDefault();
     void attach(files);
   };
-  const drop = (e: DragEvent<HTMLTextAreaElement>) => {
-    const files = filesOf(e.dataTransfer);
-    if (files.length === 0) return;
-    e.preventDefault();
-    void attach(files);
-  };
+  const { drop, reading } = useProjectDrop(canAttach, attach, setNote);
+  useEffect(() => reportUploading.current(pending.length + reading), [pending.length, reading]);
   return (
     <div className="ask-answer-field" data-testid={`${testId}-field`}>
       <textarea
@@ -145,7 +141,7 @@ export function AnswerField({
         }}
         onPaste={paste}
         onDragOver={(e) => {
-          if (canAttach && Array.from(e.dataTransfer.types).includes("Files")) e.preventDefault();
+          if (canAttach && hasAttachment(e.dataTransfer)) e.preventDefault();
         }}
         onDrop={drop}
       />
@@ -155,7 +151,7 @@ export function AnswerField({
             <li key={target} className="ask-answer-image" data-path={target} data-testid={`${testId}-image`}>
               <button type="button" className="ask-answer-thumb" aria-label={isVideoPath(target) ? `영상 ${i + 1} 재생` : `그림 ${i + 1} 크게 보기`}
                 onClick={() => project && onZoom(isVideoPath(target) ? { src: taskImageUrl(project, target), alt: `영상 ${i + 1}`, video: true } : { src: taskImageUrl(project, target), alt: `그림 ${i + 1}` })}>
-                {project && (isVideoPath(target) ? <VideoPoster src={taskImageUrl(project, target)} /> : <img src={taskImageUrl(project, target)} alt="" loading="lazy" decoding="async" />)}
+                {project && (isVideoPath(target) ? <VideoPoster src={taskImageUrl(project, target)} /> : <img {...imageDrag(taskImageUrl(project, target))} src={taskImageUrl(project, target)} alt="" loading="lazy" decoding="async" />)}
               </button>
               {!disabled && (
                 <button type="button" className="ask-answer-remove" aria-label={`그림 ${i + 1} 떼기`} title="떼기" data-testid={`${testId}-image-remove`}

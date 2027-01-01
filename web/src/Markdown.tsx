@@ -1,3 +1,4 @@
+import { imageDrag } from "./imageDrag";
 import { logIgnoredFailure } from "./errorDiagnostic.ts";
 // 보고서 Markdown(차이 목록 R1). herdr-web-ui `src/components/Markdown.tsx`(aa624cb)의 렌더를 옮기고, 파서는
 // `src/lib/markdown.ts`·`markdownHtml.ts`를 그대로 쓴다(herdr/markdown.ts). HTML은 해석하지 않는다(parseMarkdown html=false).
@@ -68,7 +69,7 @@ function ReservedImage({ src, alt, width, className, slot, slotStyle, fallback }
   }, [src]);
   if (phase === "failed" && !slot) return <>{fallback}</>;
   const image = src === null ? null : (
-    <img ref={complete} className={className} src={src} alt={alt} width={width} loading="lazy"
+    <img {...imageDrag(src)} ref={complete} className={className} src={src} alt={alt} width={width} loading="lazy"
       onLoad={() => setSettled({ src, failed: false })} onError={() => setSettled({ src, failed: true })} />
   );
   if (!slot) return image;

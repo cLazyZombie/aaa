@@ -25,6 +25,60 @@ const readyImage = async (locator) => {
   await locator.evaluate(img => img.decode());
 };
 
+// 한 화면에 놓인 두 장, 사용자가 올린 그림, 두 종류의 확대 창을 실제 마우스로 끈다.
+async function checkImageDrop(page, image, attached) {
+  const box = page.locator(".composer-text");
+  const tiles = page.locator(".composer-attachment.is-ready");
+  const paths = [];
+  const drag = async (source, name, overlay = false) => {
+    await readyImage(source);
+    await source.hover();
+    const from = await source.boundingBox();
+    const to = await box.boundingBox();
+    await page.mouse.down();
+    try {
+      await page.mouse.move(from.x + from.width / 2 + 12, from.y + from.height / 2 + 10, { steps: 4 });
+      if (overlay) await page.locator(".is-dragging-image").waitFor({ state: "attached" });
+      await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 12 });
+      await page.mouse.move(to.x + to.width / 2 + 2, to.y + to.height / 2);
+      await page.locator(".composer-surface.is-dragging").waitFor();
+    } finally {
+      await page.mouse.up();
+    }
+    await tiles.nth(paths.length).waitFor();
+    const bytes = fs.readFileSync(`${root}/shapes/${name}.png`);
+    const digest = createHash("sha256").update(bytes).digest("hex").slice(0, 16);
+    const path = `${root}/projects/demo/uploads/${digest}.png`;
+    assert.deepEqual(fs.readFileSync(path), bytes);
+    paths.push(`@${path} `);
+    assert.equal(await box.inputValue(), paths.join("") + "그림 설명");
+    assert.equal(await tiles.count(), paths.length);
+  };
+  await box.fill("그림 설명");
+  await box.evaluate(el => {
+    const data = new DataTransfer();
+    data.setData("text/uri-list", "https://example.test/outside.png");
+    data.setData("text/html", '<img src="https://example.test/outside.png">');
+    data.items.add(new File(["outside"], "outside.png", { type: "image/png" }));
+    for (const type of ["dragover", "drop"]) el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: data }));
+  });
+  await drag(image.locator("img"), "pic");
+  await drag(page.getByRole("button", { name: "두 번째 그림 확대" }).locator("img"), "other");
+  await image.click();
+  await drag(page.getByTestId("lightbox-img"), "pic", true);
+  await page.getByTestId("lightbox").waitFor({ state: "hidden" });
+  await drag(attached, "other");
+  await attached.click();
+  const viewer = page.getByTestId("file-viewer");
+  await viewer.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+  await drag(viewer.locator("img.file-viewer-media"), "other", true);
+  await viewer.waitFor({ state: "hidden" });
+  await page.locator(".composer-attachment-remove").nth(2).click();
+  paths.splice(2, 1);
+  assert.equal(await box.inputValue(), paths.join("") + "그림 설명");
+  assert.equal(await page.locator(".composer-attachment").count(), 4);
+}
+
 async function checkConversation(engine, viewport, pane, imageUrl, clipUrl) {
   const browserName = engine.browserType().name();
   const { page, errors } = await pairPage(engine, aaa("web", "pair").code, viewport, { hash: `#pane=${pane}`, serviceWorkers: "block" });
@@ -103,6 +157,7 @@ async function checkConversation(engine, viewport, pane, imageUrl, clipUrl) {
     await modal.getByRole("button", { name: "닫기" }).click();
     await modal.waitFor({ state: "hidden" });
     assert.equal(await clipThumb.isVisible(), true);
+    if (viewport.width >= 700) await checkImageDrop(page, image, attached);
     assert.deepEqual(errors, []);
   } catch (error) {
     const state = await player.evaluateAll(videos => videos.map(v => ({
@@ -121,7 +176,21 @@ export default async function ({ page }) {
   await step("대화 첨부 준비: host 이미지와 TLS agent 영상의 불변 보고 판", async () => {
     aaa("project", "create", "demo");
     const disconnect = await startRemote();
-    picture = aaa("library", "publish", `${root}/pic.png`, "--name", "chat-picture").report_id;
+    const shapes = await page.evaluate(() => ["#2b948d", "#ec9358"].map((color, i) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 240;
+      canvas.height = 180;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = color;
+      if (i === 0) ctx.arc(120, 90, 70, 0, Math.PI * 2);
+      else { ctx.moveTo(120, 20); ctx.lineTo(200, 160); ctx.lineTo(40, 160); }
+      ctx.fill();
+      return canvas.toDataURL().split(",")[1];
+    }));
+    fs.mkdirSync(`${root}/shapes`);
+    fs.writeFileSync(`${root}/shapes/pic.png`, Buffer.from(shapes[0], "base64"));
+    fs.writeFileSync(`${root}/shapes/other.png`, Buffer.from(shapes[1], "base64"));
+    picture = aaa("library", "publish", `${root}/shapes`, "--name", "chat-picture").report_id;
     fs.writeFileSync(`${root}/media-task.md`, "재생 시안을 보고한다\n");
     thread = aaa("thread", "start", "demo", "--title", "원격 영상", "--machine", "labB", "--profile", "fake", "--kind", "dir", "--task-file", `${root}/media-task.md`);
     await until("원격 agent 첫 보고", () => aaa("thread", "show", thread.id).report_hash);
@@ -140,7 +209,7 @@ export default async function ({ page }) {
 
     pane = aaa("project", "open", "demo", "--profile", "media").pane.id;
     await waitOutput(pane, "media-ready>");
-    const png = fs.readFileSync(`${root}/pic.png`).toString("base64");
+    const png = shapes[1];
     const uploaded = await page.evaluate(async ({ pane, png }) => {
       const body = Uint8Array.from(atob(png), char => char.charCodeAt(0));
       const response = await fetch(`/api/v1/panes/${pane}/image`, { method: "POST", body });
@@ -150,7 +219,7 @@ export default async function ({ page }) {
     fs.writeFileSync(transcript, [
       { type: "user", message: { role: "user", content: `@${uploaded.ok.path} 화면을 보여줘.\n![사용자 문법](library/${picture}/pic.png)` } },
       { type: "assistant", message: { role: "assistant", content: [{ type: "text", text:
-        `확인한 화면입니다.\n\n![결과 그림](library/${picture}/pic.png) ![원격 영상](library/${video}/${encodeURIComponent(clipPath)})\n\n![외부 그림](https://example.test/pic.png)\n\n${"확인".repeat(2500)}\n\n긴 답의 마지막 문단` }] } },
+        `확인한 화면입니다.\n\n![결과 그림](library/${picture}/pic.png) ![두 번째 그림](library/${picture}/other.png) ![원격 영상](library/${video}/${encodeURIComponent(clipPath)})\n\n![외부 그림](https://example.test/pic.png)\n\n${"확인".repeat(2500)}\n\n긴 답의 마지막 문단` }] } },
     ].map(x => JSON.stringify(x)).join("\n") + "\n");
   });
 

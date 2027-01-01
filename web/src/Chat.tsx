@@ -1,3 +1,4 @@
+import { imageDrag } from "./imageDrag";
 import { AutoDecisionLines } from "./AutoMode";
 // harness 대화 기록 보기(§8.27). 기록은 읽기만 하고 보내는 길은 입력창 ChatComposer(plan §8.130)다. agent가 Claude·Codex 기록에서 골라 준 줄을 보인다.
 // 도구 결과 본문은 agent가 빼고 보낸다. 생각은 설정 「생각 표시」(공유)를 켰을 때만 청해 접힌 「생각」 줄로 보인다
@@ -428,7 +429,7 @@ function ImageThumb({ pane, path, onOpenFile }: { pane: string; path: string; on
   return <button type="button" className="chat-attachment-thumb chat-user-image" aria-label="첨부 그림 확대" title={error ?? path}
     disabled={url === null || error !== null} data-state={error ? "error" : url ? "ready" : "loading"}
     onClick={(e) => { e.currentTarget.focus({ preventScroll: true }); onOpenFile(path); }}>
-    {url && !error ? <img src={url} alt={path.split(/[\\/]/).at(-1)} loading="lazy" onError={() => setError("이미지를 표시할 수 없음")} />
+    {url && !error ? <img {...imageDrag(url)} src={url} alt={path.split(/[\\/]/).at(-1)} loading="lazy" onError={() => setError("이미지를 표시할 수 없음")} />
       : <span role="status">{error ?? "그림 여는 중…"}</span>}
   </button>;
 }

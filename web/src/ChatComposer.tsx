@@ -1,3 +1,4 @@
+import { hasAttachment, takeAttachment, readImage, type DraggedImage } from "./imageDrag";
 import { ignoredFailure, logIgnoredFailure } from "./errorDiagnostic.ts";
 // 대화 보기의 입력창(herdr-web-ui src/components/Composer.tsx의 글 칸·보내기·빠른 답과 PaneTerminal.tsx 2885~2950줄
 // `composer-queue`(이 기기에 붙잡은 메시지), 모양 herdr/Composer.css 그대로, 문구는 참고 i18n.ko.ts). 차이 목록 C2, plan §8.130.
@@ -37,7 +38,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { ContextGauge } from "./ContextGauge";
 import { SlashMenu, slashOptionId } from "./SlashMenu";
 import { bumpUsage, commandOf, groups, listed, rank, readUsage, sendAction, slashQuery } from "./slashCommands";
-import { imageMention, imagePaths, insertLeadingMention } from "./herdr/composerImages";
+import { imageMention, imagePaths, insertLeadingMention, removeMention } from "./herdr/composerImages";
 import { videoMention, videoPaths } from "./composerVideos";
 import { normalizeComposerImageFile } from "./herdr/composerImageMime";
 import { isVideoPath } from "./reportMedia";
@@ -412,7 +413,7 @@ export function ChatComposer({
     return () => {
       mounted.current = false;
       for (const a of attachmentsRef.current) {
-        if (a.preview) URL.revokeObjectURL(a.preview);
+        if (a.preview?.startsWith("blob:")) URL.revokeObjectURL(a.preview);
         if (!a.path) a.upload?.cancel();
       }
     };
@@ -467,9 +468,9 @@ export function ChatComposer({
     setAttachments((current) => current.map((item) => item.id === a.id ? { ...item, state: "uploading", progress: undefined } : item));
     sendVideo(a);
   };
-  const uploadImages = (files: File[]) => {
-    if (imagesOff && files.length > 0) { setNote({ text: imagesOff }); return; }
-    if (!connected || locked || files.length === 0) return;
+  const uploadImages = (files: File[], image?: DraggedImage) => {
+    if (imagesOff && (image || files.length > 0)) { setNote({ text: imagesOff }); return; }
+    if (!connected || locked || (!image && files.length === 0)) return;
     const videos = files.filter(isVideoFile);
     files = files.filter((f) => !isVideoFile(f));
     if (videos.length > 0) {
@@ -480,11 +481,11 @@ export function ChatComposer({
       setNote({ text: "그림은 1바이트부터 16MiB까지 붙여 넣습니다. 이 묶음은 올리지 않았습니다." });
       return;
     }
-    const added = files.map((source) => {
+    const added: Attachment[] = files.map((source) => {
       const file = normalizeComposerImageFile(source);
-      const attachment: Attachment = { id: ++sequence.current, name: file.name, file, preview: URL.createObjectURL(file), state: "uploading" };
-      return { file, attachment };
+      return { id: ++sequence.current, name: file.name, file, preview: URL.createObjectURL(file), state: "uploading" };
     });
+    if (image) added.push({ id: ++sequence.current, name: image.name, preview: image.src, state: "uploading" });
     const clips = videos.map((file): Attachment => {
       const id = ++sequence.current;
       const upload = new VideoUpload({ pane }, file, (progress) => {
@@ -493,11 +494,13 @@ export function ChatComposer({
       return { id, name: file.name, file, preview: URL.createObjectURL(file), state: "uploading", video: true, upload };
     });
     setNote(null);
-    setAttachments((current) => [...current, ...added.map((a) => a.attachment), ...clips]);
+    setAttachments((current) => [...current, ...added, ...clips]);
     clips.forEach(sendVideo);
-    for (const { file, attachment: a } of added) uploads.current = uploads.current.then(async () => {
+    for (const a of added) uploads.current = uploads.current.then(async () => {
       if (!mounted.current || removed.current.has(a.id)) return;
       try {
+        const file = a.file ?? await readImage(image!);
+        if (!mounted.current || removed.current.has(a.id)) return;
         const path = uploadImage ? await uploadImage(file) : await uploadChatImage(pane, file);
         if (mounted.current && !removed.current.has(a.id)) setAttachments((current) => current.map((item) => item.id === a.id ? { ...item, path, state: "waiting" } : item));
       } catch (error) {
@@ -508,7 +511,7 @@ export function ChatComposer({
     });
   };
   const clearAttachments = (sent: Attachment[]) => {
-    for (const a of sent) { removed.current.add(a.id); if (!a.path) a.upload?.cancel(); if (a.preview) URL.revokeObjectURL(a.preview); }
+    for (const a of sent) { removed.current.add(a.id); if (!a.path) a.upload?.cancel(); if (a.preview?.startsWith("blob:")) URL.revokeObjectURL(a.preview); }
     setAttachments((current) => current.filter((a) => !removed.current.has(a.id)));
   };
   const flightSequence = useRef(0);
@@ -1133,13 +1136,20 @@ export function ChatComposer({
         {/* 보내는 동안에도 글이 정한 배치 그대로다: 상태는 단추가 보이고 상태 글은 그리지 않는다(plan §8.292) */}
         <div ref={surfaceRef} data-lines={lines} className={`composer-surface${coordinator ? " is-coordinator" : ""}${dragging ? " is-dragging" : ""}`}
           onDragOver={(event) => {
-            if (!event.dataTransfer.types.includes("Files")) return;
+            if (!hasAttachment(event.dataTransfer)) return;
             event.preventDefault();
-            event.dataTransfer.dropEffect = connected && !locked ? "copy" : "none";
-            setDragging(connected && !locked);
+            const allowed = connected && !locked && !imagesOff;
+            event.dataTransfer.dropEffect = allowed ? "copy" : "none";
+            setDragging(allowed);
           }}
           onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false); }}
-          onDrop={(event) => { event.preventDefault(); setDragging(false); uploadImages(Array.from(event.dataTransfer.files)); }}
+          onDrop={(event) => {
+            event.preventDefault();
+            setDragging(false);
+            if (!connected || locked || imagesOff) return;
+            const drop = takeAttachment(event.dataTransfer);
+            if (drop) uploadImages(drop.files, drop.image);
+          }}
         >
           {coordinator && <span className="composer-glow" aria-hidden="true" data-paused={active && visible ? undefined : ""} />}
           {menuOpen && (
@@ -1147,7 +1157,7 @@ export function ChatComposer({
               onHover={setMenuActive} onPick={pickCommand} />
           )}
           {attachments.length > 0 && <div className="composer-attachments" aria-label="첨부한 그림과 영상">
-            {attachments.map((a) => <div className={`composer-attachment is-${a.state}`} key={a.id}>
+            {attachments.map((a, index) => <div className={`composer-attachment is-${a.state}`} key={a.id}>
               <AttachmentImage pane={pane} attachment={a} onOpen={onOpenAttachment} />
               {a.video && a.state === "error"
                 ? <button type="button" className="composer-attachment-state is-retry" onClick={() => retryVideo(a)}>다시</button>
@@ -1155,7 +1165,10 @@ export function ChatComposer({
               {a.video && a.state === "uploading" && <progress className="video-progress" data-phase={a.progress?.phase} max={100} value={a.progress?.percent ?? 0} aria-label={`${a.name} 올리는 중`} />}
               <button type="button" className="composer-attachment-remove" aria-label={`${a.name} 첨부 삭제`} disabled={locked} onClick={() => {
                 clearAttachments([a]);
-                if (a.path) setText(textRef.current.replace(mentionOf(a), ""));
+                if (a.state === "ready") {
+                  const earlier = attachments.slice(0, index).filter(item => item.state === "ready" && item.path === a.path);
+                  setText(removeMention(textRef.current, mentionOf(a), earlier.length));
+                }
               }}><X aria-hidden="true" /></button>
             </div>)}
           </div>}

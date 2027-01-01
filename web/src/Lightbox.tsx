@@ -1,3 +1,4 @@
+import { imageDrag } from "./imageDrag";
 import { logIgnoredFailure } from "./errorDiagnostic.ts";
 // 그림 크게 보기(plan §8.353). 「답할 것」 본문 그림(t-0540)·task 첨부 그림·보고서 그림이 모두 이것으로 연다. 화면을 덮고(문서 맨 위),
 // 닫기·Esc·바깥 누름·아래로 쓸기·휴대폰 뒤로가 닫는다. 여럿이면 ←→·앞뒤 단추·옆으로 쓸기로 넘긴다. 두 손가락으로 키우고
@@ -202,7 +203,8 @@ export function Lightbox({ items, at, onAt, onClose }: { items: readonly ViewIte
           // 바깥 누름은 닫기(끌기·쓸기·확대 끝의 click은 아니다)
           if (e.target === e.currentTarget && !moved.current && !onImage.current) onClose();
         }}>
-        <img ref={img} key={item.src} className="lightbox-img" src={item.src} alt={item.alt} draggable={false} data-testid="lightbox-img"
+        <img ref={img} key={item.src} className="lightbox-img" src={item.src} alt={item.alt} draggable={false}
+          {...(view.scale === 1 ? imageDrag(item.src, onClose) : {})} data-testid="lightbox-img"
           style={{ transform: `translate(${view.x + shift.x}px, ${view.y + shift.y}px) scale(${view.scale})` }} />
       </div>}
       {at > 0 && (

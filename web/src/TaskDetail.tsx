@@ -26,7 +26,8 @@ import { RowMenu, type RowMenuItem } from "./RowMenu";
 import { Markdown } from "./Markdown";
 import { call, onAccountsChanged, uploadTaskFile } from "./api";
 import { VideoCancelled, VideoUpload } from "./videoUpload";
-import { TaskAttachments, dragHasFiles, filesOf, resolveReportLink, type PendingUpload } from "./TaskAttachments";
+import { hasAttachment } from "./imageDrag";
+import { TaskAttachments, useProjectDrop, filesOf, resolveReportLink, type PendingUpload } from "./TaskAttachments";
 import { GROUP_WORD } from "./sidebarModel";
 import { StateDot, useThreadState } from "./ThreadState";
 import { stepsText } from "./threadMark";
@@ -476,7 +477,7 @@ function TaskForm(props: DetailProps & { queue: Queue }) {
   const submit = (e?: SyntheticEvent) => {
     e?.preventDefault();
     // 저장하면 폼이 새로 열려 올리던 파일을 잃는다
-    if (pendingRef.current.length > 0 || !dirty || draft.title.trim() === "" || (draft.who === "person" && draft.person.trim() === "")) return;
+    if (reading > 0 || pendingRef.current.length > 0 || !dirty || draft.title.trim() === "" || (draft.who === "person" && draft.person.trim() === "")) return;
     void run(draftOps(base, textDraft, baseParent), mineOf(textDraft));
   };
   /**
@@ -683,13 +684,15 @@ function TaskForm(props: DetailProps & { queue: Queue }) {
   ];
   const history = t ? log.filter((e) => e.title === t.title || e.title === base?.title) : [];
   const pastThreads = [...new Set(history.flatMap((e) => (e.thread && e.thread !== t?.thread ? [e.thread] : [])))];
-  const quiet = busy || handing || queue.busy || pending.length > 0;
+  const { drop, reading } = useProjectDrop(canAttach, attachFiles, setError);
+  const uploading = pending.length + reading > 0;
+  const quiet = busy || handing || queue.busy || uploading;
   return (
     <form className={`task-form${dropping ? " is-dropping" : ""}`} onSubmit={submit} onKeyDown={(e) => {
       if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) submit(e);
     }}
       onDragOver={(e) => {
-        if (!canAttach || !dragHasFiles(e)) return;
+        if (!canAttach || !hasAttachment(e.dataTransfer)) return;
         e.preventDefault();
         setDropping(true);
       }}
@@ -698,10 +701,8 @@ function TaskForm(props: DetailProps & { queue: Queue }) {
         setDropping(false);
       }}
       onDrop={(e) => {
-        if (!canAttach || !dragHasFiles(e)) return;
-        e.preventDefault();
         setDropping(false);
-        void attachFiles(filesOf(e.dataTransfer));
+        drop(e);
       }}
       aria-busy={busy} data-task-saving={busy ? "true" : "false"} data-testid="task-form">
       <div className="task-detail-body">
@@ -971,7 +972,7 @@ function TaskForm(props: DetailProps & { queue: Queue }) {
           <ReservePanel task={t} board={board} afterApi={props.afterApi} afterAllApi={props.afterAllApi} accountApi={props.accountApi} autoModeApi={props.autoModeApi} queue={queue} waits={props.waits} />
         ) : !base || dirty ? (
           <div className="task-detail-actions">
-            <button className="btn btn-primary" disabled={busy || pending.length > 0 || !dirty || draft.title.trim() === ""} data-testid="task-save">
+            <button className="btn btn-primary" disabled={busy || uploading || !dirty || draft.title.trim() === ""} data-testid="task-save">
               {base ? "저장" : "더하기"}
             </button>
             {base && (

@@ -25,12 +25,24 @@ export function insertLeadingMention(
 ): { text: string; at: number; length: number; missing?: number } {
   let at = /^\/\S+\s*/u.exec(text)?.[0].length ?? 0;
   for (const previous of earlier) {
-    const found = text.indexOf(previous);
-    if (found >= 0) at = Math.max(at, found + previous.length);
+    // 같은 그림은 같은 경로로 저장된다. 앞서 찾은 경로를 다시 세지 않는다.
+    const found = text.indexOf(previous, at);
+    if (found >= 0) at = found + previous.length;
   }
   const before = text.slice(0, at);
   const snippet = before.length > 0 && !/\s$/u.test(before) ? ` ${mention}` : mention;
   const missing = text.length + snippet.length - MAX_COMPOSER_CHARS;
   if (missing > 0) return { text, at, length: 0, missing };
   return { text: before + snippet + text.slice(at), at, length: snippet.length };
+}
+
+/** 같은 경로를 여러 번 붙였을 때 누른 미리 보기에 해당하는 것만 뺀다. */
+export function removeMention(text: string, mention: string, occurrence: number): string {
+  let at = 0;
+  for (let i = 0; i <= occurrence; i++) {
+    const found = text.indexOf(mention, at);
+    if (found < 0) return text;
+    at = found + mention.length;
+  }
+  return text.slice(0, at - mention.length) + text.slice(at);
 }

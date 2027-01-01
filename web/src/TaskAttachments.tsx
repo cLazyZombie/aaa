@@ -13,6 +13,7 @@ import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from
 import { ClipboardPaste, ExternalLink, FileCode, FileText, Globe, ImagePlus, Link2, Loader2, X } from "lucide-react";
 import type { LibraryFile, LibraryReport } from "./gen/proto";
 import { call } from "./api";
+import { hasAttachment, imageDrag, readImage, takeAttachment } from "./imageDrag";
 import { Lightbox } from "./Lightbox";
 import { VideoPoster } from "./VideoThumb";
 import { VIDEO_ACCEPT, progressLabel, type VideoProgress, type VideoUpload } from "./videoUpload";
@@ -162,7 +163,7 @@ export function TaskAttachments({
           {images.map((a, i) => (
             <li key={a.target} className="task-attach-item" data-path={a.target} data-testid="task-attach-item">
               <button type="button" className="task-attach-thumb" aria-label={a.kind === "video" ? `영상 ${i + 1} 재생` : `그림 ${i + 1} 크게 보기`} onClick={() => setOpen(i)}>
-                {a.kind === "video" ? <VideoPoster src={taskImageUrl(project, a.target)} held={open === i} /> : <img src={taskImageUrl(project, a.target)} alt={a.label} loading="lazy" decoding="async" />}
+                {a.kind === "video" ? <VideoPoster src={taskImageUrl(project, a.target)} held={open === i} /> : <img {...imageDrag(taskImageUrl(project, a.target))} src={taskImageUrl(project, a.target)} alt={a.label} loading="lazy" decoding="async" />}
               </button>
               {unsaved(a) && <span className="task-attach-badge">저장 전</span>}
               {remove(a, i, a.kind === "video" ? "영상" : "그림")}
@@ -234,10 +235,7 @@ export function TaskAttachments({
             onInput={(e) => {
               e.currentTarget.textContent = "";
             }}
-            onDrop={(e) => {
-              e.preventDefault();
-              onFiles(filesOf(e.dataTransfer));
-            }}
+            onDrop={(e) => e.preventDefault()}
           />
           <button type="button" className="btn" disabled={busy} title="그림(PNG·JPEG·GIF·WebP)·md·html 16MiB까지, 영상(MP4·MOV·WebM). 상세가 열린 동안 어디서든 붙여 넣거나 끌어다 놓아도 붙는다" data-testid="task-attach-pick" onClick={() => picker.current?.click()}>
             <ImagePlus aria-hidden="true" />
@@ -424,7 +422,25 @@ function LinkForm({ project, busy, onAdd, onCancel }: { project: string; busy?: 
   );
 }
 
-/** 끌어 놓기에 파일이 실렸는가(글·링크 끌기는 받지 않는다) */
-export function dragHasFiles(e: DragEvent): boolean {
-  return Array.from(e.dataTransfer?.types ?? []).includes("Files");
+/** 답 칸과 할 일 폼은 그림을 읽는 동안에도 보내기·저장을 기다린다. */
+export function useProjectDrop(enabled: boolean, attach: (files: File[]) => void, error: (message: string) => void) {
+  const [reading, setReading] = useState(0);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const drop = (e: DragEvent) => {
+    if (!enabled || !hasAttachment(e.dataTransfer)) return;
+    e.preventDefault();
+    const data = takeAttachment(e.dataTransfer);
+    if (!data) return;
+    if (!data.image) return attach(filesOf(e.dataTransfer));
+    setReading(n => n + 1);
+    void readImage(data.image).then(
+      file => { if (mounted.current) attach([file]); },
+      reason => { if (mounted.current) error(reason instanceof Error ? reason.message : "그림을 읽지 못했습니다."); },
+    ).finally(() => setReading(n => n - 1));
+  };
+  return { drop, reading };
 }

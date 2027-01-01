@@ -1,3 +1,4 @@
+import { imageDrag } from "./imageDrag";
 import { AsksReload } from "./asksReload";
 import { AutoDecisionCard, useAutoMode } from "./AutoMode";
 import { AutoModeIcon } from "./ThreadAutoMode";
@@ -345,7 +346,7 @@ function ChoicePicture({ base, body, onZoom }: { base: string | null | undefined
   if (!pic || url === null) return null;
   return (
     <span className="ask-choice-picture">
-      <img src={url} alt={pic.alt} loading="lazy" data-testid="ask-choice-image" />
+      <img {...imageDrag(url)} src={url} alt={pic.alt} loading="lazy" data-testid="ask-choice-image" />
       <span role="button" tabIndex={0} className="ask-zoom" aria-label={`${pic.alt || "그림"} 크게 보기`} title="크게 보기" data-testid="ask-zoom"
         onClick={(e) => {
           e.stopPropagation();
@@ -668,7 +669,7 @@ function DoneAnswer({ text, uploads, testId, onZoom }: { text: string; uploads: 
             <li key={target} className="ask-answer-image" data-path={target}>
               <button type="button" className="ask-answer-thumb" aria-label={isVideoPath(target) ? `답 영상 ${i + 1} 재생` : `답 그림 ${i + 1} 크게 보기`}
                 onClick={() => onZoom(isVideoPath(target) ? { src: src(target), alt: `답 영상 ${i + 1}`, video: true } : { src: src(target), alt: `답 그림 ${i + 1}` })}>
-                {isVideoPath(target) ? <VideoPoster src={src(target)} /> : <img src={src(target)} alt="" loading="lazy" decoding="async" />}
+                {isVideoPath(target) ? <VideoPoster src={src(target)} /> : <img {...imageDrag(src(target))} src={src(target)} alt="" loading="lazy" decoding="async" />}
               </button>
             </li>
           ))}

@@ -9,6 +9,7 @@
 // 안 상대 경로다. 문서 안 링크·그림은 결과물 맨 위를 `/`로 두고 풀어 결과물 밖으로 나가지 않는다(plan §8.168).
 // 대화 글의 보고서 주소(`/v/<cap>/…`, plan §8.300)도 같은 보기 경로라 목록 없이 그 주소의 HEAD(종류·크기)로 연다.
 // md는 꾸민 모습과 원문을 글자 단추로 바꾸고, 문서에서 연 다른 파일은 머리의 돌아가기로 앞 문서·보던 자리로 온다(plan §8.575).
+import { imageDrag } from "./imageDrag";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, Check, Copy, Download, Ellipsis, ExternalLink, TriangleAlert, X } from "lucide-react";
 
@@ -567,7 +568,7 @@ export function FileViewer({ path: asked, source: from, place, onClose, onOpen: 
         return info.size > MAX_INLINE_IMAGE_BYTES ? (
           <p className="file-viewer-note">이 이미지는 {formatBytes(info.size)}입니다. 보려면 다운로드하세요.</p>
         ) : (
-          <img className="file-viewer-media" src={url} alt={info.name} />
+          <img {...(pane && !embed ? imageDrag(url, onClose) : {})} className="file-viewer-media" src={url} alt={info.name} />
         );
       // 흘려 받아 바로 틀고 넘긴다(Range)
       case "video":
