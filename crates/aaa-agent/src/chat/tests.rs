@@ -77,7 +77,7 @@ fn claude_splits_inbox_prefix_before_hashing_the_user_text() {
             let messages = claude_line(&row, false);
             assert_eq!(messages.len(), 2);
             assert_eq!(messages[0].text, notice);
-            assert_eq!(messages[1].text, "사용자 말".repeat(800) + "…");
+            assert_eq!(messages[1].text, user);
             assert_eq!(messages[1].receipt.as_ref().unwrap().sha256, hash);
         }
         let row = json!({"type":"user","message":{"content":notice}});
@@ -184,7 +184,7 @@ fn claude_queue_receipts_identify_each_enqueue_before_and_after_consumption() {
     let old = first.messages[0].clone();
     assert!(old.pending);
     assert!(old.id.is_some());
-    assert_ne!(old.text, text, "표시 글은 축약돼야 한다");
+    assert_eq!(old.text, text, "흡수 전에도 사람 글 전체를 보여야 한다");
     assert_eq!(old.receipt.unwrap().sha256, format!("{:x}", Sha256::digest(text.as_bytes())));
     std::fs::write(&f, format!("{enqueue}{enqueue}")).unwrap();
     let second = read_path("claude", f.clone(), false, false, false, None).unwrap();
@@ -412,6 +412,99 @@ fn voice_transcript_preserves_long_blocks_and_skips_non_dialogue() {
     assert!(!messages[0].assistant);
     assert_eq!(messages[0].text.as_ref(), Some(&long));
     assert!(messages[0].at_ms.is_none());
-    assert_ne!(read_path("codex", file, false, false, false, None).unwrap().messages[0].text, long);
+    assert_eq!(read_path("codex", file, false, false, false, None).unwrap().messages[0].text, long.trim());
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn long_dialogue_keeps_whole_blocks_on_both_sides_of_the_cursor() {
+    use serde_json::json;
+    let root = dir("long-dialogue");
+    let file = root.join("s.jsonl");
+    let user = "가".repeat(5000);
+    let reply = "나".repeat(20000);
+    let big =
+        format!("{}\n\n| 이름 | 값 |\n| --- | --- |\n| 끝 | 42 |\n\n```rust\nlet x = 42;\n```", "줄".repeat(40001));
+    let prompt = json!({"type":"user","message":{"content":user}});
+    let blocks = json!({"type":"assistant","message":{"content":[
+        {"type":"text","text":reply},{"type":"text","text":big},{"type":"text","text":"다음"}
+    ]}});
+    std::fs::write(&file, format!("{prompt}\n{blocks}\n")).unwrap();
+    let read = |before| read_path("claude", file.clone(), true, true, true, before).unwrap();
+    let latest = read(None);
+    assert_eq!(latest.messages.len(), 1);
+    assert_eq!(latest.messages[0].text, "다음");
+    let middle = read(latest.before.as_deref());
+    assert_eq!(middle.messages.len(), 1);
+    assert_eq!(middle.messages[0].text, big);
+    let oldest = read(middle.before.as_deref());
+    assert!(oldest.before.is_none());
+    assert_eq!(oldest.messages.len(), 2);
+    assert_eq!(oldest.messages[0].text, user);
+    assert_eq!(oldest.messages[1].text, reply);
+    assert!(oldest.messages[1].id < middle.messages[0].id && middle.messages[0].id < latest.messages[0].id);
+    assert_eq!(read(latest.before.as_deref()).messages, middle.messages);
+    for role in [ChatRole::Tool, ChatRole::Thinking, ChatRole::CommandOutput] {
+        assert_eq!(msg(role, &reply).unwrap().text, "나".repeat(4000) + "…");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn escaped_codex_dialogue_round_trips_across_bounded_frames() {
+    use aaa_common::response_parts::ResponseParts;
+    use aaa_proto::{AgentResponse, LinkMsg, Outcome};
+    use serde_json::json;
+    let root = dir("chat-frames");
+    let file = root.join("s.jsonl");
+    for (role, kind, repeats) in [("user", "input_text", 5000), ("assistant", "output_text", 100000)] {
+        let text = format!("시작{}끝", "가\u{1}\n\"\\".repeat(repeats));
+        let record = json!({"type":"response_item","payload":{"type":"message","role":role,
+            "content":[{"type":kind,"text":text}]}});
+        std::fs::write(&file, format!("{record}\n")).unwrap();
+        let page = read_path("codex", file.clone(), false, true, true, None).unwrap();
+        assert_eq!(page.messages.len(), 1);
+        assert_eq!(page.messages[0].text, text);
+        let reply = LinkMsg::Res {
+            id: "chat".into(),
+            result: Outcome::Ok(AgentResponse::Chat {
+                messages: page.messages,
+                before: page.before,
+                history: Some(page.history),
+                truncated: false,
+            }),
+        };
+        let (tx, mut rx) = aaa_common::conn::frame_channel();
+        tx.set_response_parts(true);
+        tx.link(&reply).await.unwrap();
+        drop(tx);
+        let mut parts = ResponseParts::default();
+        let mut frames = 0;
+        let mut received = Vec::new();
+        while let Some((_, bytes)) = rx.recv().await {
+            assert!(bytes.len() < 1 << 20);
+            frames += 1;
+            match serde_json::from_slice(&bytes).unwrap() {
+                LinkMsg::ResPart { id, offset, total, data } => {
+                    received.extend(parts.push(&id, offset, total, data.0).unwrap());
+                }
+                single => received.push(single),
+            }
+        }
+        assert_eq!(frames > 1, role == "assistant");
+        assert_eq!(received, [reply]);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn over_response_limit_identifies_the_source_without_losing_the_receipt() {
+    let mut message = msg(ChatRole::User, "질문").unwrap();
+    message.id = Some("history:00000000000000000042:0000000001".into());
+    let receipt = message.receipt.clone();
+    message.text = "\u{1}".repeat(2_800_000);
+    check_response_size(std::slice::from_mut(&mut message));
+    assert!(message.text.contains("본문 생략"));
+    assert!(message.text.contains("00000000000000000042:0000000001"));
+    assert_eq!(message.receipt, receipt);
 }

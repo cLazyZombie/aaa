@@ -18,7 +18,7 @@ use serde_json::Value;
 mod pages;
 pub(crate) use pages::Page;
 
-const MAX_CHARS: usize = 4000;
+const SUMMARY_CHARS: usize = 4000;
 const CHUNK: u64 = 1 << 20;
 
 fn env_dir(name: &str) -> Option<PathBuf> {
@@ -272,12 +272,12 @@ pub(crate) fn codex_account_file(root: &Path, id: &str, cwd: &Path, started_ms: 
     }
 }
 
-fn clip(t: &str) -> String {
+fn clip_summary(t: &str) -> String {
     let t = t.trim();
-    if t.chars().count() <= MAX_CHARS {
+    if t.chars().count() <= SUMMARY_CHARS {
         return t.to_string();
     }
-    t.chars().take(MAX_CHARS).collect::<String>() + "…"
+    t.chars().take(SUMMARY_CHARS).collect::<String>() + "…"
 }
 
 fn one_line(t: &str, n: usize) -> String {
@@ -344,12 +344,15 @@ fn msg(role: ChatRole, text: &str) -> Option<ChatMessage> {
             },
         }
     });
-    let text = clip(text);
+    let text = match role {
+        ChatRole::User | ChatRole::Assistant => text.trim().to_owned(),
+        _ => clip_summary(text),
+    };
     (!text.is_empty()).then_some(ChatMessage { id: None, role, text, pending: false, receipt })
 }
 
 /// inbox를 붙여넣은 뒤 웹 Enter가 함께 제출한 옛 기록은 알림과 사용자 말의 영수증을 각각 만든다.
-/// 짧은 ID와 조회 명령이 있는 host 알림만 자른다. 화면 길이 한도로 자르기 전 원문을 대조한다.
+/// 짧은 ID와 조회 명령이 있는 host 알림만 자른다. 원문을 대조한 뒤 각 글의 수신 확인값을 구한다.
 fn claude_user_messages(text: &str) -> impl Iterator<Item = ChatMessage> + use<> {
     static HEADER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
@@ -383,7 +386,7 @@ fn claude_line(v: &Value, thinking: bool) -> Vec<ChatMessage> {
     claude_blocks(v, thinking, false)
 }
 
-// 음성 원문은 표시용 축약이나 붙여넣은 글의 영수증 분리를 거치지 않는다.
+// 음성 원문은 표시용 앞뒤 공백 정리나 붙여넣은 글의 영수증 분리를 거치지 않는다.
 fn full_message(role: ChatRole, text: &str) -> Option<ChatMessage> {
     (!text.trim().is_empty()).then(|| ChatMessage {
         id: None,
@@ -528,7 +531,7 @@ fn claude_pending(path: &Path, history: &str) -> std::io::Result<Vec<ChatMessage
     let start = f.metadata()?.len().saturating_sub(CHUNK);
     f.seek(SeekFrom::Start(start))?;
     let mut buf = Vec::new();
-    f.read_to_end(&mut buf)?;
+    f.take(CHUNK).read_to_end(&mut buf)?;
     let mut lines = buf.split(|b| *b == b'\n');
     let mut offset = start;
     if start > 0
@@ -621,7 +624,7 @@ fn compaction(harness: &str, v: &Value) -> Option<ChatMessage> {
         },
         _ => return None,
     };
-    Some(ChatMessage { id: None, role: ChatRole::Compact, text: clip(&text), pending: false, receipt: None })
+    Some(ChatMessage { id: None, role: ChatRole::Compact, text: clip_summary(&text), pending: false, receipt: None })
 }
 
 /// 사람이 친 harness 명령과 그 결과(plan §8.323). Claude 2.1.304는 `system/local_command`에, 앞 판과 `/compact`는 사람 줄에 같은
@@ -739,7 +742,22 @@ pub(crate) fn read_path(
     if harness == "claude" && before.is_none() {
         page.messages.extend(claude_pending(&path, &page.history).map_err(failed)?);
     }
+    check_response_size(&mut page.messages);
     Ok(page)
+}
+
+// 4만 자를 넘는 말은 단독 쪽이다. 뒤에 붙는 Claude 대기열은 끝 1MiB에서만 읽는다.
+// JSON 포장까지 분할 응답 한도를 넘으면 가림 경계를 잃는 조각 대신 원문 위치를 남긴다.
+fn check_response_size(messages: &mut [ChatMessage]) {
+    const BUDGET: usize = aaa_common::response_parts::RESPONSE_BYTES - 4096;
+    let Some(first) = messages.first() else { return };
+    if first.text.len() <= aaa_proto::MAX_FRAME {
+        return;
+    }
+    if first.text.len() > BUDGET || serde_json::to_vec(messages).unwrap().len() > BUDGET {
+        let position = first.id.as_deref().and_then(|id| id.split_once(':')).map_or("", |(_, pos)| pos);
+        messages[0].text = format!("전송 한도를 넘어 본문 생략 · 대화 JSONL 원문 위치(바이트:블록) {position}");
+    }
 }
 
 /// 기록 파일이 바뀌었는지 보는 값(참고 conversation-monitor.ts `fileIdentity`): 장치·inode·크기·고친 시각. 없으면 `missing`

@@ -6,9 +6,15 @@ import { root, aaa, AA, step, inList, until, domIs, shot, pairPage, browser, web
 import { ChatDiagnostics } from "../lib/chatDiagnostics.mjs";
 import { phase as markPhase, measured, sample } from "../lib/phases.mjs";
 export const labEnv = { CODEX_HOME: `${root}/codex` };
+const lineText = n => {
+  const prefix = `기록 ${n} · `;
+  if (n === 1) return prefix + "가".repeat(5000) + "\n\n지난 답 끝";
+  if (n === 2799) return prefix + "나".repeat(20000) + "\n\n| 번호 | 결과 |\n| --- | --- |\n| 42 | 마지막 셀 |\n\n```text\n새 답 끝\n```";
+  return prefix + "긴 대화 줄 ".repeat(n % 5 + 1);
+};
 const line = (harness, n) => JSON.stringify(harness === "claude"
-  ? { type: n % 2 ? "assistant" : "user", message: { content: [{ type: "text", text: `기록 ${n} · ${"긴 대화 줄 ".repeat(n % 5 + 1)}` }] } }
-  : { type: "response_item", payload: { type: "message", role: n % 2 ? "assistant" : "user", content: [{ type: n % 2 ? "output_text" : "input_text", text: `기록 ${n} · ${"긴 대화 줄 ".repeat(n % 5 + 1)}` }] } }) + "\n";
+  ? { type: n % 2 ? "assistant" : "user", message: { content: [{ type: "text", text: lineText(n) }] } }
+  : { type: "response_item", payload: { type: "message", role: n % 2 ? "assistant" : "user", content: [{ type: n % 2 ? "output_text" : "input_text", text: lineText(n) }] } }) + "\n";
 // 기존 두 frame 대기에서 전이 기록도 가져온다. 진단 때문에 왕복이나 frame을 더 기다리지 않는다.
 const frame = (page, diagnostics) => measured("contract", "chat-two-frames", () => page.evaluate(() => new Promise((resolve) => {
   const started = performance.now();
@@ -185,6 +191,7 @@ export default async function () {
       throw error;
     }
     await chat.getByText("처음이다", { exact: true }).waitFor();
+    await chat.getByText("지난 답 끝", { exact: true }).waitFor();
     phase("처음 도달");
     await frame(page, diagnostics);
     const startBox = await chat.getByText("처음이다", { exact: true }).boundingBox();
@@ -272,6 +279,15 @@ export default async function () {
     await chat.getByText("기록 2799 ·", { exact: false }).first().waitFor();
     await frame(page, diagnostics);
     await domIs(page, "끝 따라가기", () => { const e = document.querySelector('[data-testid="chat"]'); return e.scrollHeight - e.scrollTop - e.clientHeight <= 40; });
+    const reply = chat.locator(".chat-turn-agent").filter({ hasText: "기록 2799 ·" });
+    await reply.locator("td").filter({ hasText: "마지막 셀" }).waitFor();
+    await reply.locator(".markdown-code").filter({ hasText: "새 답 끝" }).waitFor();
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async text => { window.chatCopy = text; } } });
+    });
+    await reply.getByRole("button", { name: "마크다운으로 복사" }).click();
+    assert.equal(await page.evaluate(() => window.chatCopy), lineText(2799));
+    await shot(page, `${label}-long-reply`);
     await advanceChatRefresh(page);
     fs.appendFileSync(tr, line(harness, 2800));
     try { await chat.getByText("기록 2800 ·", { exact: false }).first().waitFor(); }
@@ -402,8 +418,18 @@ export default async function () {
       await chat.getByText("아직 대화가 없다.", { exact: true }).waitFor();
       assert.deepEqual(await page.evaluate(() => window.chatWarnings), []);
       fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(tr, line(harness, 0));
+      const queued = JSON.stringify({ type: "queue-operation", operation: "enqueue", content: "대기 중인 글" }) + "\n";
+      fs.writeFileSync(tr, line(harness, 0) + (harness === "claude" ? queued : ""));
       await chat.getByText("기록 0 ·", { exact: false }).first().waitFor();
+      if (harness === "claude") {
+        await chat.getByText("대기 중인 글", { exact: true }).waitFor();
+        // 대기 ID만 겹친다. 긴 새 답의 앞 쪽까지 읽어 중간 글을 채워야 한다.
+        const long = JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "다".repeat(40001) + "\n\n긴 새 답 끝" }] } });
+        fs.appendFileSync(tr, line(harness, 3) + long + "\n");
+        await chat.getByText("긴 새 답 끝", { exact: true }).waitFor();
+        await chat.getByText("기록 3 ·", { exact: false }).waitFor();
+        assert.equal(await chat.getByText("대기 중인 글", { exact: true }).count(), 1);
+      }
       assert.deepEqual(await page.evaluate(() => window.chatWarnings), []);
       assert.deepEqual(ph.errors, []);
     } finally {

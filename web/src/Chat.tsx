@@ -603,7 +603,8 @@ export function ChatPanel({
           const held = chatRef.current;
           let newest: ChatView = r;
           if (r.history && held?.history === r.history) {
-            const known = new Set(held.messages.flatMap((m) => m.id ? [m.id] : []));
+            // 대기열은 항상 최신 쪽에 붙는다. 같은 대기 글이 남아 있어도 본문이 이어졌다는 근거는 아니다.
+            const known = new Set(held.messages.flatMap((m) => m.id && !m.pending ? [m.id] : []));
             let gap = r;
             while (gap.before && !gap.messages.some((m) => m.id && known.has(m.id))) {
               const previous = await call({ op: "pane_chat", pane, thinking: showThinking, compact: true, commands: true, before: gap.before });

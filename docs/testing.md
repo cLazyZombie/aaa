@@ -1,3 +1,4 @@
+- t-3796 [긴 대화의 본문과 앞 쪽 이어받기](testing-chat-t-3796.md)
 - t-3777 [질문 답 저장과 전달 대기 검증](testing-answer-delivery.md)
 - t-3730 [음성 그림 첨부 검증](testing-voice-images-t-3730.md)
 - t-3717 [시작 단계의 규칙 선별과 전달본 보관 검증](testing-brief-rules-t-3717.md)

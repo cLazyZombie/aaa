@@ -42,6 +42,7 @@ async function checkConversation(engine, viewport, pane, imageUrl, clipUrl) {
     const clip = chat.getByRole("button", { name: "원격 영상 크게 재생" });
     const clipThumb = clip.locator('img[src^="data:image/jpeg"]');
     const modal = page.getByTestId("lightbox");
+    await chat.getByText("긴 답의 마지막 문단", { exact: true }).waitFor();
     await readyImage(attached);
     await readyImage(image.locator("img"));
     await readyImage(clipThumb);
@@ -149,7 +150,7 @@ export default async function ({ page }) {
     fs.writeFileSync(transcript, [
       { type: "user", message: { role: "user", content: `@${uploaded.ok.path} 화면을 보여줘.\n![사용자 문법](library/${picture}/pic.png)` } },
       { type: "assistant", message: { role: "assistant", content: [{ type: "text", text:
-        `확인한 화면입니다.\n\n![결과 그림](library/${picture}/pic.png) ![원격 영상](library/${video}/${encodeURIComponent(clipPath)})\n\n![외부 그림](https://example.test/pic.png)` }] } },
+        `확인한 화면입니다.\n\n![결과 그림](library/${picture}/pic.png) ![원격 영상](library/${video}/${encodeURIComponent(clipPath)})\n\n![외부 그림](https://example.test/pic.png)\n\n${"확인".repeat(2500)}\n\n긴 답의 마지막 문단` }] } },
     ].map(x => JSON.stringify(x)).join("\n") + "\n");
   });
 

@@ -10,7 +10,8 @@ use std::sync::{LazyLock, Mutex};
 const CHUNK: u64 = 64 * 1024;
 const SCAN: u64 = 16 << 20;
 const MESSAGES: usize = 150;
-// UTF-8·JSON escape까지 frame 1MiB 안에 든다. 한 메시지 4000자 제한은 chat parser의 계약이다.
+// 여러 말은 JSON 이스케이프가 글자당 6바이트여도 한 frame 안에 든다.
+// 이보다 긴 한 말은 단독으로 싣고 1MiB를 넘으면 기존 response_parts가 분할한다.
 const CHARS: usize = 40_000;
 
 #[derive(Serialize, Deserialize)]
