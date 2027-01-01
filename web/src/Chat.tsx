@@ -471,6 +471,7 @@ export function ChatPanel({
   onOpenFile,
   onOpenLink,
   onMessages,
+  receiptMessages,
   pending: pendingSends = [],
   harness = "claude",
   onDismissPending,
@@ -494,6 +495,7 @@ export function ChatPanel({
   /** 글 속 링크를 앱 안에서 연다(열었으면 true, 아니면 새 창 그대로) */
   onOpenLink?: (href: string) => boolean;
   onMessages?: (messages: ChatMessage[]) => void;
+  receiptMessages: ChatMessage[] | null;
   /** 이 화면이 작업 중에 보내 아직 기록에 없는 글(ChatComposer): 기록 끝에 대기 말로 */
   pending?: PendingSend[];
   harness?: "claude" | "codex";
@@ -516,7 +518,8 @@ export function ChatPanel({
   const showInboxAndTools = useTerminalToggle("showInboxAndTools");
   // 기록을 그리는 commit에서 이미 수신된 낙관적 말을 뺀다. Composer의 상태 정리 effect까지
   // 기다리면 기록 말과 낙관적 말이 한 frame 함께 나타난다. 수신 추적·저장은 Composer가 계속 맡는다.
-  const pending = useMemo(() => pendingSends.filter(p => !receiptSeen(p, chat?.messages ?? null)), [pendingSends, chat]);
+  // 입력칸이 보낼 때 개수를 센 최신 쪽만 비교한다. 앞 쪽을 열어 나타난 같은 글은 새 수신이 아니다.
+  const pending = useMemo(() => pendingSends.filter(p => !receiptSeen(p, receiptMessages)), [pendingSends, receiptMessages]);
   const [error, setError] = useState<string | null>(null);
   const chatRef = useRef<ChatView | null>(null);
   const epoch = useRef(0);
