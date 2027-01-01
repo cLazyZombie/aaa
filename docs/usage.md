@@ -692,10 +692,12 @@ CLI는 저장 전에 host의 agy 목록에서 새 모델·effort를 검사한다
 웹에서는 설정의 프로필에서 **Gemini · Antigravity CLI**를 고르고 같은 모델 ID와 effort를 입력할 수 있다.
 실행 머신에서 모델을 제공하지 않으면 시작이 보류된다. 프로젝트의 유효 yolo가 켜져 있으면 agy thread와 coordinator에
 `--dangerously-skip-permissions`를 붙여 도구 요청을 자동 승인한다. yolo가 꺼져 있으면 pane의 승인창에서 필요한 도구에 답한다.
-`trust_screens = coordinator`이면 aaa가 새 agy thread의 신뢰 창을 확인한다. 화면의 경로가 실행 머신의 작업 폴더와
-정확히 같고 「Yes, I trust this folder」가 선택되어 있으면 Enter를 한 번 보내고 thread 사건과 감사 원장에 기록한다.
+`trust_screens = coordinator`이면 agy thread를 시작하거나 다시 시작할 때와 대화를 이어 갈 때 자기 작업 폴더만
+미리 신뢰한다. `--settings`의 `trustedWorkspaces`는 그 실행에서만 기존 목록을 대체한다. 사용자 설정 파일은 바꾸지 않는다.
+구판 등에서 신뢰 창이 뜨면 화면의 경로가 실행 머신의 작업 폴더와 정확히 같고 「Yes, I trust this folder」가
+선택되어 있을 때 Enter를 한 번 보내고 thread 사건과 감사 원장에 기록한다.
 같은 폴더의 신뢰 창이 계속 떠 있으면 coordinator inbox에 알린다. `trust_screens = user`이거나 경로가 다르거나
-확인되지 않으면 사람이 답한다. agy의 빈 입력창이 열리면 aaa가 brief를 보낸다.
+확인되지 않으면 사람이 답한다. `user`일 때는 agy에 저장된 신뢰 목록을 그대로 쓴다. agy의 빈 입력창이 열리면 aaa가 brief를 보낸다.
 로그인과 등록 구독이 다르다는 오류가 나오면 실행 머신의 agy 로그인과 구독 설정을 확인한다.
 agy coordinator는 개인 로그인과 agy를 설정한 host 머신에서 연다.
 

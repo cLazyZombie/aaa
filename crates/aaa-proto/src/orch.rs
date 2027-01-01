@@ -23,6 +23,8 @@ use ts_rs::TS;
 use crate::msg::B64;
 
 pub const AGY_WORKER_FEATURE: &str = "agy_worker.v1";
+/// host가 이번 spawn에만 지정하는 신뢰 대상. agent가 실제 cwd와 대조하고 자식에게 넘기기 전에 뺀다.
+pub const AGY_TRUST_CWD_ENV: &str = "AAA_AGY_TRUST_CWD";
 /// agy의 yolo 인자와 coordinator 실행을 지원하는 agent.
 pub const AGY_YOLO_FEATURE: &str = "agy_yolo.v1";
 pub const AGY_SUBSCRIPTION_PREFIX: &str = "agy_subscription.v1:";

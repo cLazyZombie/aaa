@@ -39,6 +39,7 @@
 - t-3034 [agy 긴 초안의 줄 수 변경 검증](testing-agy-draft-reflow-t-3034.md)
 - t-2675 [agy 실행 모드 안내와 접힌 붙여넣기 검증](testing-agy-delivery-t-2675.md)
 - t-2686 [agy 작업 폴더 신뢰 자동화와 알림 검증](testing-agy-workspace-trust-t-2686.md)
+- t-3806 [agy의 세션별 작업 폴더 신뢰 검증](testing-agy-session-trust-t-3806.md)
 - t-2693 [agy 예약 작업의 폴더 신뢰 회귀 검증](testing-agy-reserved-trust-t-2693.md)
 - t-2715 [착지 창 발급과 병합 전 대조 검증](testing-landing-window-t-2715.md)
 

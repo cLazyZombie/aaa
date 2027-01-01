@@ -12,7 +12,19 @@ from pathlib import Path
 if sys.argv[1:] == ["models"]:
     print("test-high\tTest High")
     sys.exit(0)
+legacy = "@DIALOG@" == "legacy"
+if sys.argv[1:] == ["--help"]:
+    print("  --sandbox" if legacy else "  --settings   session settings", file=sys.stderr)
+    sys.exit(0)
 assert "--sandbox" in sys.argv and "--dangerously-skip-permissions" in sys.argv
+assert "AAA_AGY_TRUST_CWD" not in os.environ
+assert sys.argv.count("--settings") == (0 if legacy else 1)
+settings = {} if legacy else json.loads(sys.argv[sys.argv.index("--settings") + 1])
+if not legacy:
+    assert settings["agentMode"] == "" and settings["statusLine"]["stack_with_default"]
+    assert "agy-status" in settings["statusLine"]["command"]
+if "trustedWorkspaces" in settings:
+    assert settings["trustedWorkspaces"] == [os.getcwd()]
 tty.setraw(0)
 conversation = str(uuid.uuid4())
 
@@ -37,11 +49,18 @@ def trust(yes):
          ("  " if yes else "> ") + "No, exit", "",
          "  ↑/↓ Navigate · enter Confirm\x1b[13;100H\x1b[1K \x1b[2mGemini 4 Neon · high\x1b[m")
 
-trust("@DIALOG@" != "no")
-if "@DIALOG@" == "no":
-    assert os.read(0, 1024) == b"\x1b[A", "Enter reached the selected No option"
-    trust(True)
-assert os.read(0, 1024) == b"\r", "brief or wrong key entered the trust dialog"
+if "@DIALOG@" != "session" or "trustedWorkspaces" not in settings:
+    trust("@DIALOG@" != "no")
+    if "@DIALOG@" == "no":
+        assert os.read(0, 1024) == b"\x1b[A", "Enter reached the selected No option"
+        trust(True)
+    assert os.read(0, 1024) == b"\r", "brief or wrong key entered the trust dialog"
+if "--conversation" in sys.argv:
+    conversation = str(uuid.UUID(sys.argv[sys.argv.index("--conversation") + 1]))
+    status("working")
+    draw("fixture: resumed " + conversation)
+    os.read(0, 1)
+    sys.exit(0)
 status("error")
 
 rule = "─" * 30
@@ -192,6 +211,59 @@ fn agy_yolo_automatically_trusts_its_worktree_and_delivers_the_brief() {
 }
 
 #[test]
+fn agy_without_settings_keeps_the_automatic_answer() {
+    agy_trust_case("coordinator", "legacy");
+}
+
+#[test]
+fn agy_trusts_only_the_current_worktree_on_start_restart_and_resume() {
+    let (w, env) = agy_world("coordinator", true, LOGIN, "session");
+    let w = world_start(w, env);
+    let settings = w.lab.root.join("agy-home/.gemini/antigravity-cli/settings.json");
+    let before = std::fs::read(&settings).unwrap();
+    let worker = w.start(&[
+        "--title",
+        "세션 신뢰",
+        "--profile",
+        "gemini",
+        "--kind",
+        "worktree",
+        "--repo",
+        path_str(&w.repo),
+        "--task-file",
+        &w.task("trust.md", "현재 폴더만 신뢰"),
+    ]);
+    let id = worker["id"].as_str().unwrap();
+    let mut pane = worker["pane"].as_str().unwrap().to_owned();
+    let exit = |pane: &str| {
+        w.h.ok(&["pane", "send-keys", pane, "enter"]);
+        wait_for("agy 종료", T, || (w.h.pane(pane)["state"] == "exited").then_some(()));
+    };
+    for restart in [false, true] {
+        if restart {
+            exit(&pane);
+            pane = w.h.ok(&["thread", "restart", "demo", id])["pane"].as_str().unwrap().to_owned();
+        }
+        w.h.wait_output(&pane, "fixture: brief received", T);
+        w.wait_show("agy brief 전달", id, |v| v["brief"] == "delivered");
+        assert_trust_records(&w, id, &pane, false, false);
+    }
+    let session = w.h.pane(&pane)["agent"]["harness_session"].as_str().unwrap().to_owned();
+    exit(&pane);
+    let resume = || w.h.ok(&["thread", "restart", "demo", id, "--resume"])["pane"].as_str().unwrap().to_owned();
+    pane = resume();
+    w.h.wait_output(&pane, &format!("fixture: resumed {session}"), T);
+    assert_trust_records(&w, id, &pane, false, false);
+    exit(&pane);
+    let config = w.h.cfg.join("host.toml");
+    let original = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, original.replace("trust_screens = \"coordinator\"", "trust_screens = \"user\"")).unwrap();
+    pane = resume();
+    w.h.wait_output(&pane, "Do you trust the contents of this project?", T);
+    assert_eq!(std::fs::read(settings).unwrap(), before);
+}
+
+#[test]
 fn agy_reserved_worktree_trusts_the_rendered_dialog_and_delivers_the_brief() {
     let (w, env) = agy_world("coordinator", true, LOGIN, "own");
     let mut w = world_start(w, env);
@@ -226,7 +298,7 @@ fn agy_reserved_worktree_trusts_the_rendered_dialog_and_delivers_the_brief() {
 
 #[test]
 fn agy_yolo_delivers_brief_after_user_answers_worktree_trust() {
-    agy_trust_case("user", "own");
+    agy_trust_case("user", "session");
 }
 
 #[test]
@@ -291,8 +363,8 @@ fn agy_world(trust_screens: &str, with_repo: bool, login: &str, dialog: &str) ->
 }
 
 fn agy_trust_case(trust_screens: &str, dialog: &str) {
-    let auto = trust_screens == "coordinator" && dialog == "own";
-    let quiet = trust_screens == "coordinator" && matches!(dialog, "own" | "no");
+    let auto = trust_screens == "coordinator" && matches!(dialog, "own" | "legacy");
+    let quiet = auto || (trust_screens == "coordinator" && dialog == "no");
     let re_register = dialog == "other";
     let initial_login = if re_register { "previous@example.com" } else { LOGIN };
     let (w, env) = agy_world(trust_screens, true, initial_login, dialog);

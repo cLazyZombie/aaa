@@ -80,6 +80,58 @@ pub(crate) fn status_settings(exe: &Path) -> String {
     .to_string()
 }
 
+// 판 번호 대신 실제 실행 파일의 도움말을 본다. agy 1.6.7은 stderr에 쓴다.
+async fn supports_settings(exe: &str) -> Option<bool> {
+    let probe = tokio::process::Command::new(exe)
+        .arg("--help")
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output_guarded();
+    let output = match tokio::time::timeout(Duration::from_secs(3), probe).await {
+        Ok(Ok(output)) => output,
+        error => {
+            tracing::info!(?error, "agy --help 조회 실패, 기존 상태줄 인자만 유지한다");
+            return None;
+        }
+    };
+    Some([output.stdout, output.stderr].iter().any(|bytes| {
+        String::from_utf8_lossy(bytes).lines().any(|line| line.split_whitespace().next() == Some("--settings"))
+    }))
+}
+
+pub(crate) async fn prepare_worker_settings(spec: &mut aaa_proto::SpawnSpec) -> Result<()> {
+    let mut trusted = false;
+    spec.env.retain(|(key, value)| {
+        if !key.eq_ignore_ascii_case(aaa_proto::AGY_TRUST_CWD_ENV) {
+            return true;
+        }
+        trusted = spec.cwd.as_ref() == Some(value);
+        false
+    });
+    // with_hooks가 시작·이어 하기 양쪽에 붙인 인자 하나만 고친다. 구판은 신뢰 창 자동 응답을 쓴다.
+    let Some(index) = spec.argv.iter().position(|arg| arg == "--settings") else { return Ok(()) };
+    let raw = spec.argv.get(index + 1).context("agy --settings 값이 없다")?;
+    let support = supports_settings(&spec.argv[0]).await;
+    if support == Some(false) {
+        spec.argv.drain(index..=index + 1);
+        return Ok(());
+    }
+    let cwd = spec.cwd.as_deref().filter(|_| trusted && support == Some(true));
+    spec.argv[index + 1] = worker_settings(raw, cwd)?;
+    Ok(())
+}
+
+fn worker_settings(raw: &str, trusted_cwd: Option<&str>) -> Result<String> {
+    let mut settings: serde_json::Map<String, Value> = serde_json::from_str(raw).context("agy 세션 설정 해석 실패")?;
+    settings.remove("trustedWorkspaces");
+    if let Some(cwd) = trusted_cwd {
+        let real = Path::new(cwd).canonicalize().context("agy 작업 폴더 확인 실패")?;
+        let path = crate::work_root::external(&real).to_str().context("agy 작업 폴더가 UTF-8이 아니다")?;
+        settings.insert("trustedWorkspaces".into(), serde_json::json!([path]));
+    }
+    Ok(serde_json::to_string(&settings)?)
+}
+
 pub(crate) fn hook_definition(exe: &Path) -> Value {
     let handler = |kind| serde_json::json!({"type":"command", "command":aaa_common::codex_hooks::hook_command(exe, kind), "timeout":3});
     serde_json::json!({
@@ -314,6 +366,16 @@ mod tests {
         let receipt = pre_invocation("pane", Some(root), &hook, 20).unwrap();
         assert_eq!(receipt.harness_session.as_deref(), Some(root));
         assert_eq!(receipt.message.unwrap(), hex::encode(Sha256::digest(b"brief body")));
+    }
+
+    #[test]
+    fn worker_trust_replaces_stale_paths_without_changing_other_keys() {
+        let raw = r#"{"trustedWorkspaces":["parent","sibling"],"other":true}"#;
+        let here = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let session = worker_settings(raw, Some(here.to_str().unwrap())).unwrap();
+        let settings: Value = serde_json::from_str(&session).unwrap();
+        assert_eq!(settings["trustedWorkspaces"], serde_json::json!([crate::work_root::external(&here)]));
+        assert_eq!(worker_settings(&session, None).unwrap(), r#"{"other":true}"#);
     }
 
     #[test]

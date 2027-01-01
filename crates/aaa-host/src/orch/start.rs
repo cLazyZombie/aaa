@@ -597,6 +597,16 @@ impl Host {
         }
         env.push(("AAA_PROJECT".into(), rec.project.clone()));
         env.push(("AAA_THREAD".into(), rec.id.clone()));
+        if launch.harness == "agy" {
+            // 저장된 launch와 resume_argv에는 신뢰 결정을 남기지 않는다.
+            env.retain(|(key, _)| !key.eq_ignore_ascii_case(aaa_proto::AGY_TRUST_CWD_ENV));
+            if matches!(rec.kind, ThreadKind::Worktree | ThreadKind::Dir)
+                && self.trust_screens(&rec.project) == crate::trust_screen::COORDINATOR
+                && let Some(cwd) = &rec.cwd
+            {
+                env.push((aaa_proto::AGY_TRUST_CWD_ENV.into(), cwd.clone()));
+            }
+        }
         let spec = SpawnSpec {
             name: run.clone(),
             argv: argv.to_vec(),

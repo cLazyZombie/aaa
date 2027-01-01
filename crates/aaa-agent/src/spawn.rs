@@ -104,6 +104,9 @@ impl Agent {
             agy::check_model(&spec.argv).await?;
         }
         if crate::thread_temp::managed_run(&spec).is_some() {
+            if spec.harness.as_deref() == Some("agy") && spec.role == Some(aaa_proto::Role::Worker) {
+                agy::prepare_worker_settings(&mut spec).await?;
+            }
             let cfg = self.threads_cfg.lock().unwrap().clone();
             // 실험실은 외장 디스크 없이도 OS별 실행·정리 계약을 확인한다.
             let inspect_disk = std::env::var_os("AAA_TEST_BUILTINS").is_none();
