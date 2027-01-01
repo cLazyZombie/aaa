@@ -1,8 +1,12 @@
 // herdr-web-ui aa624cb src/lib/compose.ts의 첨부 경로 삽입. MIT 고지: README.md.
 const MAX_COMPOSER_CHARS = 100_000;
-/** 초안과 대화 기록에서 같은 그림 경로를 한 번씩, 적힌 차례로 읽는다. */
+/** 초안에서는 같은 그림도 붙인 횟수만큼 미리 보기와 삭제 단추가 있어야 한다. */
+export function draftImagePaths(text: string): string[] {
+  return [...text.matchAll(/(?:^|\s)@(\S+\.(?:png|jpe?g|gif|webp))(?=\s|$)/gi)].map((m) => m[1]!);
+}
+/** 보낸 말은 한 경로에 한 장씩만 그린다. */
 export function imagePaths(text: string): string[] {
-  return [...new Set([...text.matchAll(/(?:^|\s)@(\S+\.(?:png|jpe?g|gif|webp))(?=\s|$)/gi)].map((m) => m[1]!))];
+  return [...new Set(draftImagePaths(text))];
 }
 export function imageMention(path: string): string {
   return `@${path} `;

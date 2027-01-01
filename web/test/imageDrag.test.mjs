@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { hasAttachment, readImage, takeAttachment } from "../src/imageDrag.ts";
-import { insertLeadingMention, removeMention } from "../src/herdr/composerImages.ts";
+import { imageDrag, hasAttachment, readImage, takeAttachment } from "../src/imageDrag.ts";
+import { draftImagePaths, imagePaths, insertLeadingMention, removeMention } from "../src/herdr/composerImages.ts";
 
 test("바깥 웹 그림과 위조된 끌기 표지는 파일이 함께 있어도 받지 않는다", () => {
   const files = [new File(["a"], "a.png", { type: "image/png" })];
@@ -42,7 +42,19 @@ test("같은 그림을 여러 번 붙이고 뺄 때 명령어와 경로 순서�
   const a = "@a.png ", b = "@b.png ";
   const { text } = insertLeadingMention("/do @a.png @b.png @a.png 설명", b, [a, b, a]);
   assert.equal(text, "/do @a.png @b.png @a.png @b.png 설명");
+  assert.deepEqual(draftImagePaths(text), ["a.png", "b.png", "a.png", "b.png"]);
+  assert.deepEqual(imagePaths(text), ["a.png", "b.png"]);
   assert.equal(removeMention(text, a, 1), "/do @a.png @b.png @b.png 설명");
   assert.equal(removeMention(text, b, 0), "/do @a.png @a.png @b.png 설명");
   assert.equal(removeMention(text, b, 2), text);
+});
+
+test("크게 보기의 절대 주소도 같은 출처의 허용된 그림만 끈다", t => {
+  globalThis.location = new URL("https://example.test");
+  t.after(() => { delete globalThis.location; });
+  const path = "/api/v1/projects/demo/asks/q-1234/library/test.png";
+  assert.equal(imageDrag(location.origin + path).draggable, true);
+  for (const src of ["https://outside.test" + path, "//outside.test" + path, "/api/v1/other.png", "/f/a/../a/pic.png"]) {
+    assert.equal(imageDrag(src).draggable, undefined);
+  }
 });

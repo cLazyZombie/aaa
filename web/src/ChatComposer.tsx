@@ -38,7 +38,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { ContextGauge } from "./ContextGauge";
 import { SlashMenu, slashOptionId } from "./SlashMenu";
 import { bumpUsage, commandOf, groups, listed, rank, readUsage, sendAction, slashQuery } from "./slashCommands";
-import { imageMention, imagePaths, insertLeadingMention, removeMention } from "./herdr/composerImages";
+import { imageMention, draftImagePaths, insertLeadingMention, removeMention } from "./herdr/composerImages";
 import { videoMention, videoPaths } from "./composerVideos";
 import { normalizeComposerImageFile } from "./herdr/composerImageMime";
 import { isVideoPath } from "./reportMedia";
@@ -168,7 +168,8 @@ function AttachmentImage({ pane, attachment: a, onOpen }: {
   attachment: Attachment;
   onOpen?: (image: File | string) => void;
 }) {
-  const [url, setUrl] = useState(a.preview ?? null);
+  const [stored, setUrl] = useState<string | null>(null);
+  const url = a.preview ?? stored;
   const [error, setError] = useState(false);
   useEffect(() => {
     if (a.preview || !a.path) return;
@@ -375,7 +376,7 @@ export function ChatComposer({
   const [composing, setComposing] = useState(false);
   const [dragging, setDragging] = useState(false);
   // 초안의 @경로가 첨부 원본이다. pane 이동·터미널 전환·새로고침 뒤에도 같은 경로로 복원한다.
-  const [attachments, setAttachments] = useState<Attachment[]>(() => [...imagePaths(text), ...videoPaths(text)].map((path, id) => ({
+  const [attachments, setAttachments] = useState<Attachment[]>(() => [...draftImagePaths(text), ...videoPaths(text)].map((path, id) => ({
     id: id + 1, name: path.split(/[\\/]/).at(-1)!, path, state: "ready", ...(isVideoPath(path) ? { video: true as const } : {}),
   })));
   const attachmentsRef = useRef(attachments);
@@ -485,7 +486,7 @@ export function ChatComposer({
       const file = normalizeComposerImageFile(source);
       return { id: ++sequence.current, name: file.name, file, preview: URL.createObjectURL(file), state: "uploading" };
     });
-    if (image) added.push({ id: ++sequence.current, name: image.name, preview: image.src, state: "uploading" });
+    if (image) added.push({ id: ++sequence.current, name: image.name, state: "uploading" });
     const clips = videos.map((file): Attachment => {
       const id = ++sequence.current;
       const upload = new VideoUpload({ pane }, file, (progress) => {
@@ -501,6 +502,10 @@ export function ChatComposer({
       try {
         const file = a.file ?? await readImage(image!);
         if (!mounted.current || removed.current.has(a.id)) return;
+        if (!a.file) {
+          const preview = URL.createObjectURL(file);
+          setAttachments((current) => current.map(item => item.id === a.id ? { ...item, file, preview } : item));
+        }
         const path = uploadImage ? await uploadImage(file) : await uploadChatImage(pane, file);
         if (mounted.current && !removed.current.has(a.id)) setAttachments((current) => current.map((item) => item.id === a.id ? { ...item, path, state: "waiting" } : item));
       } catch (error) {

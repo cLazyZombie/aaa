@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
-import { root, AA, aaa, base, browser, inTime, pairPage, startRemote, step, until, waitOutput, webkit } from "../lib/harness.mjs";
+import { root, AA, aaa, base, browser, domIs, inTime, pairPage, startRemote, step, until, waitOutput, webkit } from "../lib/harness.mjs";
 
 const config = `${root}/c/host.toml`;
 const transcript = `${root}/claude/projects/-lab-media/chat.jsonl`;
@@ -54,6 +54,9 @@ async function checkImageDrop(page, image, attached) {
     assert.equal(await box.inputValue(), paths.join("") + "그림 설명");
     assert.equal(await tiles.count(), paths.length);
   };
+  const paragraph = page.getByText("확인한 화면입니다.", { exact: true });
+  await paragraph.dblclick();
+  assert.ok((await page.evaluate(() => getSelection()?.toString().trim().length)) > 0, "답 글자를 마우스로 선택한다");
   await box.fill("그림 설명");
   await box.evaluate(el => {
     const data = new DataTransfer();
@@ -67,12 +70,21 @@ async function checkImageDrop(page, image, attached) {
   await image.click();
   await drag(page.getByTestId("lightbox-img"), "pic", true);
   await page.getByTestId("lightbox").waitFor({ state: "hidden" });
+  // 오래 열린 대화는 처음 썸네일에 준 읽기 주소가 만료될 수 있다.
+  const old = await attached.evaluate(img => img.currentSrc);
+  await page.route(old, route => route.fulfill({ status: 401 }));
   await drag(attached, "other");
+  await page.unroute(old);
   await attached.click();
   const viewer = page.getByTestId("file-viewer");
   await viewer.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
   await drag(viewer.locator("img.file-viewer-media"), "other", true);
   await viewer.waitFor({ state: "hidden" });
+  await page.reload();
+  await page.getByTestId("chat-toggle").waitFor();
+  if (!(await page.getByTestId("chat").count())) await page.getByTestId("chat-toggle").click();
+  await tiles.nth(4).waitFor();
+  assert.equal(await box.inputValue(), paths.join("") + "그림 설명");
   await page.locator(".composer-attachment-remove").nth(2).click();
   paths.splice(2, 1);
   assert.equal(await box.inputValue(), paths.join("") + "그림 설명");
@@ -261,5 +273,18 @@ export default async function ({ page }) {
     } finally {
       await safari.close();
     }
+  });
+
+  await step("대화 그림 끌기 뒤에도 왼쪽 목록에서 pane 순서를 바꾼다", async () => {
+    aaa("tab", "create", "--machine", "labA", "--label", "drag-row", "--", "/bin/sh");
+    const first = page.getByTestId("pane-t1");
+    const second = page.getByTestId("pane-drag-row");
+    await second.waitFor();
+    const above = (await first.boundingBox()).y < (await second.boundingBox()).y;
+    await first.dragTo(second);
+    await domIs(page, "왼쪽 목록 순서 변경", wasAbove => {
+      const y = id => document.querySelector(`[data-testid="pane-${id}"]`).getBoundingClientRect().y;
+      return (y("t1") < y("drag-row")) !== wasAbove;
+    }, above);
   });
 }

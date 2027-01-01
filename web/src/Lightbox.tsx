@@ -204,7 +204,7 @@ export function Lightbox({ items, at, onAt, onClose }: { items: readonly ViewIte
           if (e.target === e.currentTarget && !moved.current && !onImage.current) onClose();
         }}>
         <img ref={img} key={item.src} className="lightbox-img" src={item.src} alt={item.alt} draggable={false}
-          {...(view.scale === 1 ? imageDrag(item.src, onClose) : {})} data-testid="lightbox-img"
+          {...(view.scale === 1 ? imageDrag(item.src, { close: onClose }) : {})} data-testid="lightbox-img"
           style={{ transform: `translate(${view.x + shift.x}px, ${view.y + shift.y}px) scale(${view.scale})` }} />
       </div>}
       {at > 0 && (

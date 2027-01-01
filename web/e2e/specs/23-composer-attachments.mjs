@@ -19,6 +19,15 @@ async function openChat(p, label = "composer") {
   await domIs(p, "입력 가능", () => !document.querySelector('[aria-label="그림 첨부"]')?.disabled);
   return p.getByRole("textbox", { name: "메시지", exact: true });
 }
+// 긴 탭 입력까지 쌓이면 첫 글과 seed 그림은 앞 쪽에 있다. 실제 앞 쪽을 읽고 원래 단언을 한다.
+async function readSeedPage(page) {
+  const start = page.getByTestId("chat-history-start");
+  await start.filter({ hasText: /처음이다|앞 기록/ }).waitFor();
+  if (await start.locator(".chat-older").count()) {
+    await start.locator(".chat-older").evaluate(button => button.click());
+    await start.filter({ hasText: "처음이다" }).waitFor();
+  }
+}
 async function fileEvent(box, type, png, text = "", name = "clipboard.png") {
   return box.evaluate((el, { type, b64, text, name }) => {
     const dt = new DataTransfer();
@@ -409,6 +418,7 @@ while True:
     const client = await pairPage(browser, aaa("web", "pair").code, { width: 390, height: 844 });
     const p = client.page;
     const box = await openChat(p);
+    await readSeedPage(p);
     await domIs(p, "기존 기록 준비", () => document.querySelector('[data-role="user"]')?.textContent.includes("같은 글 재전송"));
     const before = await p.locator('[data-role="user"]').count();
     const text = "<task-notification><task-id>task-1</task-id><status>completed</status><summary>사람이 인용한 알림 예시</summary></task-notification>";
@@ -445,6 +455,7 @@ while True:
     const client = await pairPage(browser, aaa("web", "pair").code, { width: 390, height: 844 });
     const p = client.page;
     await openChat(p);
+    await readSeedPage(p);
     const got = { images: [{ path: `${project}/uploads/seed.png` }] };
     const link = p.getByTestId("chat").locator(".markdown-file").filter({ hasText: got.images[0].path });
     const thumb = p.getByRole("button", { name: "첨부 그림 확대", exact: true }).filter({ has: p.getByAltText("seed.png", { exact: true }) });
@@ -578,6 +589,7 @@ while True:
     const client = await pairPage(browser, aaa("web", "pair").code, { width: 1280, height: 800 });
     const p = client.page;
     await openChat(p);
+    await readSeedPage(p);
     await domIs(p, "허용 밖 썸네일 거부", () => document.querySelectorAll('.chat-user-image[data-state="error"]').length === 2);
     const image = p.getByAltText("seed.png", { exact: true });
     const visibility = () => image.evaluate(img => {
@@ -614,6 +626,7 @@ while True:
     const client = await pairPage(browser, aaa("web", "pair").code, { width: 1280, height: 800 });
     const p = client.page;
     const box = await openChat(p);
+    await readSeedPage(p);
     await domIs(p, "기존 같은 글 기록", () => document.querySelector('[data-role="user"]')?.textContent.includes("같은 글 재전송"));
     // 시계는 흐르게 두고(기록 다시 읽기의 타이머도 돈다) 3초·10초 창만 넘긴다
     await p.clock.install();

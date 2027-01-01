@@ -1,3 +1,4 @@
+- t-3823 [대화에서 그림 끌기](testing-image-drag-t-3823.md)
 - t-3796 [긴 대화의 본문과 앞 쪽 이어받기](testing-chat-t-3796.md)
 - t-3777 [질문 답 저장과 전달 대기 검증](testing-answer-delivery.md)
 - t-3730 [음성 그림 첨부 검증](testing-voice-images-t-3730.md)

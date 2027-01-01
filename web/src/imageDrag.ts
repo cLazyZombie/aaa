@@ -5,10 +5,12 @@ import { apiFetch } from "./apiRequest.ts";
 import { ATTACH_MAX_BYTES, ATTACH_TYPES } from "./tasksModel.ts";
 
 const IMAGE = "application/x-aaa-image";
-export type DraggedImage = { src: string; name: string };
+export type DraggedImage = { src: string; name: string; refresh?: () => Promise<string> };
 let current: { key: string; image: DraggedImage; close?: () => void } | null = null;
 
 function imageSource(src: string): DraggedImage | null {
+  // 질문 본문의 크게 보기는 img.currentSrc(절대 주소)를 넘긴다.
+  if (src.startsWith(location.origin + "/")) src = src.slice(location.origin.length);
   if (!src.startsWith("/") || src.startsWith("//") || /[?#\\]/.test(src)) return null;
   const url = new URL(src, location.origin);
   if (url.origin !== location.origin || url.pathname !== src || !/\.(png|jpe?g|gif|webp)$/i.test(src)) return null;
@@ -20,7 +22,7 @@ function imageSource(src: string): DraggedImage | null {
   catch { return null; }
 }
 
-export function imageDrag(src: string, close?: () => void) {
+export function imageDrag(src: string, { close, refresh }: { close?: () => void; refresh?: () => Promise<string> } = {}) {
   const image = imageSource(src);
   if (!image) return {};
   return {
@@ -35,7 +37,7 @@ export function imageDrag(src: string, close?: () => void) {
       e.dataTransfer.clearData();
       e.dataTransfer.effectAllowed = "copy";
       e.dataTransfer.setData(IMAGE, key);
-      const drag = current = { key, image, close };
+      const drag = current = { key, image: { ...image, refresh }, close };
       // 원본을 없애면 브라우저가 끌기를 취소한다. 끌기 그림을 만든 뒤 입력칸을 드러낸다.
       const overlay = close && img.closest<HTMLElement>(".lightbox, .file-viewer-scrim");
       const frame = requestAnimationFrame(() => overlay?.classList.add("is-dragging-image"));
@@ -63,7 +65,12 @@ export function takeAttachment(data: DataTransfer): { files: File[]; image?: Dra
   return { files: [], image };
 }
 
-export async function readImage({ src, name }: DraggedImage): Promise<File> {
+export async function readImage({ src, name, refresh }: DraggedImage): Promise<File> {
+  if (refresh) {
+    const fresh = imageSource(await refresh());
+    if (!fresh?.src.startsWith("/f/") || fresh.name !== name) throw new Error("그림을 다시 열 수 없습니다.");
+    src = fresh.src;
+  }
   const res = await apiFetch(src, { mode: "same-origin", credentials: "same-origin", redirect: "error" });
   if (!res.ok) throw new Error(`그림을 읽지 못했습니다 (HTTP ${res.status}).`);
   const type = res.headers.get("content-type")?.split(";")[0] ?? "";

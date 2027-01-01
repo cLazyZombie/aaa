@@ -6,6 +6,7 @@ export { ApiError } from "./apiOutcome";
 // host 웹 API(crates/aaa-host/src/web.rs). 상태는 host가 갖고, 여기서는 받은 것을 보여 주기만 한다.
 import type {
   DeviceRole,
+  FileInfo,
   EventsClientMsg,
   FrontEvent,
   FrontRequest,
@@ -199,6 +200,16 @@ export async function readTaskBoard(project?: string): Promise<TaskBoard> {
 export async function registerPasskey(): Promise<void> {
   const creation = await post<PasskeyCreation>("/api/v1/passkey/register/begin", {});
   await post<null>("/api/v1/passkey/register", await withGesture("등록", () => createPasskey(creation)));
+}
+
+/** 처음 표시한 /f/ 주소는 30분 뒤 만료된다. 확인한 파일 한 개를 같은 pane에서 다시 허가받는다. */
+export async function refreshPaneImage(pane: string, shown: FileInfo): Promise<string> {
+  const r = await call({ op: "pane_file", pane, path: shown.path });
+  if (r.kind !== "pane_file" || !r.url || r.info?.kind !== "image"
+    || r.info.path !== shown.path || r.info.size !== shown.size || r.info.modified_ms !== shown.modified_ms) {
+    throw new Error("그림이 바뀌었거나 열 수 없습니다.");
+  }
+  return r.url;
 }
 
 /** herdr-web-ui uploadPaneImage: 저장된 경로는 초안에 넣고, 보내기 전에는 pane에 입력하지 않는다. */

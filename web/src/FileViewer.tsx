@@ -13,7 +13,7 @@ import { imageDrag } from "./imageDrag";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, Check, Copy, Download, Ellipsis, ExternalLink, TriangleAlert, X } from "lucide-react";
 
-import { ApiError, call } from "./api.ts";
+import { ApiError, call, refreshPaneImage } from "./api.ts";
 import { DirectoryBrowser } from "./DirectoryBrowser.tsx";
 import type { FileInfo, FilePlace, LibraryFile } from "./gen/proto.ts";
 import { Markdown, MarkdownAnchorContext, MarkdownImageContext } from "./Markdown.tsx";
@@ -568,7 +568,7 @@ export function FileViewer({ path: asked, source: from, place, onClose, onOpen: 
         return info.size > MAX_INLINE_IMAGE_BYTES ? (
           <p className="file-viewer-note">이 이미지는 {formatBytes(info.size)}입니다. 보려면 다운로드하세요.</p>
         ) : (
-          <img {...(pane && !embed ? imageDrag(url, onClose) : {})} className="file-viewer-media" src={url} alt={info.name} />
+          <img {...(pane && !embed ? imageDrag(url, { close: onClose, refresh: () => refreshPaneImage(pane, info) }) : {})} className="file-viewer-media" src={url} alt={info.name} />
         );
       // 흘려 받아 바로 틀고 넘긴다(Range)
       case "video":

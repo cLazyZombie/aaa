@@ -14,8 +14,8 @@ import { AutoDecisionLines } from "./AutoMode";
 // 문구는 참고 i18n.ko.ts.
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, Brain, Check, ChevronDown, ChevronRight, Clock, Copy, CornerUpLeft, Eye, Globe, Hammer, LoaderCircle, Minimize2, Search, SquarePen, Terminal, TriangleAlert, Wrench } from "lucide-react";
-import { ApiError, call, watchChat } from "./api";
-import type { ChatMessage, ChatView, ContextCompaction } from "./gen/proto";
+import { ApiError, call, refreshPaneImage, watchChat } from "./api";
+import type { ChatMessage, ChatView, ContextCompaction, FileInfo } from "./gen/proto";
 import { compactionText } from "./contextUsage";
 import { useChatShared, useTerminalToggle } from "./settings";
 import { statusEdgeRead, type AgentStatus } from "./herdr/status.ts";
@@ -414,7 +414,7 @@ function UserImages({ pane, text, onOpenFile }: { pane: string; text: string; on
   </div>;
 }
 function ImageThumb({ pane, path, onOpenFile }: { pane: string; path: string; onOpenFile: (path: string) => void }) {
-  const [url, setUrl] = useState<string | null>(null);
+  const [image, setImage] = useState<{ url: string; info: FileInfo } | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let alive = true;
@@ -422,14 +422,15 @@ function ImageThumb({ pane, path, onOpenFile }: { pane: string; path: string; on
       if (!alive) return;
       if (r.kind !== "pane_file" || r.info?.kind !== "image" || r.url === null || r.info.size > 20 * 1024 * 1024) {
         setError("이미지를 표시할 수 없음");
-      } else setUrl(r.url);
+      } else setImage({ url: r.url, info: r.info });
     }).catch((e) => { if (alive) setError(e instanceof Error ? e.message : "이미지를 표시할 수 없음"); });
     return () => { alive = false; };
   }, [pane, path]);
   return <button type="button" className="chat-attachment-thumb chat-user-image" aria-label="첨부 그림 확대" title={error ?? path}
-    disabled={url === null || error !== null} data-state={error ? "error" : url ? "ready" : "loading"}
+    disabled={image === null || error !== null} data-state={error ? "error" : image ? "ready" : "loading"}
     onClick={(e) => { e.currentTarget.focus({ preventScroll: true }); onOpenFile(path); }}>
-    {url && !error ? <img {...imageDrag(url)} src={url} alt={path.split(/[\\/]/).at(-1)} loading="lazy" onError={() => setError("이미지를 표시할 수 없음")} />
+    {image && !error ? <img {...imageDrag(image.url, { refresh: () => refreshPaneImage(pane, image.info) })}
+      src={image.url} alt={path.split(/[\\/]/).at(-1)} loading="lazy" onError={() => setError("이미지를 표시할 수 없음")} />
       : <span role="status">{error ?? "그림 여는 중…"}</span>}
   </button>;
 }
